@@ -30,7 +30,11 @@
         is a workspace membership row (see App\Domain\Identity), so an "is admin" flag in the
         chrome would be a claim nothing can back up.
       --}}
-      <div id="navbar" data-authenticated="{{ auth()->check() ? 'true' : 'false' }}"></div>
+      <div
+        id="navbar"
+        data-authenticated="{{ auth()->check() ? 'true' : 'false' }}"
+        data-app-name="{{ config('app.name') }}"
+      ></div>
     </header>
 
     <main class="flex-1 px-4 py-6 sm:px-6 lg:px-8">

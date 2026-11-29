@@ -1,7 +1,8 @@
 @extends('layouts.app')
 
 @section('content')
-  <div id="home"></div>
+  {{-- The deployment's name (APP_NAME) is an attribute, never compiled into the bundle. --}}
+  <div id="home" data-app-name="{{ config('app.name') }}"></div>
 @endsection
 
 @push('scripts')
