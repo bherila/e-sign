@@ -122,6 +122,16 @@ function recipientStateLabel(recipient: Recipient): string {
   return RECIPIENT_STATE_LABELS[recipient.state] ?? recipient.state;
 }
 
+/** An exact duration: a draft closing 36 hours after sending says so, not "2 days". */
+export function formatDuration(hours: number): string {
+  const days = Math.floor(hours / 24);
+  const rest = hours % 24;
+  const dayPart = days === 0 ? '' : `${days} ${days === 1 ? 'day' : 'days'}`;
+  const hourPart = rest === 0 ? '' : `${rest} ${rest === 1 ? 'hour' : 'hours'}`;
+
+  return [dayPart, hourPart].filter((part) => part !== '').join(' ') || '0 hours';
+}
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
@@ -189,14 +199,20 @@ function RecipientRow({ recipient }: { recipient: Recipient }) {
 
 function Timeline({ url }: { url: string }) {
   const [events, setEvents] = useState<EnvelopeEvent[] | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const pageUrl = (cursor: string | null): string => (cursor ? `${url}${url.includes('?') ? '&' : '?'}cursor=${encodeURIComponent(cursor)}` : url);
 
   useEffect(() => {
     let cancelled = false;
 
     requestJson<Page<EnvelopeEvent>>(url)
       .then((page) => {
-        if (!cancelled) setEvents(page.data);
+        if (cancelled) return;
+        setEvents(page.data);
+        setNextCursor(page.meta.next_cursor);
       })
       .catch((failure: unknown) => {
         if (!cancelled) setError(failure instanceof RequestError ? failure.message : 'The timeline could not be loaded.');
@@ -207,7 +223,25 @@ function Timeline({ url }: { url: string }) {
     };
   }, [url]);
 
-  if (error) {
+  // The feed is oldest first and paged, so later events (signatures, completion) can be on a
+  // later page; they are fetched on request rather than silently left out.
+  async function loadMore(): Promise<void> {
+    if (!nextCursor) return;
+
+    setLoadingMore(true);
+
+    try {
+      const page = await requestJson<Page<EnvelopeEvent>>(pageUrl(nextCursor));
+      setEvents((current) => [...(current ?? []), ...page.data]);
+      setNextCursor(page.meta.next_cursor);
+    } catch (failure) {
+      setError(failure instanceof RequestError ? failure.message : 'More of the timeline could not be loaded.');
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
+  if (error && events === null) {
     return <p className='text-destructive text-sm'>{error}</p>;
   }
 
@@ -220,18 +254,28 @@ function Timeline({ url }: { url: string }) {
   }
 
   return (
-    <ol className='grid gap-3 border-l pl-4'>
-      {events.map((event) => (
-        <li key={event.id} className='text-sm'>
-          <p>{describeEvent(event)}</p>
-          <p className='text-muted-foreground'>
-            <time dateTime={event.occurred_at} title={event.occurred_at}>
-              {formatDate(event.occurred_at, true)}
-            </time>
-          </p>
-        </li>
-      ))}
-    </ol>
+    <div className='grid gap-3'>
+      <ol className='grid gap-3 border-l pl-4'>
+        {events.map((event) => (
+          <li key={event.id} className='text-sm'>
+            <p>{describeEvent(event)}</p>
+            <p className='text-muted-foreground'>
+              <time dateTime={event.occurred_at} title={event.occurred_at}>
+                {formatDate(event.occurred_at, true)}
+              </time>
+            </p>
+          </li>
+        ))}
+      </ol>
+      {error ? <p className='text-destructive text-sm'>{error}</p> : null}
+      {nextCursor ? (
+        <div>
+          <Button type='button' variant='outline' size='sm' disabled={loadingMore} onClick={() => void loadMore()}>
+            {loadingMore ? 'Loading…' : 'Show later events'}
+          </Button>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -286,7 +330,7 @@ export default function AgreementDetail({ initial }: AgreementDetailProps) {
       : envelope.state === 'expired'
         ? 'This agreement expired before everyone had signed. Send it again as a new agreement.'
         : envelope.state === 'finalization_failed'
-          ? `Everyone has signed, but the sealed PDF could not be produced${envelope.finalization_failure_reason ? `: ${envelope.finalization_failure_reason}` : '.'} The service retries this; contact your administrator if it persists.`
+          ? `Everyone has signed, but the sealed PDF could not be produced${envelope.finalization_failure_reason ? `: ${envelope.finalization_failure_reason}` : '.'} This does not recover on its own: ask an administrator of this installation to retry the finalization.`
           : null;
 
   return (
@@ -491,7 +535,7 @@ export default function AgreementDetail({ initial }: AgreementDetailProps) {
                   ? formatDate(settings.expiresAt, true)
                   : settings.expiresInHours === null
                     ? 'Never'
-                    : `${Math.round(settings.expiresInHours / 24)} days after sending`}
+                    : `${formatDuration(settings.expiresInHours)} after sending`}
               </dd>
             </div>
             <div>

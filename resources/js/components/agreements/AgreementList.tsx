@@ -111,16 +111,21 @@ export default function AgreementList({ page }: AgreementListProps) {
   async function loadMore(): Promise<void> {
     if (!nextCursor) return;
 
+    // The filter or search may change while this page loads; a late answer for the old query
+    // must not be appended to the new one's rows or replace its cursor.
+    const seq = requestSeq.current;
     setLoadingMore(true);
 
     try {
       const result = await requestJson<Page<EnvelopeSummary>>(urlFor(nextCursor));
+      if (seq !== requestSeq.current) return;
       setRows((current) => [...current, ...result.data]);
       setNextCursor(result.meta.next_cursor);
     } catch (failure) {
+      if (seq !== requestSeq.current) return;
       setError(failure instanceof RequestError ? failure.message : 'More agreements could not be loaded.');
     } finally {
-      setLoadingMore(false);
+      if (seq === requestSeq.current) setLoadingMore(false);
     }
   }
 
