@@ -2,6 +2,7 @@
 
 namespace App\Http\Csp;
 
+use App\Domain\Identity\Enums\AuthMode;
 use Spatie\Csp\Directive;
 use Spatie\Csp\Keyword;
 use Spatie\Csp\Policy;
@@ -31,6 +32,45 @@ final class ApplicationPolicy implements Preset
             ->add(Directive::OBJECT, [Keyword::NONE])
             ->add(Directive::BASE, [Keyword::NONE])
             ->add(Directive::FRAME_ANCESTORS, [Keyword::NONE])
-            ->add(Directive::FORM_ACTION, [Keyword::SELF]);
+            ->add(Directive::FORM_ACTION, [Keyword::SELF, ...$this->signOutHandOff()]);
+    }
+
+    /**
+     * The identity provider's origin, in SSO mode only.
+     *
+     * `form-action` governs every redirect a form submission follows, not just its `action`.
+     * The sign-out form posts to this origin, and the response is a redirect to the provider's
+     * end-session endpoint. With `form-action 'self'` alone the browser refuses that hop
+     * without a word: the local session is already gone, but the page stays where it was,
+     * signed-in chrome and all, until it is reloaded. So the provider is admitted here, and
+     * only here; nothing else on the page may reach it.
+     *
+     * Derived from the same `base_url` the end-session URL is built from, so the two cannot
+     * drift apart. Standalone mode has no provider hop and keeps `form-action 'self'`.
+     *
+     * @return list<string>
+     */
+    private function signOutHandOff(): array
+    {
+        if (! AuthMode::current()->isSso()) {
+            return [];
+        }
+
+        $parts = parse_url((string) config('bherila-auth.oauth_client.base_url'));
+
+        if (! is_array($parts)) {
+            return [];
+        }
+
+        $scheme = strtolower($parts['scheme'] ?? '');
+        $host = strtolower($parts['host'] ?? '');
+
+        // A source expression is spliced into the header verbatim, so only a plain host name
+        // gets in: anything that could carry `;`, a quote or whitespace is refused, not escaped.
+        if (! in_array($scheme, ['http', 'https'], true) || preg_match('/\A[a-z0-9.-]+\z/', $host) !== 1) {
+            return [];
+        }
+
+        return [$scheme.'://'.$host.(isset($parts['port']) ? ':'.$parts['port'] : '')];
     }
 }
