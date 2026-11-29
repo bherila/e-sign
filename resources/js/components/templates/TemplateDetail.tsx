@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { navigate } from '@/lib/navigate';
 import { RequestError, requestJson } from '@/lib/requestJson';
 import { partiesOf, type Party, partyProblems, withParties } from '@/parties/parties';
 import type { FieldSchemaDocument } from '@/schema/fieldSchema';
@@ -156,7 +157,7 @@ export default function TemplateDetail({ page }: TemplateDetailProps) {
       }),
     );
 
-    if (created) window.location.assign(fill(page.urls.editor, { template: template.id, version: created.version }));
+    if (created) navigate(fill(page.urls.editor, { template: template.id, version: created.version }));
   }
 
   return (

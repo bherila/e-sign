@@ -16,6 +16,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { navigate } from '@/lib/navigate';
 import { RequestError, requestJson } from '@/lib/requestJson';
 import { partiesOf, type Party, partyProblems } from '@/parties/parties';
 import { type FieldDefinition, type FieldSchemaDocument,fieldTypeLabel } from '@/schema/fieldSchema';
@@ -323,7 +324,7 @@ export default function ComposeAgreement({ page }: ComposeAgreementProps) {
           })
         : await requestJson<{ url: string }>(page.urls.store, 'POST', requestBody(send));
 
-      window.location.assign(result.url);
+      navigate(result.url);
     } catch (failure) {
       setBusy(null);
 

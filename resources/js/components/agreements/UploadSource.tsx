@@ -5,6 +5,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { navigate } from '@/lib/navigate';
 import { RequestError, requestJson } from '@/lib/requestJson';
 import { uploadDocuments } from '@/lib/uploadDocuments';
 import { newParty, type Party, partyProblems, starterSchema } from '@/parties/parties';
@@ -76,7 +77,7 @@ export default function UploadSource({ urls }: UploadSourceProps) {
       });
 
       const resume = fill(urls.resume, { template: template.id });
-      window.location.assign(
+      navigate(
         `${fill(urls.editor, { template: template.id, version: version.version })}?continue=${encodeURIComponent(resume)}`,
       );
     } catch (failure) {

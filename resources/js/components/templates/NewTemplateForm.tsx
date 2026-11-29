@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { navigate } from '@/lib/navigate';
 import { RequestError, requestJson } from '@/lib/requestJson';
 import { uploadDocuments } from '@/lib/uploadDocuments';
 import { newParty, type Party, partyProblems, starterSchema } from '@/parties/parties';
@@ -75,7 +76,7 @@ export default function NewTemplateForm({ page, onCancel }: NewTemplateFormProps
         field_schema: starterSchema(first.id, parties),
       });
 
-      window.location.assign(fill(page.urls.editor, { template: template.id, version: version.version }));
+      navigate(fill(page.urls.editor, { template: template.id, version: version.version }));
     } catch (failure) {
       setBusy(null);
       setError(
