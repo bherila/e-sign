@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\Delivery\Events;
 
 use App\Domain\Delivery\Mail\MailRecipient;
+use App\Domain\Identity\Branding\BrandResolver;
 use App\Domain\Identity\Enums\WorkspaceRole;
 use App\Domain\Identity\Models\WorkspaceMembership;
 use App\Domain\Signing\Models\Envelope;
@@ -90,9 +91,11 @@ final readonly class EnvelopeAudience
             return $creator->name;
         }
 
-        $workspace = $envelope->workspace?->name;
+        // The name the workspace asked recipients to see (its branding), which falls back to
+        // the workspace's own name (App\Domain\Identity\Branding\BrandResolver).
+        $workspace = $envelope->workspace;
 
-        return ($workspace === null || trim($workspace) === '') ? 'The sender' : $workspace;
+        return $workspace === null ? 'The sender' : app(BrandResolver::class)->forWorkspace($workspace)->name;
     }
 
     /**

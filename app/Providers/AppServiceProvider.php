@@ -5,6 +5,7 @@ namespace App\Providers;
 use App\Domain\Identity\Auth\EsignLocalCredentialPolicy;
 use App\Domain\Identity\Auth\EsignUserPolicy;
 use App\Domain\Identity\Auth\IdentityBindingResolver;
+use App\Domain\Identity\Branding\BrandResolver;
 use App\Domain\Identity\Credentials\CurrentPrincipal;
 use App\Domain\Identity\DelegatedAccess\ApplicationAccessAdapter;
 use App\Domain\Identity\Models\Workspace;
@@ -41,6 +42,10 @@ class AppServiceProvider extends ServiceProvider
         // long-lived worker can never serve one caller's request with the credential bound
         // by the previous one.
         $this->app->scoped(CurrentPrincipal::class);
+
+        // Caches each workspace's resolved brand for one request or job, so a page that names the
+        // brand in its header, footer and title reads the row once.
+        $this->app->scoped(BrandResolver::class);
 
         // The single gate for "may this account complete a login". Bound over the package's
         // default so the SSO callback, the standalone password form, the passkey and

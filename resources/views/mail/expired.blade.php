@@ -1,5 +1,5 @@
 {{-- To every invited recipient and to the sender. No action link: see App\Mail\ExpiredMail. --}}
-<x-mail::message>
+<x-mail::message :branding="$branding ?? null">
 # {{ $context->recipientName }},
 
 **{{ $context->agreementTitle }}** expired before everyone had signed it. Nobody cancelled it; the signing window that was set when it was sent has now passed.
@@ -13,5 +13,5 @@ Any link you were sent for this agreement no longer works. If you signed it alre
 If it still needs signing, {{ $context->senderName ?: $brand }} has to send it again as a new agreement.
 
 Thanks,<br>
-{{ $brand }}
+{{ $branding['name'] ?? $brand }}
 </x-mail::message>

@@ -70,6 +70,9 @@ final readonly class CompletionReport
             ['style' => self::STYLE_SPACER, 'text' => ''],
             ['style' => self::STYLE_HEADING, 'text' => 'Agreement'],
             ['style' => self::STYLE_BODY, 'text' => 'Title             '.self::clip($input->envelopeTitle, 58)],
+            ...($input->brandName !== null && trim($input->brandName) !== ''
+                ? [['style' => self::STYLE_BODY, 'text' => 'Sent by           '.self::clip(self::oneLine($input->brandName), 58)]]
+                : []),
             ['style' => self::STYLE_BODY, 'text' => 'Envelope          '.$input->envelopePublicId],
             ['style' => self::STYLE_BODY, 'text' => 'Reviewed revision '.$input->documentRevisionPublicId],
             ['style' => self::STYLE_BODY, 'text' => 'Document SHA-256  '.$input->documentSha256],
@@ -136,9 +139,42 @@ final readonly class CompletionReport
             ['style' => self::STYLE_NOTE, 'text' => 'level named above. Acceptance, sealing, and publication happen at different'],
             ['style' => self::STYLE_NOTE, 'text' => 'times; the sealing and publication times are recorded in the evidence document'],
             ['style' => self::STYLE_NOTE, 'text' => 'published alongside this agreement, which also lists what each digest covers.'],
+            ...self::supportLines($input->brandSupportText),
         ];
 
         return new self(self::TITLE, $lines);
+    }
+
+    /**
+     * The sender's support line, wrapped to the report's measure. Plain text a workspace
+     * administrator wrote; nothing in it is a claim the service makes.
+     *
+     * @return list<array{style: string, text: string}>
+     */
+    private static function supportLines(?string $text): array
+    {
+        $text = trim((string) $text);
+
+        if ($text === '') {
+            return [];
+        }
+
+        $lines = [['style' => self::STYLE_SPACER, 'text' => ''], ['style' => self::STYLE_HEADING, 'text' => 'Contact']];
+
+        foreach (preg_split('/\R/', $text) ?: [] as $paragraph) {
+            foreach (explode("\n", wordwrap(self::oneLine($paragraph), 80, "\n", true)) as $line) {
+                if (trim($line) !== '' && count($lines) < 14) {
+                    $lines[] = ['style' => self::STYLE_BODY, 'text' => $line];
+                }
+            }
+        }
+
+        return $lines;
+    }
+
+    private static function oneLine(string $value): string
+    {
+        return trim((string) preg_replace('/[\x00-\x1F\x7F]+/', ' ', $value));
     }
 
     /**

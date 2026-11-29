@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\Evidence\Finalization;
 
 use App\Domain\Evidence\Sealing\AssuranceLevel;
+use App\Domain\Identity\Branding\BrandResolver;
 use App\Domain\Preparation\Documents\DocumentSetEntry;
 use App\Domain\Preparation\Documents\Models\DocumentRevision;
 use App\Domain\Preparation\Schema\RecipientDesignation;
@@ -96,6 +97,14 @@ final readonly class FinalizationInput
          * @var list<array{position: int, title: string, revision_id: int, revision: string, sha256: string, page_count: int, first_page: int}>
          */
         public array $documents = [],
+        /**
+         * Who the agreement was sent by, as the workspace presents itself to recipients
+         * (App\Domain\Identity\Branding\BrandResolver). Presentation only: outside the hashed
+         * body, so a rename between two attempts is still the same input, and never part of
+         * what anybody accepted.
+         */
+        public ?string $brandName = null,
+        public ?string $brandSupportText = null,
     ) {}
 
     /**
@@ -181,6 +190,8 @@ final readonly class FinalizationInput
             attestations: $attestations,
             capturedAt: CarbonImmutable::now()->utc()->toIso8601ZuluString(),
             documents: self::documentsOf($envelope),
+            brandName: ($brand = app(BrandResolver::class)->forWorkspace($workspace))->name,
+            brandSupportText: $brand->supportText,
         );
     }
 

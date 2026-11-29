@@ -10,6 +10,7 @@ use App\Domain\Delivery\Mail\MailOutbox;
 use App\Domain\Delivery\Mail\MailRecipient;
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditRecorder;
+use App\Domain\Identity\Branding\BrandResolver;
 use App\Domain\Signing\Models\Envelope;
 use App\Domain\Signing\Models\EnvelopeRecipient;
 use App\Domain\Signing\Sessions\Exceptions\GuestRateLimited;
@@ -299,9 +300,7 @@ final class OtpChallenges
 
     private function senderName(Envelope $envelope): string
     {
-        $workspace = $envelope->workspace()->first();
-        $name = trim((string) ($workspace?->name ?? ''));
-
-        return $name === '' ? (string) config('app.name') : $name;
+        // The workspace's brand name, falling back to its own name and then the product's.
+        return app(BrandResolver::class)->forWorkspace($envelope->workspace()->first())->name;
     }
 }

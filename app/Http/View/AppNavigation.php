@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\View;
 
+use App\Domain\Identity\Branding\BrandResolver;
 use App\Domain\Identity\Enums\WorkspacePermission;
 use App\Domain\Identity\Models\Workspace;
 use App\Domain\Identity\Models\WorkspaceMembership;
@@ -48,7 +49,7 @@ final class AppNavigation
      *     userName: string|null,
      *     logoutUrl: string|null,
      *     workspaces: list<array{publicId: string, name: string, homeUrl: string}>,
-     *     current: array{publicId: string, name: string, links: list<array{label: string, url: string, active: bool}>}|null
+     *     current: array{publicId: string, name: string, logoUrl: string|null, links: list<array{label: string, url: string, active: bool}>}|null
      * }
      */
     public static function for(Request $request): array
@@ -92,6 +93,7 @@ final class AppNavigation
             'current' => $current === null ? null : [
                 'publicId' => (string) $current->workspace?->public_id,
                 'name' => (string) $current->workspace?->name,
+                'logoUrl' => app(BrandResolver::class)->forWorkspace($current->workspace)->logoUrl,
                 'links' => array_map(
                     static fn (array $section): array => [
                         'label' => $section['label'],

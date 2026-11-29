@@ -1,5 +1,5 @@
 {{-- To the sender. No action link: see App\Mail\DeclinedMail. --}}
-<x-mail::message>
+<x-mail::message :branding="$branding ?? null">
 # {{ $context->recipientName }},
 
 {{ $context->actorName }} declined to sign **{{ $context->agreementTitle }}**.
@@ -15,5 +15,5 @@ They did not give a reason.
 Nothing further happens to this agreement on its own. Nobody else is being asked to sign it.
 
 Thanks,<br>
-{{ $brand }}
+{{ $branding['name'] ?? $brand }}
 </x-mail::message>

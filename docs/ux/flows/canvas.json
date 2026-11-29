@@ -177,6 +177,14 @@
       "title": "Proposal · New agreement",
       "expand": "fill",
       "is_interactive": true
+    },
+    "AdminSettings.dc.html": {
+      "x": 5440,
+      "y": 3730,
+      "w": 1280,
+      "h": 1000,
+      "title": "Settings — branding",
+      "is_interactive": true
     }
   },
   "order": [
@@ -197,6 +205,7 @@
     "AdminDashboard.dc.html",
     "AdminMembers.dc.html",
     "AdminInvitation.dc.html",
+    "AdminSettings.dc.html",
     "AdminEditor.dc.html",
     "ProposalAgreements.dc.html",
     "ProposalAgreementDetail.dc.html",
@@ -246,7 +255,7 @@
       "y": 3430,
       "text": "Sender and workspace admin",
       "kind": "title1",
-      "maxW": 5360
+      "maxW": 6720
     },
     "rowAdminSticky": {
       "x": 1520,

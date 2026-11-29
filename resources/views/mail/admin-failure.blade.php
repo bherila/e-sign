@@ -1,5 +1,5 @@
 {{-- To operators. No link, no stack trace: see App\Mail\AdminFailureMail. --}}
-<x-mail::message>
+<x-mail::message :branding="$branding ?? null">
 # {{ $brand }} needs attention
 
 {{ $context->failureSummary }}
