@@ -104,6 +104,15 @@ final readonly class NewEnvelope
             allowDeclineSpecified: array_key_exists('allow_decline', $input),
             showSaveForLater: self::nullableBool($input, 'show_save_for_later'),
             showSaveForLaterSpecified: array_key_exists('show_save_for_later', $input),
+            // Only a surface that validates `copies` passes it (the sender's web pages); the
+            // native request does not declare the key, so it never reaches here from there.
+            copies: array_values(array_map(
+                static fn (array $copy): array => [
+                    'name' => isset($copy['name']) ? (string) $copy['name'] : null,
+                    'email' => isset($copy['email']) ? (string) $copy['email'] : null,
+                ],
+                array_filter(is_array($input['copies'] ?? null) ? $input['copies'] : [], 'is_array'),
+            )),
         );
     }
 

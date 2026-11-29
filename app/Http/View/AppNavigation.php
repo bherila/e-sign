@@ -37,7 +37,7 @@ final class AppNavigation
      */
     private const SECTIONS = [
         ['route' => 'agreements.index', 'label' => 'Agreements', 'permission' => WorkspacePermission::View],
-        ['route' => 'templates.library', 'label' => 'Templates', 'permission' => WorkspacePermission::View],
+        ['route' => 'templates.index', 'label' => 'Templates', 'permission' => WorkspacePermission::View],
         ['route' => 'members.index', 'label' => 'Members', 'permission' => WorkspacePermission::ManageMembers],
         ['route' => 'workspace-settings.edit', 'label' => 'Settings', 'permission' => WorkspacePermission::Update],
     ];

@@ -1324,7 +1324,7 @@ final readonly class EnvelopeStateMachine
             // A cc recipient owns no fields and gives no answer; all they are ever sent is the
             // completed copy, so an address to send it to is the one thing they need.
             if ($recipient->designation === RecipientDesignation::Cc) {
-                if (filter_var($recipient->email, FILTER_VALIDATE_EMAIL) === false) {
+                if (! self::isDeliverableAddress($recipient->email)) {
                     $problems[] = [
                         'code' => 'recipient_missing_email',
                         'recipient' => $recipient->schema_recipient_id,
@@ -1336,7 +1336,7 @@ final readonly class EnvelopeStateMachine
                 continue;
             }
 
-            if (filter_var($recipient->email, FILTER_VALIDATE_EMAIL) === false) {
+            if (! self::isDeliverableAddress($recipient->email)) {
                 $problems[] = [
                     'code' => 'recipient_missing_email',
                     'recipient' => $recipient->schema_recipient_id,
@@ -1775,5 +1775,22 @@ final readonly class EnvelopeStateMachine
         }
 
         return $reason;
+    }
+
+    /**
+     * An address an invitation or completed copy can actually be sent to.
+     *
+     * Syntactically valid is not enough: a template's parties carry placeholder addresses on
+     * the reserved `.invalid` top-level domain (RFC 2606) until a sender fills in the real
+     * ones, and an erased recipient is tombstoned on it. Neither can ever be delivered, so
+     * sending to one is refused at the gate rather than queued to bounce.
+     */
+    private static function isDeliverableAddress(?string $email): bool
+    {
+        if ($email === null || filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
+            return false;
+        }
+
+        return ! str_ends_with(strtolower(rtrim($email, '.')), '.invalid');
     }
 }

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Http\Resources\Templates;
 
+use App\Domain\Preparation\Documents\DocumentSetEntry;
+use App\Domain\Preparation\Documents\Models\DocumentRevision;
 use App\Domain\Preparation\Templates\Models\TemplateVersion;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -61,6 +63,40 @@ class TemplateVersionResource extends JsonResource
     }
 
     /**
+     * The version's documents in order, by their public ids, so a client drafting the next
+     * version over the same documents can name them (issue #163). One entry for a single
+     * document.
+     *
+     * @return list<array{position: int, document_id: string|null, revision_id: string|null, title: string, page_count: int}>
+     */
+    private function setMembers(TemplateVersion $version): array
+    {
+        $set = $version->documentSet();
+
+        if ($set === null) {
+            return [];
+        }
+
+        $revisions = DocumentRevision::query()
+            ->whereIn('id', array_map(static fn (DocumentSetEntry $entry): int => $entry->revisionId, $set->entries))
+            ->with('document')
+            ->get()
+            ->keyBy('id');
+
+        return array_map(static function (DocumentSetEntry $entry) use ($revisions): array {
+            $revision = $revisions->get($entry->revisionId);
+
+            return [
+                'position' => $entry->position,
+                'document_id' => $revision instanceof DocumentRevision ? $revision->document?->public_id : null,
+                'revision_id' => $revision instanceof DocumentRevision ? $revision->public_id : null,
+                'title' => $entry->title,
+                'page_count' => $entry->pageCount,
+            ];
+        }, $set->entries);
+    }
+
+    /**
      * @return array<string, mixed>
      */
     public function toArray(Request $request): array
@@ -92,6 +128,7 @@ class TemplateVersionResource extends JsonResource
 
         if ($this->includeFieldSchema) {
             $payload['field_schema'] = $version->fieldSchemaDocument()->toArray();
+            $payload['documents'] = $this->setMembers($version);
         }
 
         return $payload;

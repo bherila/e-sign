@@ -10,7 +10,7 @@ application.
 | Signer: invitation to signature (phone width) | `Main` (invitation email) → `SignLanding` → `SignCode` → `SignSession` → `SignDecline` → `SignComplete` / `SignDeclined` |
 | Signer: interruptions and refusals | `SignStale`, `SignNoSession`, `SignUnavailable`, `SignRateLimited`, `SignDeclineUnavailable`, `SignLegacy` |
 | Sender and workspace admin (desktop) | `AdminSignIn`, `AdminDashboard`, `AdminMembers`, `AdminInvitation`, `AdminSettings` (branding), `AdminEditor` |
-| Sender agreements UI (#174) | `ProposalAgreements` → `ProposalAgreementDetail` (built), `ProposalNewAgreement` (proposal) |
+| Sender agreements UI (#174) | `ProposalAgreements` → `ProposalAgreementDetail`, `ProposalNewAgreement` (all built; artboards are the original proposals) |
 
 Review questions, known gaps and small findings are
 sticky notes in `canvas.json` under `notes`.

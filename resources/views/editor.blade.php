@@ -15,6 +15,22 @@
     pointer, and there is no useful no-JavaScript form of it. What the noscript block does is
     say so and point at the canonical JSON export, which is readable without any of this.
   --}}
+  @if (request()->has('continue') && ! $editor['read_only'])
+    {{--
+      Opened by the new-agreement upload flow. The address is rebuilt here from this template's
+      own id, never taken from the query string, so the link cannot point anywhere else.
+    --}}
+    <div class="mx-auto mb-3 flex w-full max-w-[1600px] flex-wrap items-center gap-3 rounded-md border px-4 py-3 text-sm">
+      <span>Place where each party fills in or signs, save, then continue to enter who they are.</span>
+      <a class="inline-flex min-h-9 items-center rounded-md bg-primary px-4 font-medium text-primary-foreground" href="{{ route('agreements.create', ['workspace' => $editor['workspace']['id']]) }}?oneoff={{ $editor['template']['id'] }}">Continue</a>
+    </div>
+  @else
+    <p class="mx-auto mb-3 w-full max-w-[1600px] text-sm">
+      <a class="underline underline-offset-4" href="{{ route('templates.show', ['workspace' => $editor['workspace']['id'], 'template' => $editor['template']['id']]) }}">Back to the template</a>
+      <span class="text-muted-foreground">— publish the version there once the fields are placed.</span>
+    </p>
+  @endif
+
   <div
     id="field-editor"
     class="mx-auto w-full max-w-[1600px]"

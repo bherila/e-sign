@@ -174,7 +174,7 @@
       "y": 6310,
       "w": 1280,
       "h": 1120,
-      "title": "Proposal · New agreement",
+      "title": "New agreement (built; the app adds the upload path and a review step)",
       "expand": "fill",
       "is_interactive": true
     },
@@ -261,7 +261,7 @@
       "x": 1520,
       "y": 4890,
       "w": 520,
-      "text": "Sender UI for agreements (#174): the agreements list and agreement detail are built (filter chips, search, recipients by step, documents, timeline, send, cancel with a reason, signed PDF and evidence downloads). The new-agreement flow is still a proposal on this canvas.",
+      "text": "Sender UI for agreements (#174) is built: the agreements list, agreement detail, the new-agreement flow (template or uploaded PDF → recipients → details → review, save as draft or send) and editable drafts, plus a templates library (create from a PDF with parties, edit parties, publish, new versions). Artboards in this row are the original proposals; the app's layout may differ.",
       "fill": "red",
       "size": "m"
     },
@@ -269,7 +269,7 @@
       "x": 2120,
       "y": 4890,
       "w": 520,
-      "text": "Coming soon, needs screens\n\n• #169 Approvers: an approval page ('I approve…', approval checkmark / stamp / date) and an 'Approved by' section on the completion report.\n• #169 CC recipients: no signing page; they only get the completed-copy mail.\n• #163 Multi-document: the review step and the editor both need a document switcher.\n• Template settings for Decline / Finish later (#165) have no UI yet (API only).",
+      "text": "Coming soon, needs screens\n\n• #169 Approvers: an approval page ('I approve…', approval checkmark / stamp / date) and an 'Approved by' section on the completion report.\n• #169 CC recipients: no signing page; they only get the completed-copy mail.\n• #163 Multi-document: the review step and the editor both need a document switcher.\n• Template settings for Decline / Finish later (#165): on the template page.",
       "fill": "purple",
       "size": "m"
     },

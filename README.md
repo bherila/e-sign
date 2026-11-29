@@ -5,8 +5,9 @@ agreements, built as an independently deployable Laravel application with a docu
 API and a versioned Firma-compatible HTTP/webhook facade.
 
 **Status:** pre-release, not yet deployed anywhere, and no release has been cut. The sealing
-pipeline, signer flow, evidence model, native API, Firma-compatible facade, delivery outbox and
-both deployment profiles are built and tested; Stages 0 to 4 are closed. What remains open:
+pipeline, signer flow, evidence model, native API, Firma-compatible facade, delivery outbox,
+both deployment profiles, and the sender's web UI (agreements, templates, new-agreement flow,
+workspace branding) are built and tested; Stages 0 to 4 are closed. What remains open:
 
 - deployment hardening ([#37](https://github.com/bherila/e-sign/issues/37)): the cPanel
   end-to-end smoke test and a restore drill against a real backup, both of which need a deployed
@@ -14,8 +15,7 @@ both deployment profiles are built and tested; Stages 0 to 4 are closed. What re
 - the staged pilot with the first consumer ([#43](https://github.com/bherila/e-sign/issues/43))
   and the identity-provider registration it needs
   ([#44](https://github.com/bherila/e-sign/issues/44));
-- the sender UI for agreements ([#174](https://github.com/bherila/e-sign/issues/174)), and
-  organization seals ([#164](https://github.com/bherila/e-sign/issues/164), deferred).
+- organization seals ([#164](https://github.com/bherila/e-sign/issues/164), deferred).
 
 The build order, acceptance gates, and open questions live in [docs/HANDOFF.md](docs/HANDOFF.md)
 and the GitHub issues; [docs/security/release-gates.md](docs/security/release-gates.md) maps each
@@ -114,7 +114,7 @@ image (Docker and Python 3 required).
 | `docs/adr/` | Architecture decision records. |
 | `docs/preparation/`, `docs/signing/`, `docs/evidence/`, `docs/delivery/` | How each module works: documents, document sets, templates, the field schema and coordinate space, anchors, the editor; the state machine, guest access and embedded events; finalization and sealing; mail, webhooks and the envelope event catalog. |
 | `docs/compatibility/` | [`firma-capability-matrix.md`](docs/compatibility/firma-capability-matrix.md): every in-profile Firma route, member and behaviour, its status (supported, intentionally different, unsupported) and the test that proves it. |
-| `docs/ux/` | Design canvases (HTML) for the admin and signing flows, and the proposed sender UI (issue #174). |
+| `docs/ux/` | Design canvases (HTML) for the signing, admin and sender flows. |
 | `docs/api/` | The HTTP surfaces. [`native-v1.md`](docs/api/native-v1.md) documents `/api/v1`: authentication, scopes, idempotency, pagination, errors, and the endpoint table. The OpenAPI 3.1 document is committed at [`resources/api/openapi-v1.json`](resources/api/openapi-v1.json) and served at `GET /api/v1/openapi.json`. [`firma-compat-v1.md`](docs/api/firma-compat-v1.md) documents the compatibility facade at `/functions/v1/signing-request-api`: the raw-key header, the percent coordinate convention, the three status representations, the download URL semantics, every intentional difference, and what is deliberately not impersonated. |
 | `docs/operations/` | Operator runbooks. [`bootstrap.md`](docs/operations/bootstrap.md) provisions the first workspace owner; there is no default administrator. [`retention.md`](docs/operations/retention.md) covers deletion policies and legal hold — executed agreements are never deleted automatically until an operator configures a reviewed policy — and [`backups.md`](docs/operations/backups.md) covers the four separate backups and the restore drill. [`provider-identity.md`](docs/operations/provider-identity.md) lists every credential the application accepts and how to turn on (and lock) the identity provider's lifecycle enforcement. |
 | `docs/stage0/` | Stage 0 feasibility findings, including what PAdES level the sealing pipeline actually reaches and how that was verified: [docs/stage0/sealing.md](docs/stage0/sealing.md) (soundness and trust, pyHanko) and [docs/stage0/pades-profile.md](docs/stage0/pades-profile.md) (ETSI profile conformance, European Commission DSS). |
