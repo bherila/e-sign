@@ -156,7 +156,7 @@
       "y": 6310,
       "w": 1280,
       "h": 900,
-      "title": "Proposal · Agreements list",
+      "title": "Agreements list (built; layout in the app may differ)",
       "expand": "fill",
       "is_interactive": true
     },
@@ -165,7 +165,7 @@
       "y": 6310,
       "w": 1280,
       "h": 1120,
-      "title": "Proposal · Agreement detail",
+      "title": "Agreement detail (built; layout in the app may differ)",
       "expand": "fill",
       "is_interactive": true
     },
@@ -261,7 +261,7 @@
       "x": 1520,
       "y": 4890,
       "w": 520,
-      "text": "Gap: there is no sender UI for agreements.\n\nUploading a document, building an envelope from a template, sending it, watching who has signed, reminding, cancelling and downloading the executed PDF all exist only in the native API and the compatibility API. The only sender screens are workspaces, members and the template field editor.\n\nThat is the biggest design decision on this canvas: design an agreements list + detail + 'new agreement' flow, or keep the product API-first?",
+      "text": "Sender UI for agreements (#174): the agreements list and agreement detail are built (filter chips, search, recipients by step, documents, timeline, send, cancel with a reason, signed PDF and evidence downloads). The new-agreement flow is still a proposal on this canvas.",
       "fill": "red",
       "size": "m"
     },
