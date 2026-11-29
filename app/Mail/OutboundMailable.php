@@ -149,13 +149,20 @@ abstract class OutboundMailable extends Mailable
             with: [
                 'context' => MailCopy::from($this->context),
                 'brand' => $this->brand(),
+                // Workspace-supplied text goes through the same Markdown escaping as the context
+                // (MailCopy): Blade escapes HTML, not Markdown, so a display name of
+                // `![x](https://…)` would otherwise become a remote image in the body or footer.
+                // `headerName` is the one raw value, for the header cell and the logo's alt text,
+                // which the layout inserts as HTML without parsing Markdown.
                 'branding' => [
-                    'name' => $this->workspaceBrand?->name ?? $this->brand(),
-                    'productName' => $this->brand(),
+                    'name' => MailCopy::escape($this->workspaceBrand?->name ?? $this->brand()),
+                    'headerName' => $this->workspaceBrand?->name ?? $this->brand(),
+                    'productName' => MailCopy::escape($this->brand()),
+                    'isWorkspaceBrand' => $this->workspaceBrand !== null && $this->workspaceBrand->isWorkspaceBrand(),
                     'logoCid' => $this->logoBytes !== null ? self::LOGO_CID : null,
-                    'supportText' => $this->workspaceBrand !== null
+                    'supportText' => MailCopy::escape($this->workspaceBrand !== null
                         ? $this->workspaceBrand->supportText
-                        : $this->deploymentSupportText(),
+                        : $this->deploymentSupportText()),
                 ],
             ],
         );

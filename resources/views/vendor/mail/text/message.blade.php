@@ -3,13 +3,15 @@
 @php
   $brandName = is_array($branding) ? (string) ($branding['name'] ?? config('app.name')) : (string) config('app.name');
   $productName = is_array($branding) ? (string) ($branding['productName'] ?? config('app.name')) : (string) config('app.name');
+  $headerName = is_array($branding) ? (string) ($branding['headerName'] ?? config('app.name')) : (string) config('app.name');
+  $onBehalf = is_array($branding) && ($branding['isWorkspaceBrand'] ?? false) === true;
   $supportText = is_array($branding) ? ($branding['supportText'] ?? null) : null;
 @endphp
 <x-mail::layout>
     {{-- Header --}}
     <x-slot:header>
         <x-mail::header :url="config('app.url')">
-            {{ $brandName }}
+            {{ $headerName }}
         </x-mail::header>
     </x-slot:header>
 
@@ -32,7 +34,7 @@
 {{ $supportText }}
 
             @endif
-            {{ $brandName !== $productName ? 'Sent by '.$productName.' on behalf of '.$brandName.'.' : 'Sent by '.$productName.'.' }}
+            {{ $onBehalf ? 'Sent by '.$productName.' on behalf of '.$brandName.'.' : 'Sent by '.$productName.'.' }}
         </x-mail::footer>
     </x-slot:footer>
 </x-mail::layout>

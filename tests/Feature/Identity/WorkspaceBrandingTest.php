@@ -218,6 +218,29 @@ final class WorkspaceBrandingTest extends TestCase
         $mail->assertSeeInText('Questions? Contact legal@example.test');
     }
 
+    public function test_branding_text_cannot_inject_markdown_into_mail(): void
+    {
+        WorkspaceBranding::query()->create([
+            'workspace_id' => $this->workspace->getKey(),
+            'display_name' => '![x](https://tracker.example.test/pixel.png)',
+            'support_text' => '[Click here](https://phish.example.test)',
+        ]);
+
+        $brand = app(BrandResolver::class)->forWorkspace($this->workspace);
+        $mail = (new InvitationMail(new MailContext(
+            recipientName: 'Example Buyer',
+            senderName: 'Synthetic Workspace',
+            agreementTitle: 'Synthetic NDA',
+            actionUrl: 'https://esign.example.test/sign/x/y',
+        )))->withBrand($brand, app(LogoStore::class));
+
+        $html = $mail->render();
+
+        $this->assertStringNotContainsString('<img src="https://tracker.example.test', $html);
+        $this->assertStringNotContainsString('href="https://phish.example.test"', $html);
+        $this->assertStringNotContainsString('tracker.example.test/pixel.png"', $html);
+    }
+
     public function test_without_a_workspace_brand_mail_is_the_deployments(): void
     {
         $mail = new InvitationMail(new MailContext(

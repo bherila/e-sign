@@ -5,9 +5,12 @@
   App\Mail\OutboundMailable; without it this is the deployment's product name.
 --}}
 @props(['branding' => null])
+{{-- `name`, `productName` and `supportText` arrive Markdown-escaped (App\Mail\MailCopy); `headerName` is raw, for the header cell only. --}}
 @php
   $brandName = is_array($branding) ? (string) ($branding['name'] ?? config('app.name')) : (string) config('app.name');
+  $headerName = is_array($branding) ? (string) ($branding['headerName'] ?? config('app.name')) : (string) config('app.name');
   $productName = is_array($branding) ? (string) ($branding['productName'] ?? config('app.name')) : (string) config('app.name');
+  $onBehalf = is_array($branding) && ($branding['isWorkspaceBrand'] ?? false) === true;
   $logoCid = is_array($branding) ? ($branding['logoCid'] ?? null) : null;
   $supportText = is_array($branding) ? ($branding['supportText'] ?? null) : null;
 @endphp
@@ -17,9 +20,9 @@
 <tr>
 <td class="header">
 @if ($logoCid)
-<img src="cid:{{ $logoCid }}" alt="{{ $brandName }}" style="max-height: 48px; max-width: 240px; border: 0;">
+<img src="cid:{{ $logoCid }}" alt="{{ $headerName }}" style="max-height: 48px; max-width: 240px; border: 0;">
 @else
-<span style="display: inline-block;">{{ $brandName }}</span>
+<span style="display: inline-block;">{{ $headerName }}</span>
 @endif
 </td>
 </tr>
@@ -44,7 +47,7 @@
 {{ $supportText }}
 
 @endif
-@if ($brandName !== $productName)
+@if ($onBehalf)
 Sent by {{ $productName }} on behalf of {{ $brandName }}.
 @else
 Sent by {{ $productName }}.
