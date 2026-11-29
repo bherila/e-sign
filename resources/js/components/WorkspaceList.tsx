@@ -7,6 +7,8 @@ export interface WorkspaceSummary {
   slug: string;
   role: string;
   roleLabel: string;
+  /** The workspace's first section this person may open; the workspace list when there is none. */
+  openUrl?: string | null;
   membersUrl?: string | null;
 }
 
@@ -37,7 +39,15 @@ export default function WorkspaceList({ workspaces }: WorkspaceListProps) {
       <TableBody>
         {workspaces.map((workspace) => (
           <TableRow key={workspace.publicId}>
-            <TableCell className="font-medium">{workspace.name}</TableCell>
+            <TableCell className="font-medium">
+              {workspace.openUrl && workspace.openUrl !== window.location.href && !workspace.openUrl.endsWith('/dashboard') ? (
+                <a href={workspace.openUrl} className="underline underline-offset-4">
+                  {workspace.name}
+                </a>
+              ) : (
+                workspace.name
+              )}
+            </TableCell>
             <TableCell className="text-muted-foreground">{workspace.slug}</TableCell>
             <TableCell>
               <Badge variant="secondary">{workspace.roleLabel}</Badge>

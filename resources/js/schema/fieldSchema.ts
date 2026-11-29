@@ -59,6 +59,30 @@ export const FIELD_TYPES = [
 
 export type FieldType = (typeof FIELD_TYPES)[number];
 
+/**
+ * What a person reads for each field type. The schema value stays the stored identifier; this
+ * is only the label a picker shows, so `agreement_date` is never presented as a word.
+ */
+export const FIELD_TYPE_LABELS: Record<FieldType, string> = {
+  signature: "Signature",
+  initials: "Initials",
+  text: "Text",
+  name: "Full name",
+  company: "Company",
+  title: "Job title",
+  agreement_date: "Agreement date",
+  signing_date: "Date signed",
+  checkbox: "Checkbox",
+  approval_signature: "Approval signature",
+  approval_checkmark: "Approval checkmark",
+  approval_date: "Date approved",
+};
+
+/** The label for a type, falling back to the raw value for one this build does not know. */
+export function fieldTypeLabel(type: string): string {
+  return (FIELD_TYPE_LABELS as Record<string, string>)[type] ?? type;
+}
+
 /** Field types an approver owns, and only an approver (schema 1.2). */
 export const APPROVAL_FIELD_TYPES = ["approval_signature", "approval_checkmark", "approval_date"] as const;
 

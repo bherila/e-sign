@@ -5,7 +5,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="csrf-token" content="{{ csrf_token() }}">
-    <title>{{ config('app.name') }}</title>
+    <title>{{ isset($title) ? $title.' — ' : '' }}{{ config('app.name') }}</title>
     <meta name="color-scheme" content="dark light">
     <meta name="darkreader-lock">
     {{-- Hashed, because the server caches .js files as immutable for a year. --}}
@@ -14,17 +14,16 @@
     @stack('head')
   </head>
   <body class="min-h-screen flex flex-col">
-    <header class="site-header border-b border-gray-200 dark:border-[#3E3E3A] h-14">
+    <header class="site-header border-b border-gray-200 dark:border-[#3E3E3A] min-h-14">
       {{--
-        Only `data-authenticated`. The template's `user_role === 'Admin'` check was dead: this
-        application has no `user_role` column and no global administrator, by design. Authority
-        is a workspace membership row (see App\Domain\Identity), so an "is admin" flag in the
-        chrome would be a claim nothing can back up.
+        The navigation is composed by App\Http\View\AppNavigation from membership rows, the
+        same source the policy reads, so every link it offers is a page the person may open.
+        There is deliberately no "is admin" flag: authority is a workspace membership row.
       --}}
       <div
         id="navbar"
-        data-authenticated="{{ auth()->check() ? 'true' : 'false' }}"
         data-app-name="{{ config('app.name') }}"
+        data-navigation="{{ json_encode($navigation ?? ['productName' => config('app.name'), 'authenticated' => auth()->check(), 'userName' => null, 'logoutUrl' => null, 'workspaces' => [], 'current' => null], JSON_THROW_ON_ERROR) }}"
       ></div>
     </header>
 

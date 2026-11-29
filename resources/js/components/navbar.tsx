@@ -1,117 +1,201 @@
-import {Laptop, Moon, Sun } from 'lucide-react';
+import { Check, ChevronsUpDown, Laptop, LogOut, Moon, Sun } from 'lucide-react';
 import * as React from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
+
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+
+export interface NavigationLink {
+  label: string;
+  url: string;
+  active: boolean;
+}
+
+export interface NavigationWorkspace {
+  publicId: string;
+  name: string;
+  homeUrl: string;
+}
+
+/**
+ * Composed on the server by App\Http\View\AppNavigation from membership rows. There is
+ * deliberately no `isAdmin`: authority is a workspace membership, so the chrome only lists the
+ * sections the person's role in the current workspace admits them to.
+ */
+export interface Navigation {
+  productName: string;
+  authenticated: boolean;
+  userName: string | null;
+  logoutUrl: string | null;
+  workspaces: NavigationWorkspace[];
+  current: { publicId: string; name: string; links: NavigationLink[] } | null;
+}
 
 interface NavbarProps {
-  /**
-   * There is deliberately no `isAdmin`. This application has no global administrator role:
-   * authority is a workspace membership row, so the chrome has nothing to assert about it.
-   */
-  authenticated: boolean;
-  /** The deployment's name, `config('app.name')` (APP_NAME), read from the mount point. */
-  appName: string;
+  navigation: Navigation;
 }
 
 type ThemeMode = 'system' | 'dark' | 'light';
 
-function applyTheme(mode: ThemeMode) {
+function applyTheme(mode: ThemeMode): void {
   const root = document.documentElement;
   const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
   const isDark = mode === 'dark' || (mode === 'system' && prefersDark);
   root.classList.toggle('dark', isDark);
 }
 
-export default function Navbar({ authenticated, appName }: NavbarProps) {
-  const [toolsOpen, setToolsOpen] = useState(false);
-  const toolsRef = useRef<HTMLLIElement | null>(null);
-  const [theme, setTheme] = useState<ThemeMode>(() => (localStorage.getItem('theme') as ThemeMode) || 'system');
+function readTheme(): ThemeMode {
+  try {
+    const saved = localStorage.getItem('theme');
+
+    return saved === 'dark' || saved === 'light' ? saved : 'system';
+  } catch {
+    return 'system';
+  }
+}
+
+function csrfToken(): string {
+  return document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content ?? '';
+}
+
+const THEME_OPTIONS: { mode: ThemeMode; label: string; Icon: typeof Laptop }[] = [
+  { mode: 'system', label: 'System theme', Icon: Laptop },
+  { mode: 'dark', label: 'Dark theme', Icon: Moon },
+  { mode: 'light', label: 'Light theme', Icon: Sun },
+];
+
+function ThemeToggle() {
+  const [theme, setTheme] = useState<ThemeMode>(readTheme);
 
   useEffect(() => {
     applyTheme(theme);
-    localStorage.setItem('theme', theme);
+    try {
+      localStorage.setItem('theme', theme);
+    } catch {
+      // A private window may refuse storage; the theme still applies for this page.
+    }
   }, [theme]);
-
-  useEffect(() => {
-    const handler = (e: MouseEvent) => {
-      if (!toolsRef.current) return;
-      if (!toolsRef.current.contains(e.target as Node)) setToolsOpen(false);
-    };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, []);
 
   useEffect(() => {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const onChange = () => {
-      const saved = (localStorage.getItem('theme') as ThemeMode) || 'system';
-      if (saved === 'system') applyTheme('system');
+      if (readTheme() === 'system') applyTheme('system');
     };
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
   return (
-    <nav className='mx-auto max-w-7xl px-4 py-3 flex items-center justify-between gap-4'>
-      {/* Left: Branding + Main nav */}
-      <div className='flex items-center gap-6'>
+    <div className='inline-flex items-center overflow-hidden rounded-md border border-gray-200 dark:border-[#3E3E3A]' role='group' aria-label='Colour theme'>
+      {THEME_OPTIONS.map(({ mode, label, Icon }) => (
+        <button
+          key={mode}
+          type='button'
+          onClick={() => setTheme(mode)}
+          className={`px-2 py-1.5 hover:bg-gray-50 dark:hover:bg-[#1f1f1e] ${
+            theme === mode ? 'bg-gray-900 text-white dark:bg-[#262625] dark:text-gray-50' : 'text-gray-500 dark:text-gray-400'
+          }`}
+          title={label}
+          aria-label={label}
+          aria-pressed={theme === mode}
+        >
+          <Icon className='w-4 h-4' />
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function WorkspaceSwitcher({ navigation }: NavbarProps) {
+  const { workspaces, current } = navigation;
+
+  if (workspaces.length === 0) {
+    return null;
+  }
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        className='inline-flex max-w-[14rem] items-center gap-1 rounded-md border border-gray-200 px-2 py-1.5 text-sm hover:bg-gray-50 dark:border-[#3E3E3A] dark:hover:bg-[#1f1f1e]'
+        aria-label={current ? `Workspace: ${current.name}. Switch workspace` : 'Choose a workspace'}
+      >
+        <span className='truncate'>{current ? current.name : 'Choose a workspace'}</span>
+        <ChevronsUpDown className='h-4 w-4 shrink-0 opacity-60' aria-hidden='true' />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align='start' className='min-w-[14rem]'>
+        <DropdownMenuLabel>Workspaces</DropdownMenuLabel>
+        {workspaces.map((workspace) => (
+          <DropdownMenuItem key={workspace.publicId} onClick={() => window.location.assign(workspace.homeUrl)}>
+            <span className='flex-1 truncate'>{workspace.name}</span>
+            {current?.publicId === workspace.publicId ? <Check className='h-4 w-4' aria-label='current' /> : null}
+          </DropdownMenuItem>
+        ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onClick={() => window.location.assign('/dashboard')}>All workspaces</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function SignOut({ logoutUrl, userName }: { logoutUrl: string; userName: string | null }) {
+  return (
+    <form method='POST' action={logoutUrl} className='flex items-center gap-2'>
+      <input type='hidden' name='_token' value={csrfToken()} />
+      {userName ? <span className='hidden lg:inline text-sm text-muted-foreground truncate max-w-[12rem]'>{userName}</span> : null}
+      <button
+        type='submit'
+        className='inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-sm hover:bg-gray-50 dark:hover:bg-[#1f1f1e]'
+      >
+        <LogOut className='h-4 w-4' aria-hidden='true' />
+        <span>Sign out</span>
+      </button>
+    </form>
+  );
+}
+
+export default function Navbar({ navigation }: NavbarProps) {
+  const links = navigation.current?.links ?? [];
+
+  return (
+    <nav className='mx-auto max-w-7xl px-4 py-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2' aria-label='Main'>
+      <div className='flex flex-wrap items-center gap-x-5 gap-y-2 min-w-0'>
         <a href='/' className='select-none'>
-          <h1 className='text-lg font-semibold tracking-tight'>{appName}</h1>
+          <span className='text-lg font-semibold tracking-tight'>{navigation.productName}</span>
         </a>
-        <ul className='hidden md:flex items-center gap-4 text-sm'>
-          <li><a className='hover:underline underline-offset-4' href='/'>Home</a></li>
-          {/* The one thing the chrome can honestly say about the visitor. */}
-          {authenticated ? (
-            <li><a className='hover:underline underline-offset-4' href='/dashboard'>Workspaces</a></li>
-          ) : (
-            <li><a className='hover:underline underline-offset-4' href='/login'>Sign in</a></li>
-          )}
-        </ul>
+        {navigation.authenticated ? <WorkspaceSwitcher navigation={navigation} /> : null}
+        {links.length > 0 ? (
+          <ul className='flex flex-wrap items-center gap-x-4 gap-y-1 text-sm'>
+            {links.map((link) => (
+              <li key={link.url}>
+                <a
+                  className={`underline-offset-4 hover:underline ${link.active ? 'font-semibold underline' : ''}`}
+                  href={link.url}
+                  aria-current={link.active ? 'page' : undefined}
+                >
+                  {link.label}
+                </a>
+              </li>
+            ))}
+          </ul>
+        ) : null}
       </div>
 
-      {/* Right: Theme toggle */}
       <div className='flex items-center gap-3'>
-        {/* Tri-state theme toggle */}
-        <div className='inline-flex items-center overflow-hidden rounded-md border border-gray-200 dark:border-[#3E3E3A]'>
-          <button
-            type='button'
-            onClick={() => setTheme('system')}
-            className={`px-2 py-1.5 hover:bg-gray-50 dark:hover:bg-[#1f1f1e] ${
-              theme === 'system'
-                ? 'bg-gray-900 text-white dark:bg-[#262625] dark:text-gray-50'
-                : 'text-gray-500 dark:text-gray-400'
-            }`}
-            title='System'
-            aria-pressed={theme === 'system'}
-          >
-            <Laptop className='w-4 h-4' />
-          </button>
-          <button
-            type='button'
-            onClick={() => setTheme('dark')}
-            className={`px-2 py-1.5 hover:bg-gray-50 dark:hover:bg-[#1f1f1e] ${
-              theme === 'dark'
-                ? 'bg-gray-900 text-white dark:bg-[#262625] dark:text-gray-50'
-                : 'text-gray-500 dark:text-gray-400'
-            }`}
-            title='Dark'
-            aria-pressed={theme === 'dark'}
-          >
-            <Moon className='w-4 h-4' />
-          </button>
-          <button
-            type='button'
-            onClick={() => setTheme('light')}
-            className={`px-2 py-1.5 hover:bg-gray-50 dark:hover:bg-[#1f1f1e] ${
-              theme === 'light'
-                ? 'bg-gray-900 text-white dark:bg-[#262625] dark:text-gray-50'
-                : 'text-gray-500 dark:text-gray-400'
-            }`}
-            title='Light'
-            aria-pressed={theme === 'light'}
-          >
-            <Sun className='w-4 h-4' />
-          </button>
-        </div>
+        {navigation.authenticated && navigation.logoutUrl ? (
+          <SignOut logoutUrl={navigation.logoutUrl} userName={navigation.userName} />
+        ) : null}
+        {!navigation.authenticated ? (
+          <a className='text-sm underline-offset-4 hover:underline' href='/login'>
+            Sign in
+          </a>
+        ) : null}
+        <ThemeToggle />
       </div>
     </nav>
   );

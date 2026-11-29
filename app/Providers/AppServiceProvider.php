@@ -9,6 +9,7 @@ use App\Domain\Identity\Credentials\CurrentPrincipal;
 use App\Domain\Identity\DelegatedAccess\ApplicationAccessAdapter;
 use App\Domain\Identity\Models\Workspace;
 use App\Domain\Identity\Policies\WorkspacePolicy;
+use App\Http\View\AppNavigation;
 use App\Listeners\UpdateLastLoginDate;
 use BWH\Auth\Contracts\AuthUserPolicy;
 use BWH\Auth\Contracts\LocalCredentialPolicy;
@@ -21,6 +22,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\View;
 use Illuminate\Support\ServiceProvider;
 use RuntimeException;
 use Spatie\Csp\AddCspHeaders;
@@ -96,6 +98,12 @@ class AppServiceProvider extends ServiceProvider
         // Registered explicitly: policy auto-discovery looks for App\Policies\<Model>Policy
         // and never finds a policy that lives in a domain module.
         Gate::policy(Workspace::class, WorkspacePolicy::class);
+
+        // The signed-in chrome (product name, workspace switcher, sections). Composed for the
+        // sender layout only: guest signing pages have their own layout and no navigation.
+        View::composer('layouts.app', static function (\Illuminate\Contracts\View\View $view): void {
+            $view->with('navigation', AppNavigation::for(request()));
+        });
 
         // Register the Spatie CSP middleware globally if the HTTP kernel is available.
         if ($this->app->bound(Kernel::class)) {

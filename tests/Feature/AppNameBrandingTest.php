@@ -29,14 +29,15 @@ class AppNameBrandingTest extends TestCase
         config(['app.name' => self::NAME]);
     }
 
-    public function test_the_home_page_hands_the_deployment_name_to_both_islands(): void
+    public function test_the_home_page_names_the_deployment(): void
     {
         $response = $this->get('/')->assertOk();
 
         $escaped = e(self::NAME);
-        $response->assertSee('id="home" data-app-name="'.$escaped.'"', false);
+        // Server-rendered heading, the title, and the navigation island's attribute.
+        $response->assertSee('<h1 class="text-4xl font-semibold tracking-tight">'.$escaped.'</h1>', false);
         $response->assertSee('<title>'.$escaped.'</title>', false);
-        $this->assertSame(2, substr_count((string) $response->getContent(), 'data-app-name="'.$escaped.'"'));
+        $response->assertSee('data-app-name="'.$escaped.'"', false);
     }
 
     public function test_every_page_on_the_application_layout_names_the_deployment_in_the_navigation(): void
@@ -52,7 +53,7 @@ class AppNameBrandingTest extends TestCase
     public function test_no_page_shell_or_island_carries_a_hard_coded_product_name(): void
     {
         // The name used to live in the bundle; a regression would put it back there.
-        foreach (['js/components/navbar.tsx', 'js/components/HomeHero.tsx', 'js/home.tsx'] as $file) {
+        foreach (['js/components/navbar.tsx', 'js/navbar.tsx'] as $file) {
             $source = (string) file_get_contents(resource_path($file));
 
             $this->assertStringNotContainsString('>Application<', $source, $file);

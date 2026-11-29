@@ -13,7 +13,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
-import { FIELD_TYPES, fieldOwners, type FieldSchemaDocument, fieldTypesFor } from "@/schema/fieldSchema";
+import { FIELD_TYPES, fieldOwners, type FieldSchemaDocument, fieldTypeLabel, fieldTypesFor } from "@/schema/fieldSchema";
 
 import type { FieldPatch } from "./editorReducer";
 import { EditorSelect } from "./EditorSelect";
@@ -70,7 +70,7 @@ export function FieldTable({
   const typeOptionsFor = (recipientId: string, current: (typeof FIELD_TYPES)[number]) => {
     const allowed = fieldTypesFor(document.recipients.find((recipient) => recipient.id === recipientId)?.designation);
 
-    return (allowed.includes(current) ? allowed : [current, ...allowed]).map((type) => ({ value: type, label: type }));
+    return (allowed.includes(current) ? allowed : [current, ...allowed]).map((type) => ({ value: type, label: fieldTypeLabel(type) }));
   };
 
   return (

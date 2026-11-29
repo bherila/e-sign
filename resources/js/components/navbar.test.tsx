@@ -1,11 +1,11 @@
 import { render, screen } from '@testing-library/react';
 
-import HomeHero from './HomeHero';
-import Navbar from './navbar';
+import Navbar, { type Navigation } from './navbar';
 
 /**
- * Staging acceptance B3: the chrome said "Application" and the home page "BWH eSign — Scaffold
- * only", whatever the deployment was called. Both now show the name the server hands them.
+ * Staging acceptance B3: the chrome said "Application" whatever the deployment was called. It
+ * now shows the name the server hands it, and for a signed-in person only the sections the
+ * server composed from their memberships.
  */
 
 beforeAll(() => {
@@ -26,29 +26,49 @@ beforeAll(() => {
   });
 });
 
+const guest: Navigation = {
+  productName: 'Example eSign',
+  authenticated: false,
+  userName: null,
+  logoutUrl: null,
+  workspaces: [],
+  current: null,
+};
+
+const member: Navigation = {
+  productName: 'Example eSign',
+  authenticated: true,
+  userName: 'Example Owner',
+  logoutUrl: '/logout',
+  workspaces: [{ publicId: '01JEXAMPLEWORKSPACE0000000', name: 'Example Workspace', homeUrl: '/workspaces/x/members' }],
+  current: {
+    publicId: '01JEXAMPLEWORKSPACE0000000',
+    name: 'Example Workspace',
+    links: [{ label: 'Members', url: '/workspaces/x/members', active: true }],
+  },
+};
+
 describe('Navbar', () => {
   it('names the deployment, not a placeholder', () => {
-    render(<Navbar authenticated={false} appName="Example eSign" />);
+    render(<Navbar navigation={guest} />);
 
-    expect(screen.getByRole('heading', { name: 'Example eSign' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Example eSign' })).toHaveAttribute('href', '/');
     expect(screen.queryByText('Application')).not.toBeInTheDocument();
   });
 
-  it('offers sign-in to a visitor and the workspaces to a signed-in person', () => {
-    const { rerender } = render(<Navbar authenticated={false} appName="Example eSign" />);
+  it('offers sign-in to a visitor', () => {
+    render(<Navbar navigation={guest} />);
+
     expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login');
-
-    rerender(<Navbar authenticated appName="Example eSign" />);
-    expect(screen.getByRole('link', { name: 'Workspaces' })).toHaveAttribute('href', '/dashboard');
+    expect(screen.queryByRole('button', { name: 'Sign out' })).not.toBeInTheDocument();
   });
-});
 
-describe('HomeHero', () => {
-  it('uses the deployment name and no longer claims to be a scaffold', () => {
-    render(<HomeHero appName="Example eSign" />);
+  it('offers a signed-in person their workspace, its sections and sign-out', () => {
+    render(<Navbar navigation={member} />);
 
-    expect(screen.getByRole('heading', { level: 1, name: 'Example eSign' })).toBeInTheDocument();
-    expect(screen.queryByText(/scaffold/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/BWH eSign/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Workspace: Example Workspace/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Members' })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Sign in' })).not.toBeInTheDocument();
   });
 });

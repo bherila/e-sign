@@ -8,6 +8,7 @@ import {
   type FieldDefinition,
   fieldOwners,
   type FieldSchemaDocument,
+  fieldTypeLabel,
   fieldTypesFor,
 } from "@/schema/fieldSchema";
 
@@ -282,5 +283,5 @@ function typeOptionsFor(
   const allowed = fieldTypesFor(document.recipients.find((recipient) => recipient.id === field.recipient_id)?.designation);
   const types = allowed.includes(field.type) ? allowed : [field.type, ...allowed];
 
-  return types.map((type) => ({ value: type, label: type }));
+  return types.map((type) => ({ value: type, label: fieldTypeLabel(type) }));
 }

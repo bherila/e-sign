@@ -6,6 +6,7 @@ namespace App\Http\Controllers;
 
 use App\Domain\Identity\Enums\WorkspacePermission;
 use App\Domain\Identity\Models\WorkspaceMembership;
+use App\Http\View\AppNavigation;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\Request;
 
@@ -42,6 +43,7 @@ class DashboardController extends Controller
                 'slug' => (string) $membership->workspace?->slug,
                 'role' => $membership->role->value,
                 'roleLabel' => $membership->role->label(),
+                'openUrl' => AppNavigation::homeUrl($membership),
                 'membersUrl' => $membership->role->can(WorkspacePermission::ManageMembers)
                     ? route('members.index', ['workspace' => (string) $membership->workspace?->public_id])
                     : null,
