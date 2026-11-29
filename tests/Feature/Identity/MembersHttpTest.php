@@ -279,9 +279,9 @@ final class MembersHttpTest extends TestCase
 
     public function test_the_dashboard_links_to_members_only_where_the_role_can_manage_them(): void
     {
-        $this->actingAs($this->admin)->get('/dashboard')->assertOk()->assertSee('membersUrl', false)->assertSee('members', false);
+        $this->actingAs($this->admin)->get('/dashboard?all=1')->assertOk()->assertSee('membersUrl', false)->assertSee('members', false);
 
-        $html = (string) $this->actingAs($this->sender)->get('/dashboard')->assertOk()->getContent();
+        $html = (string) $this->actingAs($this->sender)->get('/dashboard?all=1')->assertOk()->getContent();
         $this->assertStringContainsString('&quot;membersUrl&quot;:null', $html);
     }
 

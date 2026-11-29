@@ -50,7 +50,7 @@ final class NavigationTest extends TestCase
         $owner = DocumentWorkspace::memberOf($mine, WorkspaceRole::Owner);
         DocumentWorkspace::memberOf($theirs, WorkspaceRole::Owner);
 
-        $navigation = $this->navigation($this->actingAs($owner)->get('/dashboard'));
+        $navigation = $this->navigation($this->actingAs($owner)->get('/dashboard?all=1'));
 
         $this->assertSame('Synthetic eSign', $navigation['productName']);
         $this->assertTrue($navigation['authenticated']);
@@ -65,8 +65,8 @@ final class NavigationTest extends TestCase
         $owner = DocumentWorkspace::memberOf($workspace, WorkspaceRole::Owner);
         $auditor = DocumentWorkspace::memberOf($workspace, WorkspaceRole::Auditor);
 
-        $ownerLinks = array_column($this->navigation($this->actingAs($owner)->get('/dashboard'))['current']['links'], 'label');
-        $auditorLinks = array_column($this->navigation($this->actingAs($auditor)->get('/dashboard'))['current']['links'], 'label');
+        $ownerLinks = array_column($this->navigation($this->actingAs($owner)->get('/dashboard?all=1'))['current']['links'], 'label');
+        $auditorLinks = array_column($this->navigation($this->actingAs($auditor)->get('/dashboard?all=1'))['current']['links'], 'label');
 
         $this->assertContains('Members', $ownerLinks);
         $this->assertNotContains('Members', $auditorLinks);
@@ -91,7 +91,7 @@ final class NavigationTest extends TestCase
         // Back on a page with no workspace in its URL, the remembered one is still current.
         $this->assertSame(
             $second->public_id,
-            $this->navigation($this->actingAs($owner)->get('/dashboard'))['current']['publicId'] ?? null,
+            $this->navigation($this->actingAs($owner)->get('/dashboard?all=1'))['current']['publicId'] ?? null,
         );
     }
 
@@ -102,7 +102,7 @@ final class NavigationTest extends TestCase
         $owner = DocumentWorkspace::memberOf($first, WorkspaceRole::Owner);
 
         $navigation = $this->navigation(
-            $this->actingAs($owner)->withSession([AppNavigation::SESSION_KEY => $other->public_id])->get('/dashboard'),
+            $this->actingAs($owner)->withSession([AppNavigation::SESSION_KEY => $other->public_id])->get('/dashboard?all=1'),
         );
 
         $this->assertSame($first->public_id, $navigation['current']['publicId'] ?? null);

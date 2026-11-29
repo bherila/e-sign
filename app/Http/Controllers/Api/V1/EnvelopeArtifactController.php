@@ -5,18 +5,13 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Api\V1;
 
 use App\Domain\Evidence\Finalization\EvidenceExporter;
-use App\Domain\Integration\Native\ApiException;
 use App\Domain\Integration\Native\ArtifactLocator;
-use App\Domain\Integration\Native\ErrorCode;
 use App\Domain\Integration\Native\LocatedArtifact;
-use App\Domain\Signing\Envelopes\EnvelopeState;
 use App\Domain\Signing\Models\Envelope;
+use App\Http\Controllers\Concerns\StreamsEnvelopeArtifacts;
 use App\Http\Requests\Api\V1\EnvelopeRequest;
 use App\Http\Resources\Api\V1\ArtifactResource;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Support\Str;
-use RuntimeException;
-use Symfony\Component\HttpFoundation\HeaderUtils;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
@@ -45,6 +40,8 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  */
 class EnvelopeArtifactController extends ApiController
 {
+    use StreamsEnvelopeArtifacts;
+
     public function __construct(
         private readonly ArtifactLocator $artifacts,
         private readonly EvidenceExporter $exporter,
@@ -53,7 +50,7 @@ class EnvelopeArtifactController extends ApiController
     public function index(EnvelopeRequest $request): JsonResponse
     {
         $envelope = $request->envelope();
-        $found = $this->available($envelope);
+        $found = $this->availableArtifacts($envelope);
 
         return response()->json([
             'data' => array_map(
@@ -67,49 +64,7 @@ class EnvelopeArtifactController extends ApiController
 
     public function download(EnvelopeRequest $request): StreamedResponse
     {
-        $envelope = $request->envelope();
-        $this->available($envelope);
-
-        $artifact = $this->artifacts->find($envelope, (string) $request->route('artifact'));
-
-        if (! $artifact instanceof LocatedArtifact) {
-            throw ApiException::notFound('artifact');
-        }
-
-        $stream = $artifact->open();
-
-        if (! is_resource($stream)) {
-            // The locator says the bytes are there and the disk says otherwise. Fail loudly:
-            // a truncated or empty 200 looks to a client like a valid short PDF.
-            throw new RuntimeException(
-                'Artifact '.$artifact->id.' of envelope '.$envelope->public_id.' is recorded but not readable.',
-            );
-        }
-
-        return new StreamedResponse(
-            function () use ($stream): void {
-                // Straight from the storage stream to the output stream: a 200-page sealed
-                // contract costs the same memory as a one-page one, on every driver.
-                fpassthru($stream);
-                fclose($stream);
-            },
-            200,
-            [
-                'Content-Type' => $artifact->contentType,
-                'Content-Length' => (string) $artifact->bytes,
-                'Content-Disposition' => HeaderUtils::makeDisposition(
-                    HeaderUtils::DISPOSITION_ATTACHMENT,
-                    $artifact->filename,
-                    $artifact->filename,
-                ),
-                'X-Content-Type-Options' => 'nosniff',
-                'Cache-Control' => 'private, no-store',
-                'Referrer-Policy' => 'no-referrer',
-                // The digest recorded at finalization, so a caller can verify the transfer
-                // without a second request.
-                'X-Artifact-Sha256' => $artifact->sha256,
-            ],
-        );
+        return $this->streamArtifact($request->envelope(), (string) $request->route('artifact'));
     }
 
     /**
@@ -134,79 +89,16 @@ class EnvelopeArtifactController extends ApiController
      */
     public function bundle(EnvelopeRequest $request): StreamedResponse
     {
-        $envelope = $request->envelope();
-        $this->available($envelope);
-
-        $path = $this->exporter->bundle($envelope);
-        $bytes = filesize($path);
-
-        if ($bytes === false) {
-            @unlink($path);
-
-            throw new RuntimeException('The evidence export for envelope '.$envelope->public_id.' is not readable.');
-        }
-
-        $filename = sprintf(
-            '%s-evidence-%s.zip',
-            Str::slug(Str::limit((string) $envelope->title, 80, '')) ?: 'agreement',
-            $envelope->public_id,
-        );
-
-        // Registered before the response is returned, so it holds even if the callback never
-        // runs or is cut short. Idempotent: whichever path gets there first wins.
-        register_shutdown_function(static function () use ($path): void {
-            @unlink($path);
-        });
-
-        return new StreamedResponse(
-            static function () use ($path): void {
-                try {
-                    readfile($path);
-                } finally {
-                    @unlink($path);
-                }
-            },
-            200,
-            [
-                'Content-Type' => 'application/zip',
-                'Content-Length' => (string) $bytes,
-                'Content-Disposition' => HeaderUtils::makeDisposition(
-                    HeaderUtils::DISPOSITION_ATTACHMENT,
-                    $filename,
-                    $filename,
-                ),
-                'X-Content-Type-Options' => 'nosniff',
-                'Cache-Control' => 'private, no-store',
-                'Referrer-Policy' => 'no-referrer',
-            ],
-        );
+        return $this->streamEvidenceBundle($request->envelope());
     }
 
-    /**
-     * @return list<LocatedArtifact>
-     *
-     * @throws ApiException
-     */
-    private function available(Envelope $envelope): array
+    protected function artifactLocator(): ArtifactLocator
     {
-        if ($envelope->state !== EnvelopeState::Completed) {
-            throw ApiException::of(
-                ErrorCode::NotCompleted,
-                'This envelope is in state "'.$envelope->state->value.'". Artifacts exist only once it has completed.',
-                ['state' => $envelope->state->value],
-            );
-        }
+        return $this->artifacts;
+    }
 
-        $found = $this->artifacts->forEnvelope($envelope);
-
-        if ($found === []) {
-            throw ApiException::unsupported(
-                'Artifact retrieval is not implemented in this build: the envelope has completed, but no finalized '
-                .'artifact is available to return.',
-                ['envelope_state' => $envelope->state->value],
-            );
-        }
-
-        return $found;
+    protected function evidenceExporter(): EvidenceExporter
+    {
+        return $this->exporter;
     }
 }

@@ -74,7 +74,7 @@ class SecurityHeadersTest extends TestCase
             'role' => WorkspaceRole::Owner->value,
         ]);
 
-        $response = $this->actingAs($user)->get('/dashboard');
+        $response = $this->actingAs($user)->get('/dashboard?all=1');
 
         $response->assertOk();
         $response->assertHeader('X-Frame-Options', 'DENY');

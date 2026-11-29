@@ -117,6 +117,7 @@ Route::prefix('v1')
             Route::prefix('envelopes')->name('envelopes.')->whereUlid('envelope')->group(function (): void {
 
                 Route::middleware('require-scope:envelopes:read')->group(function (): void {
+                    Route::get('/', [EnvelopeController::class, 'index'])->name('index');
                     Route::get('/{envelope}', [EnvelopeController::class, 'show'])->name('show');
                     Route::get('/{envelope}/recipients', [EnvelopeController::class, 'recipients'])->name('recipients');
                     Route::get('/{envelope}/values', [EnvelopeValueController::class, 'index'])->name('values');

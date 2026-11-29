@@ -71,7 +71,7 @@ class ProviderIdentityEnforcementTest extends TestCase
         $this->takeProviderOffline();
         $this->travel(6)->minutes();
 
-        $this->get('/dashboard')->assertOk();
+        $this->get('/dashboard?all=1')->assertOk();
         $this->assertAuthenticated();
         $this->assertSame(0, $this->providerStatusRequests);
     }
@@ -117,7 +117,7 @@ class ProviderIdentityEnforcementTest extends TestCase
         $this->providerIdentity(self::SUBJECT);
 
         $this->signInThroughProvider(self::SUBJECT, 1)->assertRedirect(route('dashboard'));
-        $this->get('/dashboard')->assertOk();
+        $this->get('/dashboard?all=1')->assertOk();
 
         $this->travel(6)->minutes();
         $this->getJson('/workspaces/'.$workspace->public_id.'/templates')->assertOk();
@@ -213,7 +213,7 @@ class ProviderIdentityEnforcementTest extends TestCase
 
         // Recovery: the same session continues once the provider answers again.
         $this->takeProviderOffline(false);
-        $this->get('/dashboard')->assertOk();
+        $this->get('/dashboard?all=1')->assertOk();
         $this->assertAuthenticatedAs($user->fresh());
     }
 
@@ -280,7 +280,7 @@ class ProviderIdentityEnforcementTest extends TestCase
         $this->fakeProviderIdentity();
         $this->takeProviderOffline();
 
-        $this->actingAs(User::factory()->create())->get('/dashboard')->assertOk();
+        $this->actingAs(User::factory()->create())->get('/dashboard?all=1')->assertOk();
         $this->assertSame(0, $this->providerStatusRequests);
     }
 

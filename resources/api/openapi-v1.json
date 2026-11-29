@@ -301,6 +301,123 @@
       }
     },
     "/envelopes": {
+      "get": {
+        "tags": [
+          "Envelopes"
+        ],
+        "operationId": "listEnvelopes",
+        "summary": "Envelopes in this workspace, newest first.",
+        "description": "Cursor-paginated, newest first. Each row is a summary (no digests or document set); fetch the envelope for those. `state` filters to one or more states, comma-separated; an unknown state is `422 validation_failed` naming the alternatives, never ignored. `q` matches the title and the parties' names and email addresses as a plain substring (`%` and `_` are not wildcards).",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Opaque cursor from a previous response's `meta.next_cursor`. Omit for the first page. A value this API did not issue is `422 invalid_cursor`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size. Clamped to 100 rather than rejected, because a client asking for more wants as many as it can have.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 25
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated envelope states, for example `sent,in_progress`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Plain substring matched against the title and the parties' names and addresses. At most 100 characters.",
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of envelope summaries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/EnvelopeSummary"
+                      }
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/PageMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The cursor is not one this API issued, or `state` names an unknown state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that is unknown, revoked, or expired. `error.code` is `invalid_credential`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential is valid but was not granted the scope this endpoint requires. `error.code` is `insufficient_scope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An unexpected failure. The body carries no stack trace, no file path, and no SQL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "tags": [
           "Envelopes"
@@ -2929,6 +3046,109 @@
             }
           }
         ]
+      },
+      "EnvelopeSummary": {
+        "type": "object",
+        "description": "One row of an envelope list. Fetch the envelope for its digests and document set.",
+        "required": [
+          "id",
+          "title",
+          "state",
+          "recipients"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "sent",
+              "in_progress",
+              "finalizing",
+              "completed",
+              "cancelled",
+              "declined",
+              "expired",
+              "finalization_failed"
+            ],
+            "description": "`finalizing` is not `completed`: completion is asserted only once a validated final PDF is durably stored and retrievable. `finalization_failed` is visibly failed and retryable, never quietly complete."
+          },
+          "signing_mode": {
+            "type": "string",
+            "enum": [
+              "sequential",
+              "parallel"
+            ]
+          },
+          "source_template_version_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Provenance only. The envelope copied the version and never dereferences it again."
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "sent_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Computed at send, never before."
+          },
+          "completed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "cancelled_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "declined_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "expired_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "recipients": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Recipient"
+            }
+          }
+        }
       }
     }
   }

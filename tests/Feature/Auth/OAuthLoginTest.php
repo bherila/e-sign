@@ -142,7 +142,7 @@ class OAuthLoginTest extends TestCase
         $this->assertSame('synthetic@example.test', $user->email);
         $this->assertNotNull($user->identityBindings()->sole()->last_seen_at);
 
-        $this->get('/dashboard')
+        $this->get('/dashboard?all=1')
             ->assertOk()
             ->assertSee('Your workspaces')
             ->assertSee($workspace->name);

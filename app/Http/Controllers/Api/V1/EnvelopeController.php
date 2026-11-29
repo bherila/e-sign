@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Domain\Integration\Native\EnvelopeCatalog;
 use App\Domain\Integration\Native\EnvelopeService;
 use App\Http\Requests\Api\V1\CancelEnvelopeRequest;
 use App\Http\Requests\Api\V1\EnvelopeRequest;
+use App\Http\Requests\Api\V1\ListEnvelopesRequest;
 use App\Http\Requests\Api\V1\StoreEnvelopeRequest;
 use App\Http\Requests\Api\V1\UpdateEnvelopeRequest;
 use App\Http\Resources\Api\V1\EnvelopeResource;
+use App\Http\Resources\Api\V1\EnvelopeSummaryResource;
 use App\Http\Resources\Api\V1\RecipientResource;
 use Illuminate\Http\JsonResponse;
 use Symfony\Component\HttpFoundation\Response;
@@ -38,7 +41,28 @@ use Symfony\Component\HttpFoundation\Response;
  */
 class EnvelopeController extends ApiController
 {
-    public function __construct(private readonly EnvelopeService $envelopes) {}
+    public function __construct(
+        private readonly EnvelopeService $envelopes,
+        private readonly EnvelopeCatalog $catalog,
+    ) {}
+
+    /**
+     * The workspace's envelopes, newest first, filtered by state and searched by title or party.
+     */
+    public function index(ListEnvelopesRequest $request): JsonResponse
+    {
+        return $this->page(
+            $request,
+            $this->catalog->list(
+                $request->workspace(),
+                $request->states(),
+                $request->search(),
+                $request->cursor(),
+                $request->limit(),
+            ),
+            EnvelopeSummaryResource::class,
+        );
+    }
 
     public function store(StoreEnvelopeRequest $request): JsonResponse
     {
