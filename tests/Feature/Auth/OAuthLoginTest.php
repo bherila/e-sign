@@ -333,6 +333,65 @@ class OAuthLoginTest extends TestCase
         ]);
     }
 
+    public function test_the_page_with_the_sign_out_button_lets_the_browser_follow_the_provider_hand_off(): void
+    {
+        $user = User::factory()->create();
+
+        // Staging acceptance B1: "Sign out" ended the session but the page never moved. The
+        // button is a plain form post, and a browser checks every redirect a form submission
+        // follows against the *submitting page's* `form-action`. With `'self'` alone the hop
+        // to the provider's end-session endpoint was refused silently, after the server had
+        // already signed the person out. So the property is about the pair: the page that
+        // carries the button must admit the origin its sign-out redirect goes to.
+        $page = $this->actingAs($user)->get('/dashboard');
+        $page->assertOk()->assertSee('action="'.route('logout').'"', false);
+
+        $policy = (string) $page->headers->get('Content-Security-Policy');
+        $formAction = $this->cspDirective($policy, 'form-action');
+
+        $location = (string) $this->post('/auth/logout')->headers->get('Location');
+        $this->assertStringStartsWith(self::BASE_URL.'/oauth/end-session?', $location);
+        $this->assertGuest();
+
+        $parts = parse_url($location);
+        $this->assertIsArray($parts);
+        $this->assertContains(($parts['scheme'] ?? '').'://'.($parts['host'] ?? ''), $formAction);
+        $this->assertSame(["'self'", self::BASE_URL], $formAction);
+
+        // Admitted as a form target only: nothing else on the page may load from or talk to it.
+        foreach (['default-src', 'script-src', 'connect-src', 'img-src', 'frame-ancestors'] as $directive) {
+            $this->assertNotContains(self::BASE_URL, $this->cspDirective($policy, $directive), $directive);
+        }
+    }
+
+    public function test_a_provider_url_that_is_not_a_plain_origin_is_never_spliced_into_the_policy(): void
+    {
+        config(['bherila-auth.oauth_client.base_url' => "https://identity.example.test;script-src 'unsafe-inline'"]);
+
+        $policy = (string) $this->get('/login')->headers->get('Content-Security-Policy');
+
+        $this->assertSame(["'self'"], $this->cspDirective($policy, 'form-action'));
+        $this->assertSame(["'self'"], $this->cspDirective($policy, 'script-src'));
+    }
+
+    /**
+     * The sources of one directive of an emitted policy.
+     *
+     * @return list<string>
+     */
+    private function cspDirective(string $policy, string $name): array
+    {
+        foreach (explode(';', $policy) as $directive) {
+            $tokens = preg_split('/\s+/', trim($directive), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+
+            if (($tokens[0] ?? null) === $name) {
+                return array_values(array_slice($tokens, 1));
+            }
+        }
+
+        return [];
+    }
+
     // ------------------------------------------------------------------ the other mode is absent
 
     public function test_the_standalone_password_endpoints_do_not_exist(): void

@@ -8,19 +8,10 @@
     <title>{{ isset($title) ? $title.' — ' : '' }}{{ config('app.name') }}</title>
     <meta name="color-scheme" content="dark light">
     <meta name="darkreader-lock">
-    <script>
-      (function() {
-        try {
-          var theme = localStorage.getItem('theme') || 'system';
-          var d = document.documentElement;
-          var isDark = theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-          if (isDark) d.classList.add('dark'); else d.classList.remove('dark');
-        } catch (e) { /* no-op */ }
-      })();
-    </script>
+    {{-- Hashed, because the server caches .js files as immutable for a year. --}}
+    <script src="{{ asset('theme-init.js') }}?v={{ substr((string) md5_file(public_path('theme-init.js')), 0, 12) }}"></script>
     @vite(['resources/css/app.css', 'resources/js/navbar.tsx'])
     @stack('head')
-    <script>(_=>{let a})()</script>
   </head>
   <body class="min-h-screen flex flex-col">
     <header class="site-header border-b border-gray-200 dark:border-[#3E3E3A] min-h-14">
@@ -29,7 +20,11 @@
         same source the policy reads, so every link it offers is a page the person may open.
         There is deliberately no "is admin" flag: authority is a workspace membership row.
       --}}
-      <div id="navbar" data-navigation="{{ json_encode($navigation ?? ['productName' => config('app.name'), 'authenticated' => auth()->check(), 'userName' => null, 'logoutUrl' => null, 'workspaces' => [], 'current' => null], JSON_THROW_ON_ERROR) }}"></div>
+      <div
+        id="navbar"
+        data-app-name="{{ config('app.name') }}"
+        data-navigation="{{ json_encode($navigation ?? ['productName' => config('app.name'), 'authenticated' => auth()->check(), 'userName' => null, 'logoutUrl' => null, 'workspaces' => [], 'current' => null], JSON_THROW_ON_ERROR) }}"
+      ></div>
     </header>
 
     <main class="flex-1 px-4 py-6 sm:px-6 lg:px-8">

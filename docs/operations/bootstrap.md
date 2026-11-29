@@ -221,6 +221,9 @@ written as contact data and read by nothing that decides who they are.
 Signing out posts to `/auth/logout`, which ends the local session and then hands off to the
 provider's end-session endpoint. Ending only the local session would leave the provider still
 recognising them, so the next protected page would hand them straight back with no prompt.
+Because that hand-off is a redirect from a form post, the page's Content-Security-Policy
+`form-action` admits the origin of `OAUTH_PROVIDER_URL` in SSO mode; a provider that redirects
+on to a different host during sign-out needs that host there too (`app/Http/Csp/ApplicationPolicy.php`).
 
 | Route | Method | Purpose |
 |---|---|---|

@@ -44,6 +44,12 @@ use App\Http\Csp\ApplicationPolicy;
 | here publishes templates, deletes aliases, or saves field geometry, and all of
 | that was framable.
 |
+| `form-action` is `'self'` plus, in SSO mode only, the identity provider's
+| origin. A form's redirects are checked against `form-action` too, and signing
+| out is a form post answered by a redirect to the provider's end-session
+| endpoint; without the provider here the browser silently refuses that hop and
+| the page stays put after the session has already ended.
+|
 */
 
 return [
