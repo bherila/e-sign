@@ -8,7 +8,9 @@ use App\Domain\Identity\Enums\WorkspacePermission;
 use App\Domain\Identity\Models\WorkspaceMembership;
 use App\Http\View\AppNavigation;
 use Illuminate\Contracts\View\View;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Route;
 
 /**
  * Where a signed-in person lands.
@@ -20,7 +22,7 @@ use Illuminate\Http\Request;
  */
 class DashboardController extends Controller
 {
-    public function index(Request $request): View
+    public function index(Request $request): View|RedirectResponse
     {
         $user = $request->user();
 
@@ -34,6 +36,19 @@ class DashboardController extends Controller
 
         if ($memberships->isEmpty()) {
             return view('auth.no-workspace');
+        }
+
+        // Signing in lands on the agreements of the workspace the person was last in, or of
+        // their only one. `?all=1` is the workspace list itself, which the switcher links to.
+        if (! $request->boolean('all') && Route::has('agreements.index')) {
+            $remembered = $request->hasSession() ? $request->session()->get(AppNavigation::SESSION_KEY) : null;
+            $landing = $memberships->first(
+                fn (WorkspaceMembership $membership): bool => $membership->workspace?->public_id === $remembered,
+            ) ?? ($memberships->count() === 1 ? $memberships->first() : null);
+
+            if ($landing instanceof WorkspaceMembership) {
+                return redirect()->to(AppNavigation::homeUrl($landing));
+            }
         }
 
         return view('dashboard', [

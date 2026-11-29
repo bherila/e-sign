@@ -138,7 +138,7 @@ function WorkspaceSwitcher({ navigation }: NavbarProps) {
           </DropdownMenuItem>
         ))}
         <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => window.location.assign('/dashboard')}>All workspaces</DropdownMenuItem>
+        <DropdownMenuItem onClick={() => window.location.assign('/dashboard?all=1')}>All workspaces</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );

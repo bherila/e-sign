@@ -58,17 +58,19 @@ final readonly class Page
      * @param  Builder<covariant Model>  $query  Already constrained to the caller's workspace.
      * @return self<Model>
      */
-    public static function keyset(Builder $query, ?string $cursor, int $limit): self
+    public static function keyset(Builder $query, ?string $cursor, int $limit, bool $newestFirst = false): self
     {
         $limit = max(1, min($limit, self::MAX_LIMIT));
         $table = $query->getModel()->getTable();
         $key = $table.'.'.$query->getModel()->getKeyName();
 
         if ($cursor !== null && $cursor !== '') {
-            $query->where($key, '>', Cursor::decode($cursor));
+            $query->where($key, $newestFirst ? '<' : '>', Cursor::decode($cursor));
         }
 
-        $rows = $query->orderBy($key)->limit($limit + 1)->get();
+        // Newest first walks the same key downwards, so a cursor still names the last row seen
+        // and a row inserted mid-scan is neither skipped nor repeated.
+        $rows = $query->orderBy($key, $newestFirst ? 'desc' : 'asc')->limit($limit + 1)->get();
 
         $hasMore = $rows->count() > $limit;
         $page = $rows->take($limit);

@@ -218,6 +218,7 @@ returned whole and still carry `meta.next_cursor: null`, so one paging loop work
 | `GET` | `/me` | — | Credential, workspace, scopes. |
 | `GET` | `/templates` | `templates:read` | Paginated. Published versions only. |
 | `GET` | `/templates/{template}` | `templates:read` | With the published version history. |
+| `GET` | `/envelopes` | `envelopes:read` | Paginated, newest first. `?state=` (comma-separated) and `?q=` (title or party). |
 | `POST` | `/envelopes` | `envelopes:write` | From a template version, **or** a document (`document_id`) or document set (`document_ids`) + field schema. |
 | `GET` | `/envelopes/{envelope}` | `envelopes:read` | The polling endpoint. |
 | `PATCH` | `/envelopes/{envelope}` | `envelopes:write` | Drafts only: prefills and contact corrections. |
@@ -234,6 +235,19 @@ returned whole and still carry `meta.next_cursor: null`, so one paging loop work
 | `PATCH` | `/webhooks/endpoints/{endpoint}` | `webhooks:manage` | Only the keys you send are applied. |
 | `DELETE` | `/webhooks/endpoints/{endpoint}` | `webhooks:manage` | Retires it; the row is kept. |
 | `POST` | `/webhooks/endpoints/{endpoint}/rotate-secret` | `webhooks:manage` | Returns the new secret **once**. |
+
+### Listing envelopes
+
+```http
+GET /api/v1/envelopes?state=sent,in_progress&q=acme&limit=50
+```
+
+Newest first, cursor-paginated like every list. Each row is a summary — id, title, state, the
+lifecycle timestamps and the recipients — without the digests and document set, which
+`GET /envelopes/{id}` returns. `state` takes one or more states, comma-separated; an unknown one
+is `422 validation_failed` naming the alternatives rather than a filter that silently matches
+everything. `q` is a plain substring of the title or a party's name or address: `%` and `_` in
+it are literal.
 
 ### Creating an envelope
 
