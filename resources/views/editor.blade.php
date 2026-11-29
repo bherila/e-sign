@@ -15,6 +15,11 @@
     pointer, and there is no useful no-JavaScript form of it. What the noscript block does is
     say so and point at the canonical JSON export, which is readable without any of this.
   --}}
+  <p class="mx-auto mb-3 w-full max-w-[1600px] text-sm">
+    <a class="underline underline-offset-4" href="{{ route('templates.show', ['workspace' => $editor['workspace']['id'], 'template' => $editor['template']['id']]) }}">Back to the template</a>
+    <span class="text-muted-foreground">— publish the version there once the fields are placed.</span>
+  </p>
+
   <div
     id="field-editor"
     class="mx-auto w-full max-w-[1600px]"

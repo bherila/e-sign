@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Templates;
 
+use App\Domain\Identity\Enums\WorkspacePermission;
+use App\Domain\Identity\Models\Workspace;
 use App\Domain\Preparation\Templates\Models\Template;
 use App\Domain\Preparation\Templates\TemplateService;
 use App\Http\Controllers\Controller;
@@ -12,8 +14,11 @@ use App\Http\Requests\Templates\ShowTemplateRequest;
 use App\Http\Requests\Templates\StoreTemplateRequest;
 use App\Http\Requests\Templates\UpdateTemplateRequest;
 use App\Http\Resources\Templates\TemplateResource;
+use App\Models\User;
+use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Facades\Route;
 
 /**
  * The template list and one template's own attributes.
@@ -30,8 +35,17 @@ class TemplateController extends Controller
 {
     public function __construct(private readonly TemplateService $templates) {}
 
-    public function index(IndexTemplatesRequest $request): JsonResponse
+    public function index(IndexTemplatesRequest $request): JsonResponse|View
     {
+        // A browser asking for the page gets the templates library; the JSON below is what the
+        // page itself (and the editor) reads.
+        if (! $request->expectsJson()) {
+            return view('templates.library', [
+                'title' => 'Templates',
+                'page' => $this->libraryPage($request->workspace(), $request->currentUser()),
+            ]);
+        }
+
         $retired = $request->retiredFilter();
 
         $templates = Template::query()
@@ -62,9 +76,55 @@ class TemplateController extends Controller
             ->setStatusCode(201);
     }
 
-    public function show(ShowTemplateRequest $request): JsonResponse
+    public function show(ShowTemplateRequest $request): JsonResponse|View
     {
+        if (! $request->expectsJson()) {
+            $template = $this->loaded($request->template());
+
+            return view('templates.show', [
+                'title' => $template->name,
+                'page' => $this->libraryPage($request->workspace(), $request->currentUser()) + [
+                    'template' => (new TemplateResource($template))->toArray($request),
+                ],
+            ]);
+        }
+
         return (new TemplateResource($this->loaded($request->template())))->response($request);
+    }
+
+    /**
+     * The addresses and permissions the library and template pages act with. Every URL here is
+     * a route the page's actions already go through; the page decides nothing the server would
+     * not also refuse.
+     *
+     * @return array<string, mixed>
+     */
+    private function libraryPage(Workspace $workspace, User $user): array
+    {
+        $ids = ['workspace' => $workspace->public_id];
+        $template = ['template' => '__TEMPLATE__'];
+        $version = ['version' => '__VERSION__'];
+
+        return [
+            'workspace' => ['publicId' => $workspace->public_id, 'name' => $workspace->name],
+            'permissions' => [
+                'manage' => $user->can(WorkspacePermission::CreateTemplates->value, $workspace),
+                'send' => $user->can(WorkspacePermission::CreateEnvelopes->value, $workspace),
+            ],
+            'urls' => [
+                'templates' => route('templates.index', $ids),
+                'store' => route('templates.store', $ids),
+                'documents' => route('documents.store', $ids),
+                'template' => route('templates.show', $ids + $template),
+                'versions' => route('templates.versions.store', $ids + $template),
+                'version' => route('templates.versions.show', $ids + $template + $version),
+                'publish' => route('templates.versions.publish', $ids + $template + $version),
+                'editor' => route('editor.show', $ids + $template + $version),
+                'newAgreement' => Route::has('agreements.create')
+                    ? route('agreements.create', $ids).'?template=__TEMPLATE__'
+                    : null,
+            ],
+        ];
     }
 
     /**

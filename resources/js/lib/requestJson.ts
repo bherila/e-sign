@@ -75,12 +75,17 @@ export function errorFrom(status: number, data: unknown): RequestError {
   }
 
   if (isRecord(data)) {
+    // Document intake answers a refused PDF with `errors` as a *list* of preflight findings,
+    // not a field map; those are kept as `details.findings` so the page can show each one.
+    const details: Record<string, unknown> = isRecord(data.details) ? { ...data.details } : {};
+    if (Array.isArray(data.errors)) details.findings = data.errors;
+
     return new RequestError(
       typeof data.message === 'string' ? data.message : `The request failed (${status}).`,
       status,
       typeof data.code === 'string' ? data.code : null,
       toFieldErrors(data.errors),
-      isRecord(data.details) ? data.details : {},
+      details,
     );
   }
 
