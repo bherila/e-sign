@@ -78,6 +78,7 @@ export default defineConfig({
                 'resources/js/members.tsx',
                 'resources/js/settings.tsx',
                 'resources/js/agreements.tsx',
+                'resources/js/agreement.tsx',
                 'resources/js/editor.tsx',
                 'resources/js/signing.tsx',
                 'resources/js/signing-events.ts',

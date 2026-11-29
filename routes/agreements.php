@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Http\Controllers\Agreements\AgreementController;
 use App\Http\Controllers\Agreements\AgreementListController;
 use Illuminate\Support\Facades\Route;
 
@@ -25,4 +26,16 @@ Route::middleware(['web', 'auth', 'provider-session'])
     ->name('agreements.')
     ->group(function (): void {
         Route::get('/', [AgreementListController::class, 'index'])->name('index');
+
+        Route::get('/{envelope}', [AgreementController::class, 'show'])->name('show');
+        Route::get('/{envelope}/events', [AgreementController::class, 'events'])->name('events');
+        Route::post('/{envelope}/send', [AgreementController::class, 'send'])->name('send');
+        Route::post('/{envelope}/cancel', [AgreementController::class, 'cancel'])->name('cancel');
+
+        // Attachments, streamed through the app (docs/BLOB_STORAGE.md). The artifact id's shape
+        // belongs to finalization, so it is constrained to a safe class rather than a ULID.
+        Route::get('/{envelope}/artifacts/{artifact}/download', [AgreementController::class, 'download'])
+            ->where('artifact', '[A-Za-z0-9._-]{1,128}')
+            ->name('artifacts.download');
+        Route::get('/{envelope}/evidence-bundle', [AgreementController::class, 'bundle'])->name('evidence-bundle');
     });
