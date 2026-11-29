@@ -8,19 +8,10 @@
     <title>{{ config('app.name') }}</title>
     <meta name="color-scheme" content="dark light">
     <meta name="darkreader-lock">
-    <script>
-      (function() {
-        try {
-          var theme = localStorage.getItem('theme') || 'system';
-          var d = document.documentElement;
-          var isDark = theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-          if (isDark) d.classList.add('dark'); else d.classList.remove('dark');
-        } catch (e) { /* no-op */ }
-      })();
-    </script>
+    {{-- Hashed, because the server caches .js files as immutable for a year. --}}
+    <script src="{{ asset('theme-init.js') }}?v={{ substr((string) md5_file(public_path('theme-init.js')), 0, 12) }}"></script>
     @vite(['resources/css/app.css', 'resources/js/navbar.tsx'])
     @stack('head')
-    <script>(_=>{let a})()</script>
   </head>
   <body class="min-h-screen flex flex-col">
     <header class="site-header border-b border-gray-200 dark:border-[#3E3E3A] h-14">
@@ -30,7 +21,11 @@
         is a workspace membership row (see App\Domain\Identity), so an "is admin" flag in the
         chrome would be a claim nothing can back up.
       --}}
-      <div id="navbar" data-authenticated="{{ auth()->check() ? 'true' : 'false' }}"></div>
+      <div
+        id="navbar"
+        data-authenticated="{{ auth()->check() ? 'true' : 'false' }}"
+        data-app-name="{{ config('app.name') }}"
+      ></div>
     </header>
 
     <main class="flex-1 px-4 py-6 sm:px-6 lg:px-8">

@@ -8,6 +8,8 @@ interface NavbarProps {
    * authority is a workspace membership row, so the chrome has nothing to assert about it.
    */
   authenticated: boolean;
+  /** The deployment's name, `config('app.name')` (APP_NAME), read from the mount point. */
+  appName: string;
 }
 
 type ThemeMode = 'system' | 'dark' | 'light';
@@ -19,7 +21,7 @@ function applyTheme(mode: ThemeMode) {
   root.classList.toggle('dark', isDark);
 }
 
-export default function Navbar({ authenticated }: NavbarProps) {
+export default function Navbar({ authenticated, appName }: NavbarProps) {
   const [toolsOpen, setToolsOpen] = useState(false);
   const toolsRef = useRef<HTMLLIElement | null>(null);
   const [theme, setTheme] = useState<ThemeMode>(() => (localStorage.getItem('theme') as ThemeMode) || 'system');
@@ -53,7 +55,7 @@ export default function Navbar({ authenticated }: NavbarProps) {
       {/* Left: Branding + Main nav */}
       <div className='flex items-center gap-6'>
         <a href='/' className='select-none'>
-          <h1 className='text-lg font-semibold tracking-tight'>Application</h1>
+          <h1 className='text-lg font-semibold tracking-tight'>{appName}</h1>
         </a>
         <ul className='hidden md:flex items-center gap-4 text-sm'>
           <li><a className='hover:underline underline-offset-4' href='/'>Home</a></li>
