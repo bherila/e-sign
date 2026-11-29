@@ -5,11 +5,15 @@ declare(strict_types=1);
 namespace App\Mail;
 
 use App\Domain\Delivery\Mail\MailContext;
+use App\Domain\Identity\Branding\Brand;
+use App\Domain\Identity\Branding\LogoStore;
 use Illuminate\Mail\Mailable;
+use Illuminate\Mail\Mailables\Address;
 use Illuminate\Mail\Mailables\Content;
 use Illuminate\Mail\Mailables\Envelope;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use Symfony\Component\Mime\Email;
 
 /**
  * Shared shape for every transactional message.
@@ -25,10 +29,16 @@ use InvalidArgumentException;
  * being discovered by a queue worker, three retries later, as a blank paragraph that has
  * already been sent.
  *
- * The templates carry no images, no remote stylesheets, and no tracking pixel: a
+ * The templates carry no remote images, no remote stylesheets, and no tracking pixel: a
  * transactional mail about an agreement should not also report when the agreement was read,
  * and a message that fetches nothing renders identically in a client with remote content
- * blocked.
+ * blocked. A workspace logo is the one image, and it travels *inside* the message as an inline
+ * part, so it is shown without fetching anything.
+ *
+ * Branding ({@see withBrand()}) changes who the message appears to be from — the From *name*,
+ * never the From address, which stays the deployment's verified sender — where replies go, the
+ * header, the sign-off and a support line. It changes nothing about what the message says an
+ * agreement is or who seals it.
  *
  * The context reaches the view as a MailCopy, never as the MailContext itself, because Blade
  * escapes HTML and these are Markdown templates — see MailCopy for what that lets an
@@ -52,6 +62,14 @@ abstract class OutboundMailable extends Mailable
      * workspace (docs/security/review-2026-09.md finding D-9).
      */
     private const MAX_SUBJECT_PART_LENGTH = 60;
+
+    /** The workspace brand this message is sent under, when its row names a workspace. */
+    protected ?Brand $workspaceBrand = null;
+
+    /** Bytes of the inline logo, read once when the brand is applied. */
+    private ?string $logoBytes = null;
+
+    private const LOGO_CID = 'brand-logo';
 
     public function __construct(protected readonly MailContext $context)
     {
@@ -86,9 +104,42 @@ abstract class OutboundMailable extends Mailable
     /** Blade view under resources/views/mail, rendered as Markdown mail. */
     abstract protected function markdownView(): string;
 
+    /**
+     * Send this message under a workspace's brand. Called by the sender with the brand of the
+     * workspace the outbound row belongs to; a message without one keeps the deployment's.
+     */
+    public function withBrand(Brand $brand, ?LogoStore $logos = null): static
+    {
+        $this->workspaceBrand = $brand;
+        $this->logoBytes = $brand->hasLogo() && $logos !== null && $brand->logoStorageKey !== null
+            ? $logos->read($brand->logoStorageKey)
+            : null;
+
+        if ($this->logoBytes !== null) {
+            $bytes = $this->logoBytes;
+            $mime = (string) $brand->logoMimeType;
+            $this->withSymfonyMessage(static function (Email $email) use ($bytes, $mime): void {
+                $email->embed($bytes, self::LOGO_CID, $mime);
+            });
+        }
+
+        return $this;
+    }
+
     public function envelope(): Envelope
     {
-        return new Envelope(subject: $this->subjectLine());
+        $brand = $this->workspaceBrand;
+        $fromAddress = trim((string) config('mail.from.address'));
+
+        return new Envelope(
+            // The From address is always the deployment's own; only the display name is the
+            // workspace's. A workspace cannot make mail claim a domain this service cannot send as.
+            from: $brand !== null && $fromAddress !== ''
+                ? new Address($fromAddress, $this->headerSafe($brand->emailFromName ?? $brand->name))
+                : null,
+            replyTo: $brand?->emailReplyTo !== null ? [new Address($brand->emailReplyTo)] : [],
+            subject: $this->subjectLine(),
+        );
     }
 
     public function content(): Content
@@ -98,8 +149,36 @@ abstract class OutboundMailable extends Mailable
             with: [
                 'context' => MailCopy::from($this->context),
                 'brand' => $this->brand(),
+                // Workspace-supplied text goes through the same Markdown escaping as the context
+                // (MailCopy): Blade escapes HTML, not Markdown, so a display name of
+                // `![x](https://…)` would otherwise become a remote image in the body or footer.
+                // `headerName` is the one raw value, for the header cell and the logo's alt text,
+                // which the layout inserts as HTML without parsing Markdown.
+                'branding' => [
+                    'name' => MailCopy::escape($this->workspaceBrand?->name ?? $this->brand()),
+                    'headerName' => $this->workspaceBrand?->name ?? $this->brand(),
+                    'productName' => MailCopy::escape($this->brand()),
+                    'isWorkspaceBrand' => $this->workspaceBrand !== null && $this->workspaceBrand->isWorkspaceBrand(),
+                    'logoCid' => $this->logoBytes !== null ? self::LOGO_CID : null,
+                    'supportText' => MailCopy::escape($this->workspaceBrand !== null
+                        ? $this->workspaceBrand->supportText
+                        : $this->deploymentSupportText()),
+                ],
             ],
         );
+    }
+
+    private function deploymentSupportText(): ?string
+    {
+        $text = trim((string) config('esign.branding.support_text', ''));
+
+        return $text === '' ? null : $text;
+    }
+
+    /** A display name never carries a line break into a header. */
+    private function headerSafe(string $value): string
+    {
+        return trim((string) preg_replace('/[\x00-\x1F\x7F]+/', ' ', $value));
     }
 
     /**

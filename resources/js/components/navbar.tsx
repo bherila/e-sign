@@ -34,7 +34,7 @@ export interface Navigation {
   userName: string | null;
   logoutUrl: string | null;
   workspaces: NavigationWorkspace[];
-  current: { publicId: string; name: string; links: NavigationLink[] } | null;
+  current: { publicId: string; name: string; logoUrl?: string | null; links: NavigationLink[] } | null;
 }
 
 interface NavbarProps {
@@ -125,6 +125,7 @@ function WorkspaceSwitcher({ navigation }: NavbarProps) {
         className='inline-flex max-w-[14rem] items-center gap-1 rounded-md border border-gray-200 px-2 py-1.5 text-sm hover:bg-gray-50 dark:border-[#3E3E3A] dark:hover:bg-[#1f1f1e]'
         aria-label={current ? `Workspace: ${current.name}. Switch workspace` : 'Choose a workspace'}
       >
+        {current?.logoUrl ? <img src={current.logoUrl} alt='' className='h-5 max-w-[4rem] object-contain' /> : null}
         <span className='truncate'>{current ? current.name : 'Choose a workspace'}</span>
         <ChevronsUpDown className='h-4 w-4 shrink-0 opacity-60' aria-hidden='true' />
       </DropdownMenuTrigger>

@@ -961,6 +961,37 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Branding
+    |--------------------------------------------------------------------------
+    |
+    | The deployment's own presentation, and the default every workspace starts
+    | from. The product name is APP_NAME. A workspace owner or administrator can
+    | override the name recipients see, a logo, the mail From name and Reply-To,
+    | and a support line on the workspace's Settings page
+    | (App\Domain\Identity\Branding\BrandResolver resolves the two).
+    |
+    | support_text is plain text shown to recipients on signing pages, in mail,
+    | and on the completion report: who to contact about an agreement. Empty
+    | shows nothing.
+    |
+    | Branding never changes what is sealed or by whom: the executed PDF is sealed
+    | under the service's own certificate whatever the brand says.
+    |
+    */
+
+    'branding' => [
+        'support_text' => (string) env('ESIGN_BRANDING_SUPPORT_TEXT', ''),
+
+        // Uploaded workspace logos. PNG and JPEG only: SVG can carry script and
+        // most mail clients will not render it. Small on purpose, since every
+        // signing page and message carries it.
+        'logo_max_bytes' => (int) env('ESIGN_BRANDING_LOGO_MAX_BYTES', 524_288),
+        'logo_max_width' => 2000,
+        'logo_max_height' => 1000,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Restore drill (Stage 5, issue #40)
     |--------------------------------------------------------------------------
     |

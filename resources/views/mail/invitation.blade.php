@@ -6,7 +6,7 @@
     No image, no remote stylesheet, no tracking pixel. The only URL in the message is
     $context->actionUrl, and it appears exactly once.
 --}}
-<x-mail::message>
+<x-mail::message :branding="$branding ?? null">
 # {{ $context->recipientName }},
 
 {{ $context->senderName }} has asked you to review and {{ $context->asksForApproval() ? 'approve' : 'sign' }} **{{ $context->agreementTitle }}**.
@@ -32,5 +32,5 @@ If you were not expecting this, you can ignore it — no signature is applied by
 @endif
 
 Thanks,<br>
-{{ $brand }}
+{{ $branding['name'] ?? $brand }}
 </x-mail::message>

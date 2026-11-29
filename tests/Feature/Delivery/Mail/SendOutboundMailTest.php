@@ -15,6 +15,8 @@ use App\Domain\Delivery\Mail\NonDeliveringMailerException;
 use App\Domain\Delivery\Mail\OutboundMailSender;
 use App\Domain\Delivery\Mail\ProductionMailerGuard;
 use App\Domain\Evidence\Retention\RestoreDrill;
+use App\Domain\Identity\Branding\BrandResolver;
+use App\Domain\Identity\Branding\LogoStore;
 use App\Mail\InvitationMail;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Mail\Factory as MailFactory;
@@ -427,6 +429,8 @@ class SendOutboundMailTest extends TestCase
             $this->app->make(ProductionMailerGuard::class),
             new MailErrorRedactor,
             $this->app->make(RestoreDrill::class),
+            $this->app->make(BrandResolver::class),
+            $this->app->make(LogoStore::class),
         );
     }
 }

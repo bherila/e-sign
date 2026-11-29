@@ -10,7 +10,7 @@
     remote content and CSS disabled are exactly the clients a security-conscious recipient
     is using, and a code they cannot see is a code they cannot enter.
 --}}
-<x-mail::message>
+<x-mail::message :branding="$branding ?? null">
 # {{ $context->recipientName }},
 
 Enter this code on the page you already have open to start signing
@@ -29,5 +29,5 @@ anything, ignore this message — the code on its own does nothing, and doing no
 no signature.
 
 Thanks,<br>
-{{ $brand }}
+{{ $branding['name'] ?? $brand }}
 </x-mail::message>

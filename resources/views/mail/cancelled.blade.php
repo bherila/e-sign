@@ -1,5 +1,5 @@
 {{-- To every recipient, including anyone who already signed. See App\Mail\CancelledMail. --}}
-<x-mail::message>
+<x-mail::message :branding="$branding ?? null">
 # {{ $context->recipientName }},
 
 **{{ $context->agreementTitle }}** has been cancelled by {{ $context->actorName }}. You are no longer being asked to sign it.
@@ -15,5 +15,5 @@ Any link you were sent for this agreement no longer works. If you signed it alre
 If you think this is a mistake, reply to {{ $context->senderName ?: $brand }} rather than to this message.
 
 Thanks,<br>
-{{ $brand }}
+{{ $branding['name'] ?? $brand }}
 </x-mail::message>

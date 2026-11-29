@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Settings — branding</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#1a1a1a}a:hover{color:#000}
+label{font-size:14px;font-weight:500}
+input,textarea{font:inherit;font-size:14px;border:1px solid #e4e4e7;border-radius:6px;padding:8px 12px;background:#fff}
+</style>
+</helmet>
+<div style="min-height: 1000px; box-sizing: border-box; background: #fcfcfc; font-family: 'Instrument Sans', system-ui, sans-serif; color: #1a1a1a; display: flex; flex-direction: column">
+  <nav aria-label="Main" style="border-bottom: 1px solid rgba(0,0,0,0.1)">
+    <div style="max-width: 1120px; margin: 0 auto; padding: 12px 24px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
+      <div style="display: flex; align-items: center; gap: 20px; flex-wrap: wrap">
+        <a href="#" style="text-decoration: none; font-size: 18px; font-weight: 600; letter-spacing: -0.01em">BWH eSign</a>
+        <button type="button" style="font: inherit; font-size: 14px; border: 1px solid #e4e4e7; border-radius: 6px; padding: 6px 8px; background: none">Acme Synthetic Ltd ▾</button>
+        <ul style="margin: 0; padding: 0; list-style: none; display: flex; gap: 16px; font-size: 14px">
+          <li><a href="ProposalAgreements.dc.html" style="text-decoration: none">Agreements</a></li>
+          <li><a href="#" style="text-decoration: none">Templates</a></li>
+          <li><a href="AdminMembers.dc.html" style="text-decoration: none">Members</a></li>
+          <li><a href="#" aria-current="page" style="font-weight: 600; text-decoration: underline; text-underline-offset: 4px">Settings</a></li>
+        </ul>
+      </div>
+      <button type="button" style="font: inherit; font-size: 14px; border: 0; background: none">Sign out</button>
+    </div>
+  </nav>
+  <main style="flex-grow: 1; padding: 40px 24px">
+    <div style="max-width: 1024px; margin: 0 auto">
+      <h1 style="margin: 0 0 8px; font-size: 24px; font-weight: 600">Settings</h1>
+      <p style="margin: 0 0 32px; color: #71717a; line-height: 1.5; max-width: 720px">How Acme Synthetic Ltd presents itself to the people it sends agreements to. Changes apply to pages and messages from now on; agreements already sealed keep the report they were sealed with.</p>
+      <div style="display: grid; grid-template-columns: minmax(0,1fr) 320px; gap: 40px">
+        <div style="display: flex; flex-direction: column; gap: 36px">
+          <section style="display: flex; flex-direction: column; gap: 12px">
+            <h2 style="margin: 0; font-size: 18px; font-weight: 600">Logo</h2>
+            <p style="margin: 0; font-size: 14px; color: #71717a">Shown at the top of signing pages and messages. PNG or JPEG, up to 512 KB and 2000×1000 pixels.</p>
+            <div style="display: flex; align-items: center; gap: 16px">
+              <div style="height: 64px; min-width: 128px; border: 1px dashed #d4d4d8; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-weight: 600; color: #1e3a5f">ACME</div>
+              <button type="button" style="font: inherit; font-size: 14px; border: 1px solid #e4e4e7; border-radius: 6px; padding: 8px 14px; background: #fff">Replace logo</button>
+              <button type="button" style="font: inherit; font-size: 14px; border: 0; padding: 8px 14px; background: none">Remove</button>
+            </div>
+          </section>
+          <section style="display: flex; flex-direction: column; gap: 18px">
+            <h2 style="margin: 0; font-size: 18px; font-weight: 600">Name and contact</h2>
+            <div style="display: flex; flex-direction: column; gap: 6px"><label for="n">Name recipients see</label><input id="n" value="Acme Legal"><span style="font-size: 12px; color: #71717a">Leave blank to use the workspace name, “Acme Synthetic Ltd”.</span></div>
+            <div style="display: flex; flex-direction: column; gap: 6px"><label for="s">Support line</label><textarea id="s" rows="3">Questions about an agreement? Contact legal@example.test</textarea><span style="font-size: 12px; color: #71717a">Shown to recipients on signing pages, in messages and on the completion report.</span></div>
+          </section>
+          <section style="display: flex; flex-direction: column; gap: 18px">
+            <h2 style="margin: 0; font-size: 18px; font-weight: 600">Email</h2>
+            <div style="display: flex; flex-direction: column; gap: 6px"><label for="f">From name</label><input id="f" placeholder="Acme Legal"><span style="font-size: 12px; color: #71717a">The address stays this service’s own.</span></div>
+            <div style="display: flex; flex-direction: column; gap: 6px"><label for="r">Reply-to address</label><input id="r" value="legal@example.test"></div>
+          </section>
+          <div><button type="button" style="font: inherit; font-size: 14px; border: 0; border-radius: 6px; padding: 10px 16px; background: #18181b; color: #fff">Save changes</button></div>
+        </div>
+        <aside style="display: flex; flex-direction: column; gap: 12px">
+          <h2 style="margin: 0; font-size: 18px; font-weight: 600">What recipients see</h2>
+          <div style="border: 1px solid #e4e4e7; border-radius: 8px; overflow: hidden; background: #fff">
+            <div style="display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid #e4e4e7"><span style="font-weight: 600; color: #1e3a5f">ACME</span><span style="font-size: 14px; font-weight: 500">Acme Legal</span></div>
+            <div style="padding: 16px; font-size: 14px"><p style="margin: 0 0 6px; font-weight: 500">Review and sign</p><p style="margin: 0; color: #71717a">Acme Legal has asked you to review and sign an agreement.</p></div>
+            <div style="padding: 12px 16px; border-top: 1px solid #e4e4e7; font-size: 12px; color: #71717a"><p style="margin: 0 0 4px">Questions about an agreement? Contact legal@example.test</p><p style="margin: 0">The finished PDF is sealed with BWH eSign’s own certificate.</p></div>
+          </div>
+          <p style="margin: 0; font-size: 12px; color: #71717a">Branding changes how agreements are presented, never what is signed or who seals it.</p>
+        </aside>
+      </div>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1000}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

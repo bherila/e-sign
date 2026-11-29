@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Signing;
 
+use App\Domain\Identity\Branding\Brand;
+use App\Domain\Identity\Branding\BrandResolver;
 use App\Domain\Signing\Envelopes\EnvelopeState;
 use App\Domain\Signing\Envelopes\RecipientState;
 use App\Domain\Signing\Models\Envelope;
@@ -221,6 +223,9 @@ class SigningLandingController extends Controller
     ): array {
         return [
             'title' => $envelope->title,
+            // The token resolved to this recipient, so the page may say whose agreement it is.
+            // Refusal pages never get a workspace brand (BrandResolver::deployment()).
+            'brand' => $this->brandOf($envelope),
             'sender' => $this->senderName($envelope),
             'recipientName' => $recipient->name,
             'startUrl' => route('signing.start', [
@@ -274,10 +279,13 @@ class SigningLandingController extends Controller
         }
     }
 
+    private function brandOf(Envelope $envelope): Brand
+    {
+        return app(BrandResolver::class)->forWorkspace($envelope->workspace()->first());
+    }
+
     private function senderName(Envelope $envelope): string
     {
-        $name = trim((string) ($envelope->workspace()->first()?->name ?? ''));
-
-        return $name === '' ? (string) config('app.name') : $name;
+        return $this->brandOf($envelope)->name;
     }
 }

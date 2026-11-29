@@ -7,6 +7,8 @@ namespace App\Domain\Delivery\Mail;
 use App\Domain\Delivery\Mail\Models\OutboundMail;
 use App\Domain\Evidence\Retention\Exceptions\RestoreDrillActive;
 use App\Domain\Evidence\Retention\RestoreDrill;
+use App\Domain\Identity\Branding\BrandResolver;
+use App\Domain\Identity\Branding\LogoStore;
 use Illuminate\Contracts\Mail\Factory as MailFactory;
 use Illuminate\Mail\SentMessage;
 use Symfony\Component\Mime\Message;
@@ -31,6 +33,8 @@ final class OutboundMailSender
         private readonly ProductionMailerGuard $guard,
         private readonly MailErrorRedactor $redactor,
         private readonly RestoreDrill $restoreDrill,
+        private readonly BrandResolver $brands,
+        private readonly LogoStore $logos,
     ) {}
 
     /**
@@ -61,6 +65,13 @@ final class OutboundMailSender
         $mailable = $mail->kind
             ->mailable($mail->mailContext())
             ->to($mail->to_email, $mail->to_name);
+
+        // A message about a workspace's agreement goes out under that workspace's brand,
+        // resolved now rather than at enqueue, so a retry after a rename uses the current one.
+        // Operational failure notices to owners stay the deployment's own.
+        if ($mail->workspace_id !== null && $mail->kind !== MailKind::AdminFailure) {
+            $mailable->withBrand($this->brands->forWorkspace($mail->workspace()->first()), $this->logos);
+        }
 
         try {
             $sent = $this->mailer->mailer($mailerName)->send($mailable);

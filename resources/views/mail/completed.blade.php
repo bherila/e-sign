@@ -2,7 +2,7 @@
     To every party. The executed PDF is not attached; $context->actionUrl is a download URL
     that streams through the application. See App\Mail\CompletedMail.
 --}}
-<x-mail::message>
+<x-mail::message :branding="$branding ?? null">
 # {{ $context->recipientName }},
 
 **{{ $context->agreementTitle }}** is complete. Everyone who was asked to sign or approve has done so.
@@ -20,5 +20,5 @@ The executed document is available from {{ $brand }}. Sign in to download it.
 Keep this message for your records.
 
 Thanks,<br>
-{{ $brand }}
+{{ $branding['name'] ?? $brand }}
 </x-mail::message>

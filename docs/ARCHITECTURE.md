@@ -9,7 +9,7 @@ controllers translate shapes, they never hold state or rules.
 
 | Module | Owns |
 |---|---|
-| `Identity` | identity bindings (issuer + subject, never email), workspace memberships, local roles (`owner`, `admin`, `sender`, `auditor`), service credentials, recipient access sessions |
+| `Identity` | identity bindings (issuer + subject, never email), workspace memberships, local roles (`owner`, `admin`, `sender`, `auditor`), service credentials, recipient access sessions, workspace branding (presentation only: name, logo, mail From name and Reply-To, support line; never the seal) |
 | `Preparation` | PDF preflight, immutable review revisions, page geometry and coordinate transforms, text/anchor location, field definitions (versioned native schema), templates and template versions |
 | `Signing` | envelopes, recipients, signing sessions, consent, submitted values, immutable attestations, ordering and transition guards |
 | `Evidence` | audit events, digests, rendering and sealing, staged artifact publication, evidence export, retention and legal hold |

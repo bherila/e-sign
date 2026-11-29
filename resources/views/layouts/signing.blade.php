@@ -33,7 +33,8 @@
     <meta name="referrer" content="no-referrer">
     <meta name="color-scheme" content="dark light">
     <meta name="darkreader-lock">
-    <title>{{ $title ?? 'Review and sign' }} — {{ config('app.name') }}</title>
+    @php($brand = ($brand ?? null) instanceof \App\Domain\Identity\Branding\Brand ? $brand : app(\App\Domain\Identity\Branding\BrandResolver::class)->deployment())
+    <title>{{ $title ?? 'Review and sign' }} — {{ $brand->name }}</title>
     @vite(['resources/css/app.css'])
     @stack('head')
   </head>
@@ -43,8 +44,17 @@
     @if ($signingEventsAttribute !== null) data-signing-events="{{ $signingEventsAttribute }}" @endif
   >
     <header class="border-b border-black/10 dark:border-white/10">
-      <div class="mx-auto w-full max-w-3xl px-4 py-3 sm:px-6">
-        <p class="text-muted-foreground text-xs uppercase tracking-wide">{{ config('app.name') }}</p>
+      {{--
+        A workspace's brand appears only on pages behind a resolved invitation or a live session
+        ($brand is passed by those controllers). Every refusal page falls back to the
+        deployment's, so a logo can never tell a valid link from an invalid one.
+      --}}
+      <div class="mx-auto flex w-full max-w-3xl items-center gap-3 px-4 py-3 sm:px-6">
+        @if ($brand->hasLogo())
+          <img src="{{ $brand->logoUrl }}" alt="{{ $brand->name }}" class="max-h-8 max-w-[10rem] object-contain">
+        @else
+          <p class="text-muted-foreground text-xs uppercase tracking-wide">{{ $brand->name }}</p>
+        @endif
       </div>
     </header>
 
@@ -55,9 +65,12 @@
     </main>
 
     <footer class="border-t border-black/10 py-6 text-center text-xs text-muted-foreground dark:border-white/10">
+      @if ($brand->supportText)
+        <p class="mx-auto mb-2 max-w-3xl whitespace-pre-line px-4">{{ $brand->supportText }}</p>
+      @endif
       <p>
-        Electronic signature service. People sign; the finished PDF is sealed with this
-        service's own certificate.
+        Electronic signature service. People sign; the finished PDF is sealed with
+        {{ $brand->isWorkspaceBrand() ? $brand->productName."'s" : "this service's" }} own certificate.
       </p>
     </footer>
 

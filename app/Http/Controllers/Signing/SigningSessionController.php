@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Signing;
 
+use App\Domain\Identity\Branding\Brand;
+use App\Domain\Identity\Branding\BrandResolver;
 use App\Domain\Preparation\Documents\Models\Document;
 use App\Domain\Preparation\Schema\RecipientDesignation;
 use App\Domain\Signing\Envelopes\RecipientState;
@@ -52,6 +54,7 @@ class SigningSessionController extends Controller
         if ($context->recipient->state === RecipientState::Declined) {
             return view('signing.declined', [
                 'title' => $context->envelope->title,
+                'brand' => $this->brandOf($context),
                 'reason' => $context->recipient->decline_reason,
                 'declinedAt' => $context->recipient->declined_at,
                 'returnUrl' => $context->session->return_url,
@@ -75,7 +78,17 @@ class SigningSessionController extends Controller
         return view('signing.session', [
             'signing' => $payload->build($context, $document, csrf_token()),
             'title' => $context->envelope->title,
+            'brand' => $this->brandOf($context),
         ]);
+    }
+
+    /**
+     * The workspace's brand. Only pages behind a live signing session carry it; a refusal
+     * page shows the deployment's, so it cannot tell a valid link from an invalid one.
+     */
+    private function brandOf(GuestSigningContext $context): Brand
+    {
+        return app(BrandResolver::class)->forWorkspace($context->envelope->workspace()->first());
     }
 
     private function confirmation(GuestSigningContext $context): View
@@ -87,6 +100,7 @@ class SigningSessionController extends Controller
 
         return view('signing.complete', [
             'title' => $context->envelope->title,
+            'brand' => $this->brandOf($context),
             'recipientName' => $context->recipient->name,
             'approver' => $context->recipient->designation === RecipientDesignation::Approver,
             // The server's clock, in UTC, as recorded. Never a client timestamp, and never
