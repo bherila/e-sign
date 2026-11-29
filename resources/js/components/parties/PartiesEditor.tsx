@@ -14,6 +14,8 @@ interface PartiesEditorProps {
   lockedIds?: ReadonlySet<string> | undefined;
   /** Whether new acting parties may be added (a template's parties are fixed for an agreement). */
   allowAddActing?: boolean | undefined;
+  /** Whether people to copy may be added (not on an existing draft, which cannot gain parties). */
+  allowAddCopies?: boolean | undefined;
   disabled?: boolean | undefined;
 }
 
@@ -31,6 +33,7 @@ export default function PartiesEditor({
   withContacts,
   lockedIds,
   allowAddActing = true,
+  allowAddCopies = true,
   disabled = false,
 }: PartiesEditorProps) {
   const acting = parties.filter((party) => party.designation !== 'cc');
@@ -165,9 +168,11 @@ export default function PartiesEditor({
             </Button>
           </>
         ) : null}
-        <Button type='button' variant='outline' size='sm' disabled={disabled} onClick={() => onChange([...parties, newParty(parties, 'cc')])}>
-          Add someone to copy
-        </Button>
+        {allowAddCopies ? (
+          <Button type='button' variant='outline' size='sm' disabled={disabled} onClick={() => onChange([...parties, newParty(parties, 'cc')])}>
+            Add someone to copy
+          </Button>
+        ) : null}
       </div>
       <p className='text-muted-foreground text-xs'>
         Parties in the same step are asked at the same time. A later step is asked once everyone in the earlier steps has

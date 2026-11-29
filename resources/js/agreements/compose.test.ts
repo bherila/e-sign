@@ -1,6 +1,6 @@
 import type { FieldDefinition } from '@/schema/fieldSchema';
 
-import { missingSenderValues, senderFields, templateRecipientsPayload, valuesPayload } from './compose';
+import { clearedSenderValues, missingSenderValues, senderFields, templateRecipientsPayload, valuesPayload } from './compose';
 
 function field(overrides: Partial<FieldDefinition>): FieldDefinition {
   return {
@@ -28,6 +28,10 @@ describe('senderFields', () => {
     expect(senderFields({ fields, signing_order: [['buyer'], ['seller']] }).map((f) => f.id)).toEqual(['effective', 'seller_note']);
   });
 
+  it('offers every material field in parallel mode, where content freezes at send', () => {
+    expect(senderFields({ fields, signing_order: [['buyer']] }, 'parallel').map((f) => f.id)).toEqual(['effective', 'buyer_note', 'seller_note']);
+  });
+
   it('treats a shared first step as acting after the freeze', () => {
     expect(senderFields({ fields, signing_order: [['buyer', 'seller']] }).map((f) => f.id)).toEqual([
       'effective',
@@ -43,6 +47,15 @@ describe('values', () => {
   it('lists required fields still empty and sends only what was entered', () => {
     expect(missingSenderValues(fields, {})).toEqual(['Effective date']);
     expect(valuesPayload(fields, { a: ' 2026-12-01 ', b: false })).toEqual({ a: '2026-12-01', b: false });
+  });
+});
+
+describe('clearedSenderValues', () => {
+  it('names a saved value the sender emptied, which a draft correction cannot remove', () => {
+    const fields = [field({ id: 'a', label: 'Note', read_only: true }), field({ id: 'b', label: 'Other', read_only: true })];
+
+    expect(clearedSenderValues(fields, { a: 'old', b: 'kept' }, { a: '  ', b: 'kept' })).toEqual(['Note']);
+    expect(clearedSenderValues(fields, { a: 'old' }, { a: 'new' })).toEqual([]);
   });
 });
 

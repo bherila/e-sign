@@ -154,6 +154,8 @@ class AgreementComposeController extends Controller
                         'details' => [
                             'problems' => $refused->problems,
                             'draft_url' => route('agreements.show', $ids),
+                            // Where the sender corrects and sends the kept draft, so a retry
+                            // never creates a second one.
                             'edit_url' => route('agreements.edit', $ids),
                         ],
                     ],

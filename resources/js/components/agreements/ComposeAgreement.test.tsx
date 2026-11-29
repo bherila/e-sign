@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import { navigate } from '@/lib/navigate';
+import type { FieldSchemaDocument } from '@/schema/fieldSchema';
 
 import ComposeAgreement, { type ComposePage } from './ComposeAgreement';
 
@@ -166,7 +167,11 @@ describe('ComposeAgreement', () => {
             error: {
               code: 'send_preconditions_failed',
               message: 'The draft was saved, but it cannot be sent yet.',
-              details: { problems: [{ code: 'x', message: 'Recipient "seller" has no usable email address.' }], draft_url: '/w/agreements/E2' },
+              details: {
+                problems: [{ code: 'x', message: 'Recipient "seller" has no usable email address.' }],
+                draft_url: '/w/agreements/E2',
+                edit_url: '/w/agreements/E2/edit',
+              },
             },
           },
         };
@@ -180,8 +185,12 @@ describe('ComposeAgreement', () => {
 
     expect(await screen.findByText('The draft was saved, but it cannot be sent yet.')).toBeInTheDocument();
     expect(screen.getByText('Recipient "seller" has no usable email address.')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Open the saved draft' })).toHaveAttribute('href', '/w/agreements/E2');
+    expect(screen.getByRole('link', { name: 'Fix it in the saved draft' })).toHaveAttribute('href', '/w/agreements/E2/edit');
     expect(assign).not.toHaveBeenCalled();
+
+    // The draft exists now: nothing on this page may create a second one.
+    expect(screen.getByRole('button', { name: 'Send for signature' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save as draft' })).toBeDisabled();
   });
 
   it('will not continue past recipients while a party has no address', async () => {
@@ -197,5 +206,39 @@ describe('ComposeAgreement', () => {
 
     expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
     expect(screen.getByText('Buyer needs an email address.')).toBeInTheDocument();
+  });
+  it('on a draft, offers no new copies and refuses to drop a saved value', async () => {
+    const draftPage: ComposePage = {
+      ...page,
+      mode: 'edit',
+      draft: {
+        envelope: {
+          id: 'E3',
+          title: 'Synthetic NDA',
+          signing_mode: 'sequential',
+          expires_in_hours: 168,
+          recipients: [
+            { id: 'r1', schema_recipient_id: 'buyer', name: 'Dana Buyer', email: 'dana@buyer.example.test', designation: 'signer', order_index: 1, state: 'pending', signed_at: null, declined_at: null, decline_reason: null, invited_at: null, last_reminded_at: null },
+            { id: 'r2', schema_recipient_id: 'seller', name: 'Sam Seller', email: 'sam@seller.example.test', designation: 'signer', order_index: 2, state: 'pending', signed_at: null, declined_at: null, decline_reason: null, invited_at: null, last_reminded_at: null },
+          ],
+        },
+        fieldSchema: version.field_schema as unknown as FieldSchemaDocument,
+        values: { effective_date: '2026-12-01' },
+        updateUrl: '/w/agreements/E3',
+        detailUrl: '/w/agreements/E3',
+      },
+    };
+
+    render(<ComposeAgreement page={draftPage} />);
+
+    expect(screen.queryByRole('button', { name: 'Add someone to copy' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+    await screen.findByText('Filled in by you');
+    fillByLabel(/Effective date/, '');
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+    expect(await screen.findByText(/A saved value cannot be removed from a draft: Effective date/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save draft' })).toBeDisabled();
   });
 });

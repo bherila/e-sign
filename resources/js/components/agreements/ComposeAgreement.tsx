@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 
 import {
+  clearedSenderValues,
   missingSenderValues,
   senderFields,
   type SenderValue,
@@ -43,7 +44,13 @@ export interface ComposePage {
   /** A one-off template the upload flow just prepared: published here, retired once sent. */
   oneOffTemplate?: string | null;
   draft?: {
-    envelope: { id: string; title: string; recipients: EnvelopeRecipient[]; expires_in_hours: number | null };
+    envelope: {
+      id: string;
+      title: string;
+      signing_mode: 'sequential' | 'parallel';
+      recipients: EnvelopeRecipient[];
+      expires_in_hours: number | null;
+    };
     fieldSchema: FieldSchemaDocument;
     values: Record<string, SenderValue>;
     updateUrl: string;
@@ -179,6 +186,9 @@ export default function ComposeAgreement({ page }: ComposeAgreementProps) {
   const [error, setError] = useState<string | null>(null);
   const [problems, setProblems] = useState<Problem[]>([]);
   const [draftUrl, setDraftUrl] = useState<string | null>(null);
+  // Set once a create-and-send was refused: the draft exists, so another submit from this page
+  // would create a second one. The sender continues in that draft's own edit page instead.
+  const [savedDraftEditUrl, setSavedDraftEditUrl] = useState<string | null>(null);
   const titleId = useId();
   const expiryId = useId();
   const otpId = useId();
@@ -186,7 +196,8 @@ export default function ComposeAgreement({ page }: ComposeAgreementProps) {
   const laterId = useId();
 
   const schema: FieldSchemaDocument | null = editing ? (page.draft?.fieldSchema ?? null) : (source?.version.field_schema ?? null);
-  const fields = useMemo(() => (schema ? senderFields(schema) : []), [schema]);
+  const signingMode = editing && page.draft ? page.draft.envelope.signing_mode : 'sequential';
+  const fields = useMemo(() => (schema ? senderFields(schema, signingMode) : []), [schema, signingMode]);
 
   useEffect(() => {
     if (editing) return;
@@ -272,6 +283,7 @@ export default function ComposeAgreement({ page }: ComposeAgreementProps) {
 
   const recipientProblems = partyProblems(parties, { requireContacts: true });
   const missing = missingSenderValues(fields, values);
+  const cleared = editing && page.draft ? clearedSenderValues(fields, page.draft.values, values) : [];
   const detailProblems = [
     ...(title.trim() === '' ? ['Give the agreement a title.'] : []),
     ...(!neverExpires && (!Number.isInteger(expiryDays) || expiryDays < 1 || expiryDays > 365)
@@ -333,6 +345,7 @@ export default function ComposeAgreement({ page }: ComposeAgreementProps) {
         setProblems([...listed, ...Object.values(failure.fieldErrors).flat().map((message) => ({ message }))]);
         setError(failure.message);
         setDraftUrl(typeof failure.details.draft_url === 'string' ? failure.details.draft_url : null);
+        if (!editing && typeof failure.details.edit_url === 'string') setSavedDraftEditUrl(failure.details.edit_url);
       } else {
         setError('The agreement could not be saved.');
       }
@@ -378,7 +391,15 @@ export default function ComposeAgreement({ page }: ComposeAgreementProps) {
                   ))}
                 </ul>
               ) : null}
-              {draftUrl ? (
+              {savedDraftEditUrl ? (
+                <p className='mt-2'>
+                  The agreement was saved as a draft.{' '}
+                  <a href={savedDraftEditUrl} className='underline underline-offset-4'>
+                    Fix it in the saved draft
+                  </a>{' '}
+                  to send it.
+                </p>
+              ) : draftUrl ? (
                 <p className='mt-2'>
                   <a href={draftUrl} className='underline underline-offset-4'>
                     Open the saved draft
@@ -459,7 +480,8 @@ export default function ComposeAgreement({ page }: ComposeAgreementProps) {
             withContacts
             lockedIds={templatePartyIds}
             allowAddActing={false}
-            disabled={busy !== null}
+            allowAddCopies={!editing}
+            disabled={busy !== null || savedDraftEditUrl !== null}
           />
           {recipientProblems.length > 0 ? (
             <ul className='text-muted-foreground list-disc pl-5 text-sm'>
@@ -656,6 +678,15 @@ export default function ComposeAgreement({ page }: ComposeAgreementProps) {
             ) : null}
           </dl>
 
+          {cleared.length > 0 ? (
+            <Alert variant='destructive'>
+              <AlertDescription>
+                A saved value cannot be removed from a draft: {cleared.join(', ')}. Enter a new value, or discard this draft and
+                start a new agreement.
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
           {missing.length > 0 ? (
             <Alert>
               <AlertDescription>
@@ -670,13 +701,22 @@ export default function ComposeAgreement({ page }: ComposeAgreementProps) {
           </p>
 
           <div className='flex flex-wrap gap-2'>
-            <Button type='button' variant='outline' disabled={busy !== null} onClick={() => go('details')}>
+            <Button type='button' variant='outline' disabled={busy !== null || savedDraftEditUrl !== null} onClick={() => go('details')}>
               Back
             </Button>
-            <Button type='button' variant='outline' disabled={busy !== null} onClick={() => void submit(false)}>
+            <Button
+              type='button'
+              variant='outline'
+              disabled={busy !== null || cleared.length > 0 || savedDraftEditUrl !== null}
+              onClick={() => void submit(false)}
+            >
               {editing ? 'Save draft' : 'Save as draft'}
             </Button>
-            <Button type='button' disabled={busy !== null || missing.length > 0} onClick={() => void submit(true)}>
+            <Button
+              type='button'
+              disabled={busy !== null || missing.length > 0 || cleared.length > 0 || savedDraftEditUrl !== null}
+              onClick={() => void submit(true)}
+            >
               Send for signature
             </Button>
           </div>
