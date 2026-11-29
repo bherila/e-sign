@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { fieldOwners, type FieldSchemaDocument, type FieldType, fieldTypesFor } from "@/schema/fieldSchema";
+import { fieldOwners, type FieldSchemaDocument, type FieldType, fieldTypeLabel, fieldTypesFor } from "@/schema/fieldSchema";
 
 import { EditorSelect } from "./EditorSelect";
 import { NumberInput } from "./NumberInput";
@@ -199,7 +199,7 @@ export function EditorToolbar({
           value={newFieldType}
           options={fieldTypesFor(
             document.recipients.find((recipient) => recipient.id === newFieldRecipient)?.designation,
-          ).map((type) => ({ value: type, label: type }))}
+          ).map((type) => ({ value: type, label: fieldTypeLabel(type) }))}
           disabled={readOnly}
           className="w-40"
           onValueChange={(value) => onNewFieldTypeChange(value as FieldType)}

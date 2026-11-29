@@ -7,10 +7,13 @@ use App\Http\Controllers\Auth\LocalLoginController;
 use App\Http\Controllers\Auth\OAuthLoginController;
 use App\Http\Controllers\Auth\SignInController;
 use App\Http\Controllers\DashboardController;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
-Route::get('/', function () {
-    return view('welcome');
+// A signed-in person has somewhere to be; a guest is told what this is and where to sign in.
+// Recipients never come through here: their invitation links go straight to /sign/….
+Route::get('/', function (Request $request) {
+    return $request->user() !== null ? redirect()->route('dashboard') : view('welcome');
 })->name('home');
 
 /*

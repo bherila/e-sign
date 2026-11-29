@@ -268,7 +268,7 @@
       "x": 2720,
       "y": 4890,
       "w": 520,
-      "text": "Findings from this pass (each is a small fix)\n\n• Consent notice says “choose I agree”, but the button reads “Sign this agreement”.\n• Sender navbar brand reads “Application”, not BWH eSign.\n• “Accept invitation” is ~36px tall (py-2 text-sm); signing pages use 44px targets.\n• Editor field-type picker shows raw values (agreement_date, signing_date) as labels.\n• Destructive colour token (hsl 0 84% 60%) is ~3.7:1 for small error text; these mock-ups use #dc2626 (~4.7:1).",
+      "text": "Findings from this pass (each is a small fix)\n\n• Consent notice says “choose I agree”, but the button reads “Sign this agreement”.",
       "fill": "gray",
       "size": "m"
     },
