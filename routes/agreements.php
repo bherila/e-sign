@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Http\Controllers\Agreements\AgreementComposeController;
 use App\Http\Controllers\Agreements\AgreementController;
 use App\Http\Controllers\Agreements\AgreementListController;
 use Illuminate\Support\Facades\Route;
@@ -26,6 +27,10 @@ Route::middleware(['web', 'auth', 'provider-session'])
     ->name('agreements.')
     ->group(function (): void {
         Route::get('/', [AgreementListController::class, 'index'])->name('index');
+        Route::get('/new', [AgreementComposeController::class, 'create'])->name('create');
+        Route::post('/', [AgreementComposeController::class, 'store'])->name('store');
+        Route::get('/{envelope}/edit', [AgreementComposeController::class, 'edit'])->name('edit');
+        Route::patch('/{envelope}', [AgreementComposeController::class, 'update'])->name('update');
 
         Route::get('/{envelope}', [AgreementController::class, 'show'])->name('show');
         Route::get('/{envelope}/events', [AgreementController::class, 'events'])->name('events');

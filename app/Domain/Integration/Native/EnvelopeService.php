@@ -27,6 +27,7 @@ use App\Domain\Signing\Exceptions\SendPreconditionsFailed;
 use App\Domain\Signing\Exceptions\StaleEnvelope;
 use App\Domain\Signing\Models\Envelope;
 use App\Domain\Signing\Models\EnvelopeRecipient;
+use App\Models\User;
 use Closure;
 use Illuminate\Support\Facades\DB;
 
@@ -49,7 +50,9 @@ use Illuminate\Support\Facades\DB;
  *    workspace.
  *
  * A service credential is not a person, so envelopes it creates have `created_by = null`
- * rather than a fabricated user. The credential is recorded in the audit trail instead.
+ * rather than a fabricated user. The credential is recorded in the audit trail instead. The
+ * sender's web pages call the same methods with the signed-in person, who is then the
+ * envelope's creator and the audit actor.
  */
 final readonly class EnvelopeService
 {
@@ -67,14 +70,18 @@ final readonly class EnvelopeService
      *
      * @throws ApiException|InvalidEnvelopeSnapshot
      */
-    public function create(Workspace $workspace, NewEnvelope $input, ?ServiceCredential $credential = null): Envelope
-    {
+    public function create(
+        Workspace $workspace,
+        NewEnvelope $input,
+        ?ServiceCredential $credential = null,
+        ?User $creator = null,
+    ): Envelope {
         $snapshot = $input->fromTemplate()
             ? $this->snapshotFromTemplate($workspace, $input)
             : $this->snapshotFromDocument($workspace, $input);
 
-        return DB::transaction(function () use ($workspace, $snapshot, $input, $credential): Envelope {
-            $envelope = $this->factory->fromSnapshot($workspace, $snapshot);
+        return DB::transaction(function () use ($workspace, $snapshot, $input, $credential, $creator): Envelope {
+            $envelope = $this->factory->fromSnapshot($workspace, $snapshot, $creator);
 
             // Not a snapshot column, and deliberately so: the account of *how* somebody was
             // let in is recorded on their attestation, so tightening or relaxing this before
@@ -105,7 +112,7 @@ final readonly class EnvelopeService
             }
 
             $this->audit->record(
-                $this->actor($credential),
+                $this->actor($credential, $creator),
                 'integration.native.envelope_created',
                 $envelope,
                 [
@@ -174,12 +181,13 @@ final readonly class EnvelopeService
         array $values,
         array $recipients,
         ?ServiceCredential $credential = null,
+        ?User $person = null,
     ): Envelope {
         if ($envelope->state !== EnvelopeState::Draft) {
             throw IllegalTransition::envelope('update', $envelope->state);
         }
 
-        return DB::transaction(function () use ($envelope, $values, $recipients, $credential): Envelope {
+        return DB::transaction(function () use ($envelope, $values, $recipients, $credential, $person): Envelope {
             $changed = $this->correctRecipients($envelope, $recipients);
 
             if ($values !== []) {
@@ -188,7 +196,7 @@ final readonly class EnvelopeService
 
             if ($changed !== [] || $values !== []) {
                 $this->audit->record(
-                    $this->actor($credential),
+                    $this->actor($credential, $person),
                     'integration.native.envelope_updated',
                     $envelope,
                     [
@@ -630,8 +638,12 @@ final readonly class EnvelopeService
         return $envelope->refresh()->load('recipients');
     }
 
-    private function actor(?ServiceCredential $credential): AuditActor
+    private function actor(?ServiceCredential $credential, ?User $person = null): AuditActor
     {
+        if ($person !== null) {
+            return AuditActor::user($person);
+        }
+
         return $credential === null
             ? AuditActor::system('integration.native')
             : AuditActor::system('integration.native credential '.$credential->prefix);

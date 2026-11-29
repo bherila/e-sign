@@ -75,6 +75,24 @@ class EnvelopeSendGateTest extends TestCase
         $this->assertSame(EnvelopeState::Draft, $envelope->refresh()->state);
     }
 
+    public function test_a_placeholder_address_on_the_reserved_invalid_domain_is_not_usable(): void
+    {
+        $scenario = SigningScenario::create();
+        $envelope = $scenario->preparedDraft();
+        // What a template's party carries until a sender fills in the real address.
+        $scenario->recipient($envelope, 'seller')->forceFill(['email' => 'seller@placeholder.invalid'])->save();
+
+        try {
+            $scenario->machine()->send($envelope);
+            $this->fail('An envelope addressed to a placeholder must not be sent.');
+        } catch (SendPreconditionsFailed $e) {
+            $this->assertTrue($e->hasCode('recipient_missing_email'));
+            $this->assertSame('seller', $e->problems[0]['recipient']);
+        }
+
+        $this->assertSame(EnvelopeState::Draft, $envelope->refresh()->state);
+    }
+
     public function test_it_refuses_to_send_when_a_recipient_has_no_required_field(): void
     {
         $scenario = SigningScenario::create();
