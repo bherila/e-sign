@@ -218,16 +218,16 @@
         },
         {
             "name": "bherila/auth-laravel",
-            "version": "v0.32.0",
+            "version": "v0.32.2",
             "source": {
                 "type": "git",
                 "url": "https://github.com/bherila/auth-laravel.git",
-                "reference": "6295d990457f65d185a1436856a7a19f5c728cea"
+                "reference": "6fb840ec10c35cc646d1fc89ba92ba604f536372"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/bherila/auth-laravel/zipball/6295d990457f65d185a1436856a7a19f5c728cea",
-                "reference": "6295d990457f65d185a1436856a7a19f5c728cea",
+                "url": "https://api.github.com/repos/bherila/auth-laravel/zipball/6fb840ec10c35cc646d1fc89ba92ba604f536372",
+                "reference": "6fb840ec10c35cc646d1fc89ba92ba604f536372",
                 "shasum": ""
             },
             "require": {
@@ -277,7 +277,7 @@
                 "issues": "https://github.com/bherila/auth-laravel/issues",
                 "source": "https://github.com/bherila/auth-laravel"
             },
-            "time": "2026-11-27T04:48:54+00:00"
+            "time": "2026-11-27T18:57:53+00:00"
         },
         {
             "name": "brick/math",
