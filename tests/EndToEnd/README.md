@@ -13,7 +13,7 @@ composer test                             # the whole backend gate, this suite i
 ```
 
 The suite is a testsuite in `phpunit.xml` rather than a CI job of its own, so it runs behind
-the existing `test` job on both PHP 8.4 and 8.5, and behind the `database` job against MySQL
+the existing `test` job on PHP 8.5, and behind the `database` job against MySQL
 8.4, MariaDB 11.4 and MariaDB 10.6.
 
 ---

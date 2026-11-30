@@ -21,7 +21,7 @@ are real and none of them is silent.
 | `tecnickcom/tc-lib-pdf-font` | 4.3.3 |
 | `tecnickcom/tc-lib-pdf-encrypt` | 2.11.2 |
 | `tecnickcom/tc-lib-pdf-page` | 4.16.3 |
-| PHP | 8.5.10 (Composer platform pinned to 8.4.0) |
+| PHP | 8.5.10 (Composer platform pinned to 8.4.0 at the time; 8.5.0 since issue #155) |
 
 All are LGPL-3.0 and are used unmodified as Composer dependencies, per ADR 0004.
 
