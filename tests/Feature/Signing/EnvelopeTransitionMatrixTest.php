@@ -44,7 +44,7 @@ class EnvelopeTransitionMatrixTest extends TestCase
                 $attempted++;
 
                 try {
-                    $this->attempt($scenario, $envelope, $transition);
+                    $this->attemptTransition($scenario, $envelope, $transition);
                     $this->fail(sprintf('"%s" must be illegal from "%s".', $transition, $state->value));
                 } catch (IllegalTransition $e) {
                     $this->assertSame($transition, $e->transition);
@@ -67,7 +67,7 @@ class EnvelopeTransitionMatrixTest extends TestCase
                 $envelope = $this->envelopeIn($scenario, EnvelopeState::from($state));
 
                 try {
-                    $this->attempt($scenario, $envelope, $transition);
+                    $this->attemptTransition($scenario, $envelope, $transition);
                 } catch (IllegalTransition $e) {
                     $this->fail(sprintf(
                         '"%s" is declared legal from "%s" but was refused: %s',
@@ -158,7 +158,7 @@ class EnvelopeTransitionMatrixTest extends TestCase
         return $envelope;
     }
 
-    private function attempt(SigningScenario $scenario, Envelope $envelope, string $transition): void
+    private function attemptTransition(SigningScenario $scenario, Envelope $envelope, string $transition): void
     {
         $machine = $scenario->machine();
         $recipient = $envelope->recipients()->firstOrFail();
