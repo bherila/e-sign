@@ -163,3 +163,18 @@ standalone mode), never for an outage:
 | Local-credential policy | `app/Domain/Identity/Auth/EsignLocalCredentialPolicy.php` |
 | Configuration | `config/bherila-auth.php`, `provider_identity` |
 | Tests | `tests/Feature/Auth/ProviderIdentityEnforcementTest.php`, `ProviderIdentityLocalCredentialsTest.php`, `ProviderIdentityCutoverTest.php`, `ProviderSessionRouteCensusTest.php` (fails any `auth` route without `provider-session`), `tests/Unit/Identity/ProviderIdentityEnforcementCensusTest.php` (application code asks `ProviderIdentityEnforcement::enabled()`, never the setting) |
+
+## Auth package v0.32.2 adoption
+
+The locked client is v0.32.2. Existing cutover, remembered-login and recovery-epoch
+migrations remain required. The additive `2026_11_27_000000_add_recipient_hash_to_two_factor_attempts`
+migration records the destination of newly mailed local challenges; legacy rows
+stay nullable and cannot prove a destination. Apply it through the normal reviewed
+deployment migration step. Never infer verification from a later user lookup.
+
+The existing custom callback already uses the native `emailVerifiedNative` proof
+when strict verification is configured, and delegates provider session establishment
+to the package so recovery epochs are retained. No identity binding, workspace role,
+issuer, authentication mode or enforcement activation changes in this update.
+The v0.32.2 related-origin passkey capability remains opt-in with an empty list;
+adding trust for another origin needs a separate reviewed configuration change.
