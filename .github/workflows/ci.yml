@@ -433,9 +433,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
       - name: Build production target
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: .docker/Dockerfile
@@ -588,9 +588,9 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
       - name: Build production target
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: .docker/Dockerfile
@@ -660,7 +660,7 @@ jobs:
 
       - name: Upload the validator output
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pyhanko-validation
           path: |
@@ -687,7 +687,7 @@ jobs:
       # as they are. Regeneration belongs to the `validation` job, which owns the sealer's
       # freshness. Java is the only runtime here and it never leaves CI (see .dockerignore).
       - name: Set up Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -703,7 +703,7 @@ jobs:
 
       - name: Upload the DSS reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dss-pades-profile
           path: |
