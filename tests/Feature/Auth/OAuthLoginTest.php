@@ -11,6 +11,8 @@ use BWH\Auth\Models\AuthAuditLog;
 use BWH\Auth\OAuth\ProviderApplications;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\MessageBag;
+use Illuminate\Support\ViewErrorBag;
 use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
 
@@ -77,9 +79,27 @@ class OAuthLoginTest extends TestCase
     {
         $this->get('/login')
             ->assertOk()
-            ->assertSee('data-mode="sso"', false)
-            ->assertSee('data-sso-url="'.route('auth.redirect').'"', false)
-            ->assertSee('data-login-url=""', false);
+            ->assertSee('href="'.route('auth.redirect').'"', false)
+            ->assertSee('Sign in with single sign-on')
+            ->assertDontSee('name="password"', false)
+            ->assertDontSee('id="sign-in"', false);
+    }
+
+    public function test_the_server_rendered_sso_action_keeps_status_and_escaped_errors_visible(): void
+    {
+        $this->withSession(['status' => 'Session ended.'])->get('/login')->assertOk()
+            ->assertSee('Session ended.')
+            ->assertSee('href="'.route('auth.redirect').'"', false);
+
+        $this->view('auth.sign-in', [
+            'mode' => 'sso',
+            'ssoUrl' => route('auth.redirect'),
+            'loginUrl' => '',
+            'errors' => (new ViewErrorBag)->put('default', new MessageBag(['email' => '<b>Sign in again</b>'])),
+        ])->assertSee('Could not sign you in')
+            ->assertSee('<b>Sign in again</b>')
+            ->assertDontSee('<b>Sign in again</b>', false)
+            ->assertSee('href="'.route('auth.redirect').'"', false);
     }
 
     // ------------------------------------------------------------------ the happy paths
