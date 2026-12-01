@@ -9,14 +9,18 @@ use App\Http\Controllers\Controller;
 use BWH\Auth\Concerns\LogsAuthEvents;
 use BWH\Auth\Concerns\SignsOutThroughProvider;
 use BWH\Auth\Contracts\AuthUserPolicy;
+use BWH\Auth\OAuth\Login\ApplicationAccessDenied;
 use BWH\Auth\OAuth\OAuthClient;
 use BWH\Auth\OAuth\ProviderApplications;
+use BWH\Auth\OAuth\Session\AuthenticationContext;
+use BWH\Auth\OAuth\Session\ProviderBinding;
 use BWH\Auth\OAuth\Session\ProviderSession;
 use BWH\Auth\OAuth\Session\ProviderStatusUnavailable;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Symfony\Component\HttpFoundation\Response;
 
 /**
  * Administrator single sign-on.
@@ -42,7 +46,13 @@ class OAuthLoginController extends Controller
 
     public function redirect(Request $request, OAuthClient $oauth): RedirectResponse
     {
-        return $oauth->redirect($request);
+        $account = $request->user();
+        if ($account !== null && ! $request->session()->has(AuthenticationContext::PENDING_KEY)
+            && app(AuthUserPolicy::class)->canLogin($account, $request)) {
+            return redirect()->route('dashboard');
+        }
+
+        return $oauth->redirect($request, AuthenticationContext::pullNext($request));
     }
 
     public function callback(
@@ -50,7 +60,7 @@ class OAuthLoginController extends Controller
         OAuthClient $oauth,
         IdentityResolver $identities,
         AuthUserPolicy $policy,
-    ): RedirectResponse {
+    ): Response {
         // Verifies state, redeems the code with the PKCE verifier, and validates the
         // identity response. The state and verifier are pulled out of the session, so a
         // replayed callback finds nothing to compare against and is refused.
@@ -61,7 +71,9 @@ class OAuthLoginController extends Controller
         if ($identity->emailVerified === false && (bool) config('bherila-auth.oauth_login.refuse_unverified_email', true)) {
             $this->auditLoginFailed($request, null, null, 'Identity email not verified by provider', self::AUTH_METHOD);
 
-            abort(403, 'The identity provider has not verified this email address.');
+            return app(ApplicationAccessDenied::class)->respond($request,
+                'The identity provider has not verified this email address.',
+                new ProviderBinding($identity->provider, $identity->subject));
         }
 
         // Strict proof (oauth_login.require_verified_email, off by default): only the JSON
@@ -71,7 +83,9 @@ class OAuthLoginController extends Controller
         if (! $identity->emailVerifiedNative && (bool) config('bherila-auth.oauth_login.require_verified_email', false)) {
             $this->auditLoginFailed($request, null, null, 'Identity email not proven by provider', self::AUTH_METHOD);
 
-            abort(403, 'The identity provider has not verified this email address.');
+            return app(ApplicationAccessDenied::class)->respond($request,
+                'The identity provider has not verified this email address.',
+                new ProviderBinding($identity->provider, $identity->subject));
         }
 
         // Resolved on (issuer, subject). Never on the email address, however convenient the
@@ -81,7 +95,9 @@ class OAuthLoginController extends Controller
         if (! $policy->canLogin($user, $request)) {
             $this->auditLoginFailed($request, $user, $identity->email, 'Account disabled', self::AUTH_METHOD);
 
-            abort(403, 'This account has been disabled. Contact an operator of this installation.');
+            return app(ApplicationAccessDenied::class)->respond($request,
+                'This account has been disabled. Contact an operator of this installation.',
+                new ProviderBinding($identity->provider, $identity->subject));
         }
 
         Auth::login($user);
