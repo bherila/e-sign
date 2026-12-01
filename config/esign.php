@@ -598,7 +598,7 @@ return [
     'templates' => [
         'default_consent_policy_version' => (string) env(
             'ESIGN_CONSENT_POLICY_VERSION',
-            '2026-09-01'
+            '2026-12-01'
         ),
     ],
 
@@ -812,7 +812,7 @@ return [
         // attestation records that snapshot; this value only lets the signing page
         // say whether the text it is showing is the text that version named. When
         // the two differ the page says so rather than implying otherwise.
-        'consent_policy_version' => (string) env('ESIGN_CONSENT_POLICY_VERSION', '2026-09-01'),
+        'consent_policy_version' => (string) env('ESIGN_CONSENT_POLICY_VERSION', '2026-12-01'),
 
         // Captured signature and initials images. A submitted image is decoded
         // with GD, measured, and re-encoded as a PNG before it is stored, so what

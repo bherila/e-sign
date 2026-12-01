@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace App\Domain\Evidence\Finalization;
 
+use App\Domain\Evidence\Finalization\Exceptions\FinalizationException;
 use App\Domain\Evidence\Sealing\AssuranceLevel;
 use App\Domain\Identity\Branding\BrandResolver;
+use App\Domain\Identity\Branding\LogoStore;
 use App\Domain\Preparation\Documents\DocumentSetEntry;
 use App\Domain\Preparation\Documents\Models\DocumentRevision;
 use App\Domain\Preparation\Schema\RecipientDesignation;
@@ -30,7 +32,8 @@ use Carbon\CarbonImmutable;
  *
  * {@see digest()} covers identifiers and digests only: the revision the document bytes come
  * from and their SHA-256, the field schema digest, one digest per stored field value, the
- * material-values digest, the assurance level, and every attestation's own chained digest.
+ * material-values digest, the assurance level, every attestation's own chained digest, and
+ * the captured logo's digest when one is present.
  * Two runs with the same snapshot digest were rendering the same document from the same
  * evidence, which is the precondition for reusing one run's uploaded bytes in another — the
  * crash-after-upload recovery path.
@@ -105,6 +108,8 @@ final readonly class FinalizationInput
          */
         public ?string $brandName = null,
         public ?string $brandSupportText = null,
+        /** Re-encoded private image, captured once. Only its digest is persisted. */
+        public ?string $brandLogoBytes = null,
     ) {}
 
     /**
@@ -174,6 +179,17 @@ final readonly class FinalizationInput
             ];
         }
 
+        $brand = app(BrandResolver::class)->forWorkspace($workspace);
+        $logoBytes = null;
+
+        if ($brand->logoStorageKey !== null) {
+            $logoBytes = app(LogoStore::class)->read($brand->logoStorageKey);
+
+            if ($logoBytes === null || $brand->logoSha256 === null || ! hash_equals($brand->logoSha256, hash('sha256', $logoBytes))) {
+                throw new FinalizationException('The workspace logo could not be read with its recorded digest. Restore or remove the logo before retrying.');
+            }
+        }
+
         return new self(
             envelopePublicId: $envelope->public_id,
             workspacePublicId: $workspace->public_id,
@@ -190,8 +206,9 @@ final readonly class FinalizationInput
             attestations: $attestations,
             capturedAt: CarbonImmutable::now()->utc()->toIso8601ZuluString(),
             documents: self::documentsOf($envelope),
-            brandName: ($brand = app(BrandResolver::class)->forWorkspace($workspace))->name,
+            brandName: $brand->name,
             brandSupportText: $brand->supportText,
+            brandLogoBytes: $logoBytes,
         );
     }
 
@@ -249,6 +266,9 @@ final readonly class FinalizationInput
             'assurance_level' => $this->assuranceLevel->value,
             'field_values' => $this->valueDigests,
             'attestations' => $this->attestations,
+            // A changed logo must not reuse an earlier attempt's rendered bytes. Omit the
+            // key without a logo to preserve legacy unbranded snapshot digests.
+            ...($this->brandLogoBytes === null ? [] : ['brand_logo_sha256' => hash('sha256', $this->brandLogoBytes)]),
             // Only for a set, so a single-document envelope's snapshot — and the digest an earlier
             // run recorded for it — is exactly what it always was.
             ...($this->documents === [] ? [] : ['documents' => array_map(

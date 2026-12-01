@@ -94,6 +94,15 @@ does not need to be. They are re-read from `envelope_field_values` when a render
 which is safe because they are frozen by then; if anything did move, the recomputed snapshot
 digest differs and nothing is reused.
 
+An uploaded workspace logo is read once from private storage during capture and verified
+against its stored SHA-256. Only `brand_logo_sha256` enters the snapshot; image bytes stay in
+memory. The report embeds those bytes in a 144-by-48-point maximum box, retaining aspect
+ratio, before the same report is appended and sealed. No remote image is fetched. A missing
+or digest-mismatched configured logo refuses finalization: restore it or remove that branding
+setting before retrying. A changed or removed logo changes the recovery input, preventing
+reuse of an older attempt's report. Without a logo the existing snapshot shape is preserved.
+Completed artifacts remain immutable, including their original logo, after branding changes.
+
 ### Step 2 — render, seal, validate, upload, read back
 
 `EnvelopeFinalizer::prepare()`, outside any lock. Holding a row lock here would block the

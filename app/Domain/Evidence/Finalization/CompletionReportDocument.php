@@ -58,6 +58,11 @@ final readonly class CompletionReportDocument
             $this->addPage($pdf);
 
             $cursor = self::MARGIN + self::TITLE_SIZE;
+
+            if ($report->logoBytes !== null) {
+                $cursor += $this->drawLogo($pdf, $report->logoBytes) + self::LINE_HEIGHT;
+            }
+
             $this->write($pdf, $report->title, self::MARGIN, $cursor, self::TITLE_SIZE);
             $cursor += self::LINE_HEIGHT * 1.5;
 
@@ -106,6 +111,25 @@ final readonly class CompletionReportDocument
             'height' => self::PAGE_HEIGHT,
             'orientation' => 'P',
         ]);
+    }
+
+    /** Embed captured raster bytes, never a URL or a later storage read. */
+    private function drawLogo(Tcpdf $pdf, string $bytes): float
+    {
+        $size = @getimagesizefromstring($bytes);
+
+        if ($size === false || ! in_array($size['mime'], ['image/png', 'image/jpeg'], true)) {
+            throw new FinalizationException('The workspace logo is not a readable PNG or JPEG.');
+        }
+
+        // Fit within 144 x 48 points, preserving aspect ratio and never enlarging.
+        $scale = min(1.0, 144.0 / $size[0], 48.0 / $size[1]);
+        $width = $size[0] * $scale;
+        $height = $size[1] * $scale;
+        $id = $pdf->image->add('@'.$bytes);
+        $pdf->page->addContent($pdf->image->getSetImage($id, self::MARGIN, self::MARGIN, $width, $height, self::PAGE_HEIGHT));
+
+        return $height;
     }
 
     /**

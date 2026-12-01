@@ -97,8 +97,16 @@ class GuestSigningSessionScopeTest extends TestCase
         $this->assertSame(['buyer_signature'], $payload['required_signature_field_ids']);
         $this->assertSame(['seller_signed_at'], $payload['service_supplied_field_ids']);
         $this->assertNotSame('', $payload['consent']['html']);
+        $this->assertStringContainsString('choose <strong>Sign this agreement</strong>', $payload['consent']['html']);
+        $this->assertStringNotContainsString('choose <strong>I agree</strong>', $payload['consent']['html']);
         $this->assertSame($scenario->envelope->consent_policy_version, $payload['consent']['recorded_version']);
         $this->assertCount(2, $payload['pages']);
+    }
+
+    public function test_new_templates_and_the_notice_default_to_the_corrected_policy_version(): void
+    {
+        $this->assertSame('2026-12-01', config('esign.signing.consent_policy_version'));
+        $this->assertSame('2026-12-01', config('esign.templates.default_consent_policy_version'));
     }
 
     public function test_the_page_says_so_when_the_notice_is_not_the_version_the_envelope_recorded(): void
