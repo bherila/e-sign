@@ -11,6 +11,8 @@ use App\Domain\Evidence\Finalization\CompletionReport;
 use App\Domain\Evidence\Finalization\CompletionReportDocument;
 use App\Domain\Evidence\Finalization\Exceptions\FinalizationException;
 use App\Domain\Evidence\Finalization\FinalizationInput;
+use App\Domain\Evidence\Finalization\FinalizationRun;
+use App\Domain\Evidence\Finalization\FinalizationRunState;
 use App\Domain\Identity\Branding\BrandResolver;
 use App\Domain\Identity\Branding\LogoStore;
 use App\Domain\Identity\Branding\WorkspaceBranding;
@@ -32,6 +34,8 @@ final class CompletionReportLogoTest extends TestCase
         $this->setLogo($scenario, $width, $height, $jpeg);
 
         $scenario->finalizer()->finalize($scenario->envelope);
+
+        $this->assertReportTextIsReadable($this->artifactBytes($scenario, ArtifactKind::CompletionReport));
 
         foreach ([ArtifactKind::CompletionReport, ArtifactKind::ExecutedPdf] as $kind) {
             $bytes = $this->artifactBytes($scenario, $kind);
@@ -101,8 +105,12 @@ final class CompletionReportLogoTest extends TestCase
         try {
             $scenario->finalizer()->finalize($scenario->envelope);
         } finally {
-            $this->assertSame(EnvelopeState::Finalizing, $scenario->envelope->refresh()->state);
+            $this->assertSame(EnvelopeState::FinalizationFailed, $scenario->envelope->refresh()->state);
             $this->assertSame(0, Artifact::query()->where('envelope_id', $scenario->envelope->getKey())->count());
+            $run = FinalizationRun::query()->where('envelope_id', $scenario->envelope->getKey())->firstOrFail();
+            $this->assertSame(FinalizationRunState::Failed, $run->state);
+            $this->assertStringContainsString('Restore or remove the logo', $run->error);
+            $this->assertTrue($run->input_snapshot['brand_logo_unavailable']);
         }
     }
 
@@ -114,7 +122,15 @@ final class CompletionReportLogoTest extends TestCase
 
         $this->expectException(FinalizationException::class);
         $this->expectExceptionMessage('workspace logo');
-        FinalizationInput::capture($scenario->envelope);
+        try {
+            $scenario->finalizer()->finalize($scenario->envelope);
+        } finally {
+            $this->assertSame(EnvelopeState::FinalizationFailed, $scenario->envelope->refresh()->state);
+            $run = FinalizationRun::query()->where('envelope_id', $scenario->envelope->getKey())->firstOrFail();
+            $this->assertSame(FinalizationRunState::Failed, $run->state);
+            $this->assertStringContainsString('Restore or remove the logo', $run->error);
+            $this->assertSame(0, Artifact::query()->where('envelope_id', $scenario->envelope->getKey())->count());
+        }
     }
 
     public function test_no_logo_keeps_the_existing_snapshot_shape_and_report(): void
@@ -124,6 +140,28 @@ final class CompletionReportLogoTest extends TestCase
         $this->assertArrayNotHasKey('brand_logo_sha256', $input->toArray());
         $scenario->finalizer()->finalize($scenario->envelope);
         $this->assertStringNotContainsString('/Subtype /Image', $this->artifactBytes($scenario, ArtifactKind::CompletionReport));
+        $this->assertReportTextIsReadable($this->artifactBytes($scenario, ArtifactKind::CompletionReport));
+    }
+
+    private function assertReportTextIsReadable(string $pdf): void
+    {
+        preg_match_all('/stream\r?\n(.*?)\r?\nendstream/s', $pdf, $streams);
+
+        foreach ($streams[1] as $stream) {
+            $content = @gzuncompress($stream);
+
+            if (is_string($content) && str_contains($content, '(Completion report) Tj')) {
+                // A string in a stream is insufficient: PDF viewers require a Tf operator
+                // selecting the font before Tj can display it.
+                $this->assertMatchesRegularExpression('/\/F\d+ 14\.0+ Tf.*\(Completion report\) Tj/s', $content);
+                $this->assertStringContainsString('Sent by', $content);
+                $this->assertStringContainsString('Consent policy', $content);
+
+                return;
+            }
+        }
+
+        $this->fail('The generated report must contain a readable title stream.');
     }
 
     private function setLogo(FinalizationScenario $scenario, int $width, int $height, bool $jpeg = false): WorkspaceBranding

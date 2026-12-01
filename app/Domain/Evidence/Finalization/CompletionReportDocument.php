@@ -48,6 +48,10 @@ final readonly class CompletionReportDocument
      */
     public function render(CompletionReport $report): string
     {
+        if ($report->logoUnavailable) {
+            throw new FinalizationException('The workspace logo could not be read with its recorded digest. Restore or remove the logo before retrying.');
+        }
+
         CoreFontMetrics::install($this->fontDirectory);
 
         try {
@@ -146,6 +150,6 @@ final readonly class CompletionReportDocument
 
         $fitted = CoreFontMetrics::fittedSize($text, self::PAGE_WIDTH - (2 * self::MARGIN), $size);
         $pdf->font->insert($pdf->pon, CoreFontMetrics::FAMILY, '', $fitted);
-        $pdf->page->addContent($pdf->getTextLine($text, $x, $y));
+        $pdf->page->addContent($pdf->font->getOutCurrentFont().$pdf->getTextLine($text, $x, $y));
     }
 }

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Domain\Evidence\Finalization;
 
-use App\Domain\Evidence\Finalization\Exceptions\FinalizationException;
 use App\Domain\Evidence\Sealing\AssuranceLevel;
 use App\Domain\Identity\Branding\BrandResolver;
 use App\Domain\Identity\Branding\LogoStore;
@@ -110,6 +109,8 @@ final readonly class FinalizationInput
         public ?string $brandSupportText = null,
         /** Re-encoded private image, captured once. Only its digest is persisted. */
         public ?string $brandLogoBytes = null,
+        /** Deferred to rendering so the existing finalization failure path records it. */
+        public bool $brandLogoUnavailable = false,
     ) {}
 
     /**
@@ -181,12 +182,14 @@ final readonly class FinalizationInput
 
         $brand = app(BrandResolver::class)->forWorkspace($workspace);
         $logoBytes = null;
+        $logoUnavailable = false;
 
         if ($brand->logoStorageKey !== null) {
             $logoBytes = app(LogoStore::class)->read($brand->logoStorageKey);
 
             if ($logoBytes === null || $brand->logoSha256 === null || ! hash_equals($brand->logoSha256, hash('sha256', $logoBytes))) {
-                throw new FinalizationException('The workspace logo could not be read with its recorded digest. Restore or remove the logo before retrying.');
+                $logoBytes = null;
+                $logoUnavailable = true;
             }
         }
 
@@ -209,6 +212,7 @@ final readonly class FinalizationInput
             brandName: $brand->name,
             brandSupportText: $brand->supportText,
             brandLogoBytes: $logoBytes,
+            brandLogoUnavailable: $logoUnavailable,
         );
     }
 
@@ -269,6 +273,7 @@ final readonly class FinalizationInput
             // A changed logo must not reuse an earlier attempt's rendered bytes. Omit the
             // key without a logo to preserve legacy unbranded snapshot digests.
             ...($this->brandLogoBytes === null ? [] : ['brand_logo_sha256' => hash('sha256', $this->brandLogoBytes)]),
+            ...($this->brandLogoUnavailable ? ['brand_logo_unavailable' => true] : []),
             // Only for a set, so a single-document envelope's snapshot — and the digest an earlier
             // run recorded for it — is exactly what it always was.
             ...($this->documents === [] ? [] : ['documents' => array_map(

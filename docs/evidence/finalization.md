@@ -99,7 +99,9 @@ against its stored SHA-256. Only `brand_logo_sha256` enters the snapshot; image 
 memory. The report embeds those bytes in a 144-by-48-point maximum box, retaining aspect
 ratio, before the same report is appended and sealed. No remote image is fetched. A missing
 or digest-mismatched configured logo refuses finalization: restore it or remove that branding
-setting before retrying. A changed or removed logo changes the recovery input, preventing
+setting before retrying. Capture records an unavailable marker so this refusal goes through
+the existing persisted failure path: a failed run, its remedy, and a `finalization_failed`
+envelope visible under Needs attention. A changed or removed logo changes the recovery input, preventing
 reuse of an older attempt's report. Without a logo the existing snapshot shape is preserved.
 Completed artifacts remain immutable, including their original logo, after branding changes.
 

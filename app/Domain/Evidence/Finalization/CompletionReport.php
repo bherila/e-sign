@@ -61,6 +61,7 @@ final readonly class CompletionReport
         public string $title,
         public array $lines,
         public ?string $logoBytes = null,
+        public bool $logoUnavailable = false,
     ) {}
 
     public static function build(FinalizationInput $input, string $sealKeyId, string $sealCertificateSha256): self
@@ -143,7 +144,7 @@ final readonly class CompletionReport
             ...self::supportLines($input->brandSupportText),
         ];
 
-        return new self(self::TITLE, $lines, $input->brandLogoBytes);
+        return new self(self::TITLE, $lines, $input->brandLogoBytes, $input->brandLogoUnavailable);
     }
 
     /**
