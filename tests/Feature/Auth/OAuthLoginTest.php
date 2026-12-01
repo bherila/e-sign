@@ -8,10 +8,16 @@ use App\Domain\Identity\Models\IdentityBinding;
 use App\Domain\Identity\Models\Workspace;
 use App\Models\User;
 use BWH\Auth\Models\AuthAuditLog;
+use BWH\Auth\OAuth\AuthenticationRequirement;
 use BWH\Auth\OAuth\ProviderApplications;
+use BWH\Auth\OAuth\Session\AuthenticationContext;
+use BWH\Auth\OAuth\Session\ProviderIdentityPolicy;
+use BWH\Auth\OAuth\Session\ProviderIdentityStatusClient;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Testing\TestResponse;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
@@ -71,6 +77,67 @@ class OAuthLoginTest extends TestCase
         $this->assertSame('esign-client', $query['client_id']);
         $this->assertSame(session('oauth.login.state'), $query['state']);
         $this->assertNotSame(session('oauth.login.code_verifier'), $query['code_challenge']);
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function entryDenialRequests(): array
+    {
+        return ['browser' => [false], 'json' => [true]];
+    }
+
+    #[DataProvider('entryDenialRequests')]
+    public function test_a_denied_started_login_ends_the_previous_local_identity_and_refreshes_only_its_status(bool $json): void
+    {
+        config(['bherila-auth.provider_identity.enabled' => true, 'cache.default' => 'array']);
+        $denied = User::factory()->create(['disabled_at' => now()]);
+        IdentityBinding::create(['user_id' => $denied->getKey(), 'issuer' => self::ISSUER,
+            'subject' => self::SUBJECT, 'last_seen_at' => null]);
+        $previous = User::factory()->create();
+        $this->fakeProvider(['email_verified' => true, 'auth_time' => now()->getTimestamp()]);
+        $requirement = new AuthenticationRequirement(maxAge: 0);
+        $start = $this->actingAs($previous)->withSession([AuthenticationContext::PENDING_KEY => $requirement->toArray()])
+            ->get('/auth/redirect')->assertRedirectContains(self::BASE_URL.'/oauth/authorize?');
+        parse_str((string) parse_url((string) $start->headers->get('Location'), PHP_URL_QUERY), $query);
+        $context = app(ProviderIdentityStatusClient::class)->context();
+        $key = 'bherila_auth:provider_identity:'.$context.':'.hash('sha256', self::SUBJECT);
+        $otherKey = 'bherila_auth:provider_identity:'.$context.':'.hash('sha256', 'other-synthetic-subject');
+        $negative = ['generation' => null, 'epoch' => null, 'checked_at' => now()->getTimestamp()];
+        Cache::put($key, $negative, 60);
+        Cache::put($otherKey, $negative, 60);
+        $this->withHeaders($json ? ['Accept' => 'application/json'] : []);
+        $response = $this->actingAs($previous)->withSession([ProviderApplications::SESSION_KEY => [['key' => 'synthetic']]])
+            ->get('/auth/callback?'.http_build_query(['code' => 'synthetic-code', 'state' => $query['state'],
+                'redirect' => 'https://untrusted.example.test', 'subject' => 'other-synthetic-subject']));
+        if ($json) {
+            $response->assertForbidden();
+        } else {
+            $response->assertRedirect(self::BASE_URL.'/applications?access_denied=1');
+        }
+        $response->assertSessionMissing(ProviderApplications::SESSION_KEY)->assertSessionMissing('bherila_auth.provider_session');
+        $this->assertGuest();
+        $this->assertNull(Cache::get($key));
+        $this->assertSame($negative, Cache::get($otherKey));
+        Http::assertSentCount(2);
+        Http::fake([self::BASE_URL.'/api/reconciliation/identity-status' => Http::response([
+            'contract_version' => 1, 'active' => true, 'subject' => self::SUBJECT, 'credential_version' => 7])]);
+        $this->assertSame(now()->getTimestamp(), app(ProviderIdentityPolicy::class)->verify(self::SUBJECT, 7));
+        Http::assertSentCount(1);
+    }
+
+    public function test_an_authenticated_launch_preserves_explicit_pending_reauthentication(): void
+    {
+        $user = User::factory()->create();
+        $requirement = new AuthenticationRequirement(maxAge: 0);
+        $response = $this->actingAs($user)->withSession([AuthenticationContext::PENDING_KEY => $requirement->toArray()])
+            ->get('/auth/redirect')->assertRedirectContains(self::BASE_URL.'/oauth/authorize?');
+        parse_str((string) parse_url((string) $response->headers->get('Location'), PHP_URL_QUERY), $query);
+        $this->assertSame('0', $query['max_age']);
+    }
+
+    public function test_a_disabled_local_identity_cannot_shortcut_a_new_launch(): void
+    {
+        $this->actingAs(User::factory()->create(['disabled_at' => now()]))->get('/auth/redirect')
+            ->assertRedirectContains(self::BASE_URL.'/oauth/authorize?');
     }
 
     public function test_the_sign_in_page_offers_single_sign_on_and_no_password_form(): void
@@ -344,7 +411,7 @@ class OAuthLoginTest extends TestCase
 
         $this->fakeProvider();
 
-        $this->completeCallback()->assertForbidden();
+        $this->completeCallback()->assertRedirect(self::BASE_URL.'/applications?access_denied=1');
 
         $this->assertGuest();
         $this->assertDatabaseHas('auth_audit_log', [
@@ -479,7 +546,7 @@ class OAuthLoginTest extends TestCase
     {
         $this->fakeProvider(['email_verified' => false]);
 
-        $this->completeCallback()->assertForbidden();
+        $this->completeCallback()->assertRedirect(self::BASE_URL.'/applications?access_denied=1');
 
         $this->assertGuest();
         $this->assertDatabaseCount('users', 0);
@@ -501,7 +568,7 @@ class OAuthLoginTest extends TestCase
         ]);
         $this->fakeProvider(['email_verified' => false]);
 
-        $this->completeCallback()->assertForbidden();
+        $this->completeCallback()->assertRedirect(self::BASE_URL.'/applications?access_denied=1');
 
         $this->assertGuest();
         $this->assertSame('Preserved Operator', $user->fresh()->name);
@@ -521,7 +588,7 @@ class OAuthLoginTest extends TestCase
         config(['bherila-auth.oauth_login.require_verified_email' => true]);
         $this->fakeProvider();
 
-        $this->completeCallback()->assertForbidden();
+        $this->completeCallback()->assertRedirect(self::BASE_URL.'/applications?access_denied=1');
 
         $this->assertGuest();
         $this->assertDatabaseCount('users', 0);
@@ -539,7 +606,7 @@ class OAuthLoginTest extends TestCase
         config(['bherila-auth.oauth_login.require_verified_email' => true]);
         $this->fakeProvider(['email_verified' => 'true']);
 
-        $this->completeCallback()->assertForbidden();
+        $this->completeCallback()->assertRedirect(self::BASE_URL.'/applications?access_denied=1');
 
         $this->assertGuest();
         $this->assertDatabaseCount('identity_bindings', 0);

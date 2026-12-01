@@ -78,6 +78,11 @@ return [
         // Relying-party initiated logout. Ending only the local session leaves the provider
         // still recognising the person, so the next sign-in returns them without a prompt.
         'end_session_path' => '/oauth/end-session',
+        'application_launcher_path' => '/applications',
+    ],
+
+    'oauth_login' => [
+        'redirect_denied_to_provider' => true,
     ],
 
     // Provider identity (lifecycle) enforcement: a browser session whose identity the provider
