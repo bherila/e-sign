@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "5f2275c84f0b2c05dc9de45673712f8c",
+    "content-hash": "08fcfa17776866043d9fb4f0a0fd5966",
     "packages": [
         {
             "name": "aws/aws-crt-php",
@@ -218,11 +218,17 @@
         },
         {
             "name": "bherila/auth-laravel",
-            "version": "dev-fix/provider-access-denials",
+            "version": "v0.32.4",
             "source": {
                 "type": "git",
                 "url": "https://github.com/bherila/auth-laravel.git",
-                "reference": "ffc6f1a07f9a2f335683b9763b0e6fc90ebb78f5"
+                "reference": "b3a2c51fb0e66fcc2b50d29b6abc5eb4ed2f2436"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/bherila/auth-laravel/zipball/b3a2c51fb0e66fcc2b50d29b6abc5eb4ed2f2436",
+                "reference": "b3a2c51fb0e66fcc2b50d29b6abc5eb4ed2f2436",
+                "shasum": ""
             },
             "require": {
                 "illuminate/auth": "^13.0",
@@ -261,19 +267,7 @@
                     "BWH\\Auth\\": "src/"
                 }
             },
-            "autoload-dev": {
-                "psr-4": {
-                    "BWH\\Auth\\Tests\\": "tests/"
-                }
-            },
-            "scripts": {
-                "test": [
-                    "phpunit"
-                ],
-                "lint:migrations": [
-                    "pint --test --preset=laravel database"
-                ]
-            },
+            "notification-url": "https://packagist.org/downloads/",
             "license": [
                 "MIT"
             ],
@@ -283,7 +277,7 @@
                 "issues": "https://github.com/bherila/auth-laravel/issues",
                 "source": "https://github.com/bherila/auth-laravel"
             },
-            "time": "2026-12-01T06:54:50+00:00"
+            "time": "2026-12-01T07:29:39+00:00"
         },
         {
             "name": "brick/math",
@@ -11900,18 +11894,9 @@
             "time": "2024-10-20T05:08:20+00:00"
         }
     ],
-    "aliases": [
-        {
-            "package": "bherila/auth-laravel",
-            "version": "dev-fix/provider-access-denials",
-            "alias": "0.32.4",
-            "alias_normalized": "0.32.4.0"
-        }
-    ],
+    "aliases": [],
     "minimum-stability": "stable",
-    "stability-flags": {
-        "bherila/auth-laravel": 20
-    },
+    "stability-flags": {},
     "prefer-stable": true,
     "prefer-lowest": false,
     "platform": {
