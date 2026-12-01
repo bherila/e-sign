@@ -176,7 +176,34 @@ function DropdownMenuRadioItem({
   )
 }
 
+/**
+ * A heading inside the menu that labels nothing in particular, such as the signed-in name.
+ * A plain element, so it may go anywhere in the popup. Base UI's GroupLabel throws when it
+ * is rendered outside a Group or RadioGroup, and that error unmounts the whole React root;
+ * use {@link DropdownMenuGroupLabel} inside a group to name it for assistive technology.
+ */
 function DropdownMenuLabel({
+  className,
+  inset,
+  ...props
+}: React.ComponentProps<"div"> & {
+  inset?: boolean
+}) {
+  return (
+    <div
+      data-slot="dropdown-menu-label"
+      data-inset={inset}
+      className={cn(
+        "px-2 py-1.5 text-sm font-medium data-[inset]:pl-8",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+/** The accessible name of the enclosing DropdownMenuGroup or DropdownMenuRadioGroup; only valid inside one. */
+function DropdownMenuGroupLabel({
   className,
   inset,
   ...props
@@ -295,6 +322,7 @@ export {
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuGroup,
+  DropdownMenuGroupLabel,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuPortal,
