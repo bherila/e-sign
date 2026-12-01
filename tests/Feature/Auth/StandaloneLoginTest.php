@@ -32,7 +32,9 @@ class StandaloneLoginTest extends TestCase
             ->assertOk()
             ->assertSee('data-mode="local"', false)
             ->assertSee('data-login-url="'.route('login.store').'"', false)
-            ->assertSee('data-sso-url=""', false);
+            ->assertSee('data-sso-url=""', false)
+            ->assertSee('id="sign-in"', false)
+            ->assertDontSee('Sign in with single sign-on');
     }
 
     public function test_correct_credentials_sign_the_person_in(): void
