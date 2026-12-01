@@ -82,6 +82,52 @@ class OAuthLoginTest extends TestCase
             ->assertSee('data-login-url=""', false);
     }
 
+    public function test_an_authenticated_launch_opens_the_dashboard_without_starting_another_flow(): void
+    {
+        $user = User::factory()->create();
+        Http::fake();
+
+        $this->actingAs($user)->get('/auth/redirect')
+            ->assertRedirect(route('dashboard'))
+            ->assertSessionMissing('oauth.login.state')
+            ->assertSessionMissing('oauth.login.code_verifier');
+
+        $this->assertAuthenticatedAs($user);
+        Http::assertNothingSent();
+    }
+
+    public function test_a_guest_launch_uses_its_own_pkce_verifier_and_keeps_the_intended_page(): void
+    {
+        $this->fakeProvider();
+        $start = $this->withSession(['url.intended' => route('dashboard', ['all' => 1])])->get('/auth/redirect');
+        $start->assertRedirectContains(self::BASE_URL.'/oauth/authorize?');
+        parse_str((string) parse_url((string) $start->headers->get('Location'), PHP_URL_QUERY), $query);
+        $verifier = session('oauth.login.code_verifier');
+        $this->assertIsString($verifier);
+        $this->assertSame(rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '='), $query['code_challenge']);
+
+        $this->get('/auth/callback?'.http_build_query(['state' => $query['state'], 'code' => 'synthetic-code']))
+            ->assertRedirect(route('dashboard', ['all' => 1]));
+
+        $this->assertAuthenticated();
+        Http::assertSent(fn ($request): bool => $request->url() === self::BASE_URL.'/oauth/token'
+            && $request['code_verifier'] === $verifier);
+    }
+
+    public function test_a_started_launch_rejects_a_missing_or_mismatched_callback_state(): void
+    {
+        Http::fake();
+        foreach ([null, 'forged-state'] as $state) {
+            $this->get('/auth/redirect')->assertRedirectContains(self::BASE_URL.'/oauth/authorize?');
+            $query = $state === null ? ['code' => 'synthetic-code'] : ['code' => 'synthetic-code', 'state' => $state];
+
+            $this->get('/auth/callback?'.http_build_query($query))->assertForbidden();
+
+            $this->assertGuest();
+            Http::assertNothingSent();
+        }
+    }
+
     // ------------------------------------------------------------------ the happy paths
 
     public function test_an_unknown_subject_is_admitted_and_given_no_workspace_at_all(): void
@@ -331,6 +377,14 @@ class OAuthLoginTest extends TestCase
             'event' => AuthAuditLog::EVENT_LOGGED_OUT,
             'user_id' => $user->getKey(),
         ]);
+    }
+
+    public function test_an_expired_local_session_still_hands_sign_out_to_the_provider(): void
+    {
+        $this->post('/auth/logout')->assertRedirect(self::BASE_URL.'/oauth/end-session?client_id=esign-client'
+            .'&post_logout_redirect_uri='.urlencode(url('/')));
+
+        $this->assertGuest();
     }
 
     public function test_the_page_with_the_sign_out_button_lets_the_browser_follow_the_provider_hand_off(): void

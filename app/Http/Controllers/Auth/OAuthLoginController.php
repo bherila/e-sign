@@ -42,6 +42,10 @@ class OAuthLoginController extends Controller
 
     public function redirect(Request $request, OAuthClient $oauth): RedirectResponse
     {
+        if ($request->user() !== null) {
+            return redirect()->route('dashboard');
+        }
+
         return $oauth->redirect($request);
     }
 
