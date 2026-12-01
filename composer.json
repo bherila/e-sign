@@ -19,7 +19,7 @@
         "ext-openssl": "*",
         "ext-zip": "*",
         "aws/aws-php-sns-message-validator": "^1.10",
-        "bherila/auth-laravel": "dev-fix/provider-access-denials#59cc724e3d8aab9e1d8e69b812ccb11cdd5485cd as 0.32.4",
+        "bherila/auth-laravel": "dev-fix/provider-access-denials#ffc6f1a07f9a2f335683b9763b0e6fc90ebb78f5 as 0.32.4",
         "laravel/framework": "^13.44.1",
         "laravel/tinker": "^3.0",
         "league/flysystem-aws-s3-v3": "^3.0",

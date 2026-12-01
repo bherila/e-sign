@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "d6a0fc9e2d5ef1b51527202c02bc0b29",
+    "content-hash": "5f2275c84f0b2c05dc9de45673712f8c",
     "packages": [
         {
             "name": "aws/aws-crt-php",
@@ -222,7 +222,7 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/bherila/auth-laravel.git",
-                "reference": "59cc724e3d8aab9e1d8e69b812ccb11cdd5485cd"
+                "reference": "ffc6f1a07f9a2f335683b9763b0e6fc90ebb78f5"
             },
             "require": {
                 "illuminate/auth": "^13.0",
@@ -283,7 +283,7 @@
                 "issues": "https://github.com/bherila/auth-laravel/issues",
                 "source": "https://github.com/bherila/auth-laravel"
             },
-            "time": "2026-12-01T06:32:30+00:00"
+            "time": "2026-12-01T06:54:50+00:00"
         },
         {
             "name": "brick/math",
