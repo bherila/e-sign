@@ -210,6 +210,14 @@ acceptance, and copied onto the attestation. `signing.consent_policy_version` sa
 version the file on disk is; when the two disagree the page says so in place rather than
 rendering current wording under an older version's name.
 
+The bundled policy pair is **2026-12-01**. Its signer notice names the actual
+**Sign this agreement** button and the two consent boxes. Deployments explicitly setting
+`ESIGN_CONSENT_POLICY_VERSION` must update it with the notice release. Existing envelopes
+and published template versions retain their recorded version; do not relabel them. An
+in-flight envelope with an older version remains refused by the page and acceptance endpoint.
+Finish it under the matching previous release before upgrading, or cancel and recreate it
+from a newly published template version with renewed review and assent.
+
 An approver (field schema 1.2) is shown `resources/views/signing/consent-approval.md` instead,
 because the signer's notice describes placing a signature, which an approver does not do. One
 `signing.consent_policy_version` names both files, and a substantive change to either is a new

@@ -27,7 +27,7 @@ short notice first.
 
 ### What your signature is
 
-When you tick the box and choose **I agree**, you are placing your electronic signature on
+When you tick the boxes and choose **Sign this agreement**, you are placing your electronic signature on
 this document. The mark you draw or type is displayed on the agreement, but it is not what
 makes the signature — your deliberate act of agreeing is. We record what you were shown, what
 you filled in, when you agreed, and how you reached this page.
