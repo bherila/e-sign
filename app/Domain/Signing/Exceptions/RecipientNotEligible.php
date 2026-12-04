@@ -47,6 +47,24 @@ final class RecipientNotEligible extends SigningException
         );
     }
 
+    /**
+     * The sender corrected this recipient's address after the request acting for them began.
+     * Whoever holds the old address no longer speaks for the recipient, however recently their
+     * session was valid.
+     */
+    public static function contactChanged(EnvelopeRecipient $recipient, string $action): self
+    {
+        return new self(
+            sprintf(
+                'Recipient "%s" cannot %s: the sender changed their email address, and a new invitation went to it.',
+                $recipient->schema_recipient_id,
+                $action,
+            ),
+            $recipient->schema_recipient_id,
+            $recipient->state->value,
+        );
+    }
+
     public function code(): string
     {
         return 'recipient_not_eligible';

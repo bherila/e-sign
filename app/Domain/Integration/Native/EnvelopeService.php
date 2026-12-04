@@ -161,8 +161,9 @@ final readonly class EnvelopeService
      * Contact corrections go through {@see EnvelopeStateMachine::correctRecipients()}, the
      * `update` transition: they rewrite `envelope_recipients.name` and `.email` and the
      * identity snapshot beside them, and they are allowed **only while the envelope is a
-     * draft**. After send, an invitation has been addressed and a correction is a different
-     * envelope, not an edit — so a non-draft envelope is refused with the same
+     * draft**. After send, an invitation has been addressed; the one correction offered then is
+     * the agreement page's per-recipient one (EnvelopeStateMachine::correctRecipientContact(),
+     * docs/delivery/mail.md), which this endpoint does not reach — so a non-draft envelope is refused with the same
      * `409 illegal_transition` any other illegal move gets. The early check below answers the
      * ordinary case; the authoritative one is made under the envelope lock, so a correction
      * racing a send cannot rewrite an address after the invitation was scheduled (S-5).

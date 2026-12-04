@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import AgreementDetail, { type AgreementPayload } from './AgreementDetail';
 
@@ -166,5 +166,75 @@ describe('AgreementDetail', () => {
 
     expect(screen.queryByTestId('undelivered-alert')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Resend invitation' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Correct details' })).not.toBeInTheDocument();
+  });
+
+  it('corrects a recipient address with a PATCH and says what happens to the old link', async () => {
+    const fetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () =>
+        JSON.stringify(
+          payload({
+            envelope: {
+              ...payload().envelope,
+              recipients: [
+                recipient({ id: 'r1', state: 'signed', signed_at: '2026-11-03T00:00:00Z' }),
+                recipient({ id: 'r2', schema_recipient_id: 'seller', name: 'Sam Seller', email: 'sam@seller.example.test', state: 'active', order_index: 2 }),
+              ] as AgreementPayload['envelope']['recipients'],
+            },
+            contactCorrections: { r2: '/w/agreements/E/recipients/r2/contact' },
+          }),
+        ),
+    }));
+    globalThis.fetch = fetch as unknown as typeof globalThis.fetch;
+
+    render(<AgreementDetail initial={payload({ contactCorrections: { r2: '/w/agreements/E/recipients/r2/contact' } })} />);
+
+    // Only the recipient the server offers it for.
+    expect(screen.getAllByRole('button', { name: 'Correct details' })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Correct details' }));
+    fireEvent.change(await screen.findByLabelText('Email'), { target: { value: 'sam@seller.example.test' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save correction' }));
+
+    await waitFor(() =>
+      expect(screen.getByText('The link sent to the old address no longer works', { exact: false })).toBeInTheDocument(),
+    );
+    const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('/w/agreements/E/recipients/r2/contact');
+    expect(init.method).toBe('PATCH');
+    expect(JSON.parse(init.body as string)).toEqual({ name: 'Sam Seller', email: 'sam@seller.example.test' });
+    expect(screen.getByText('sam@seller.example.test')).toBeInTheDocument();
+  });
+  it('shows a refused correction inside the dialog and keeps it open', async () => {
+    const message = 'Sam Seller has already filled in fields, so their address cannot change.';
+    globalThis.fetch = jest.fn(async () => ({
+      ok: false,
+      status: 409,
+      text: async () => JSON.stringify({ error: { code: 'conflict', message, details: { reason: 'values_submitted' } } }),
+    })) as unknown as typeof globalThis.fetch;
+
+    render(
+      <AgreementDetail
+        initial={payload({
+          envelope: {
+            ...payload().envelope,
+            recipients: [
+              recipient({ id: 'r2', schema_recipient_id: 'seller', name: 'Sam Seller', email: 'sam@seller.example.test', state: 'active' }),
+            ] as AgreementPayload['envelope']['recipients'],
+          },
+          contactCorrections: { r2: '/w/agreements/E/recipients/r2/contact' },
+        })}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Correct details' }));
+    fireEvent.change(await screen.findByLabelText('Email'), { target: { value: 'sam.fixed@seller.example.test' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save correction' }));
+
+    const inDialog = await screen.findByTestId('correction-error');
+    expect(inDialog).toHaveTextContent(message);
+    expect(within(screen.getByRole('dialog')).getByTestId('correction-error')).toBe(inDialog);
+    expect(screen.getByRole('button', { name: 'Save correction' })).toBeInTheDocument();
   });
 });

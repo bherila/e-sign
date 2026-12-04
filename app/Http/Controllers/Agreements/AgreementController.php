@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Agreements;
 
 use App\Domain\Delivery\Events\InvitationResender;
+use App\Domain\Delivery\Events\RecipientContactCorrector;
 use App\Domain\Delivery\Mail\RecipientDelivery;
 use App\Domain\Delivery\Mail\RecipientDeliveryReader;
 use App\Domain\Evidence\Finalization\Artifacts\ArtifactKind;
@@ -18,7 +19,9 @@ use App\Domain\Integration\Native\EnvelopeService;
 use App\Domain\Integration\Native\LocatedArtifact;
 use App\Domain\Preparation\Documents\DocumentSetEntry;
 use App\Domain\Preparation\Documents\Models\DocumentRevision;
+use App\Domain\Preparation\Schema\RecipientDesignation;
 use App\Domain\Signing\Envelopes\EnvelopeState;
+use App\Domain\Signing\Envelopes\RecipientState;
 use App\Domain\Signing\Envelopes\SignerButtons;
 use App\Domain\Signing\Models\Envelope;
 use App\Domain\Signing\Models\EnvelopeRecipient;
@@ -27,6 +30,7 @@ use App\Http\Controllers\Concerns\StreamsEnvelopeArtifacts;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Agreements\AgreementRequest;
 use App\Http\Requests\Agreements\CancelAgreementRequest;
+use App\Http\Requests\Agreements\CorrectRecipientContactRequest;
 use App\Http\Requests\Agreements\ManageAgreementRequest;
 use App\Http\Requests\Agreements\ReadAgreementAuditRequest;
 use App\Http\Resources\Api\V1\EnvelopeResource;
@@ -68,6 +72,7 @@ class AgreementController extends Controller
         private readonly SignerButtons $buttons,
         private readonly RecipientDeliveryReader $deliveries,
         private readonly InvitationResender $resender,
+        private readonly RecipientContactCorrector $corrector,
     ) {}
 
     public function show(AgreementRequest $request): View|JsonResponse
@@ -147,6 +152,33 @@ class AgreementController extends Controller
         });
     }
 
+    public function correctContact(CorrectRecipientContactRequest $request): JsonResponse
+    {
+        return $this->answering(function () use ($request): JsonResponse {
+            $envelope = $request->envelope();
+
+            /** @var EnvelopeRecipient $recipient */
+            $recipient = $envelope->recipients()
+                ->where('public_id', (string) $request->route('recipient'))
+                ->firstOrFail();
+
+            $result = $this->corrector->correct(
+                $recipient,
+                $request->contactName(),
+                $request->contactEmail(),
+                AuditActor::user($request->currentUser()),
+            );
+
+            return response()->json([
+                ...$this->payload($request, $envelope->refresh()->load('recipients')),
+                'correction' => [
+                    'changed' => $result['changed'],
+                    'reinvited' => $result['invitation'] !== null,
+                ],
+            ]);
+        });
+    }
+
     public function download(AgreementRequest $request): StreamedResponse|JsonResponse
     {
         $envelope = $request->envelope();
@@ -221,6 +253,7 @@ class AgreementController extends Controller
             ],
             'documents' => $this->documents($envelope, $workspace->public_id),
             'deliveries' => $this->deliveries($envelope, $ids, $canManage),
+            'contactCorrections' => $canManage ? $this->contactCorrections($envelope, $ids) : [],
             'artifacts' => $completed ? $this->artifactRows($envelope, $ids, $canReadAudit) : [],
             'permissions' => [
                 'manage' => $canManage,
@@ -273,6 +306,35 @@ class AgreementController extends Controller
         }
 
         return $rows;
+    }
+
+    /**
+     * Where to correct each recipient's name or address, keyed by recipient id, for the ones a
+     * correction after send can still reach: the agreement is out, and they are a signer or an
+     * approver who has not acted. Whether they have already filled in fields is the server's to
+     * answer when asked (ContactCorrectionRefused); it is not worth a query per recipient here.
+     *
+     * @param  array{workspace: string, envelope: string}  $ids
+     * @return array<string, string>
+     */
+    private function contactCorrections(Envelope $envelope, array $ids): array
+    {
+        if (! in_array($envelope->state, [EnvelopeState::Sent, EnvelopeState::InProgress], true)) {
+            return [];
+        }
+
+        $urls = [];
+
+        foreach ($envelope->recipients as $recipient) {
+            if ($recipient->designation === RecipientDesignation::Cc
+                || ! in_array($recipient->state, [RecipientState::Pending, RecipientState::Active], true)) {
+                continue;
+            }
+
+            $urls[$recipient->public_id] = route('agreements.recipients.correct-contact', [...$ids, 'recipient' => $recipient->public_id]);
+        }
+
+        return $urls;
     }
 
     /**
