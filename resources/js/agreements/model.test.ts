@@ -1,4 +1,4 @@
-import { type EnvelopeSummary, keyDate, progressSummary, type Recipient } from './model';
+import { deliveryLabel, type EnvelopeSummary, keyDate, progressSummary, type Recipient } from './model';
 
 function recipient(overrides: Partial<Recipient>): Recipient {
   return {
@@ -78,5 +78,28 @@ describe('keyDate', () => {
     expect(keyDate(envelope('completed', []))).toEqual({ label: 'Completed', iso: '2026-11-03T10:00:00Z' });
     expect(keyDate(envelope('sent', []))).toEqual({ label: 'Sent', iso: '2026-11-02T10:00:00Z' });
     expect(keyDate(envelope('draft', []))).toEqual({ label: 'Created', iso: '2026-11-01T10:00:00Z' });
+  });
+});
+
+describe('deliveryLabel', () => {
+  it('says nothing before any signing message', () => {
+    expect(deliveryLabel({ kind: null, state: null, bounce: null })).toBeNull();
+  });
+
+  it('distinguishes a hard bounce from a soft one', () => {
+    expect(deliveryLabel({ kind: 'invitation', state: 'bounced', bounce: { type: 'hard', sub_type: null, message: null } })).toBe(
+      'Invitation bounced: the address does not accept mail',
+    );
+    expect(deliveryLabel({ kind: 'reminder', state: 'bounced', bounce: { type: 'soft', sub_type: null, message: null } })).toBe(
+      'Reminder bounced',
+    );
+  });
+
+  it('reports the honest state of a message nobody has confirmed', () => {
+    expect(deliveryLabel({ kind: 'invitation', state: 'sent_to_provider', bounce: null })).toBe('Invitation sent');
+    expect(deliveryLabel({ kind: 'invitation', state: 'delivered', bounce: null })).toBe('Invitation delivered');
+    expect(deliveryLabel({ kind: 'invitation', state: 'complained', bounce: null })).toBe(
+      'Invitation marked as spam by the recipient',
+    );
   });
 });

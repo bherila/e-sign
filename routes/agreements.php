@@ -36,6 +36,13 @@ Route::middleware(['web', 'auth', 'provider-session'])
         Route::get('/{envelope}/events', [AgreementController::class, 'events'])->name('events');
         Route::post('/{envelope}/send', [AgreementController::class, 'send'])->name('send');
         Route::post('/{envelope}/cancel', [AgreementController::class, 'cancel'])->name('cancel');
+        // A fresh invitation to the recipient being waited on (InvitationResender). Throttled
+        // as well as cooled down per recipient: the cooldown protects the recipient's inbox,
+        // the throttle protects the mail queue from one session.
+        Route::post('/{envelope}/recipients/{recipient}/resend-invitation', [AgreementController::class, 'resendInvitation'])
+            ->whereUlid('recipient')
+            ->middleware('throttle:30,1')
+            ->name('recipients.resend-invitation');
 
         // Attachments, streamed through the app (docs/BLOB_STORAGE.md). The artifact id's shape
         // belongs to finalization, so it is constrained to a safe class rather than a ULID.

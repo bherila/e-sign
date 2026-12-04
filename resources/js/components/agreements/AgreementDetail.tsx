@@ -1,11 +1,13 @@
 import { useEffect, useId, useState } from 'react';
 
 import {
+  deliveryLabel,
   displayName,
   type EnvelopeState,
   formatDate,
   type Page,
   type Recipient,
+  type RecipientDeliveryInfo,
   type RecipientState,
 } from '@/agreements/model';
 import { describeEvent, type EnvelopeEvent } from '@/agreements/timeline';
@@ -70,6 +72,8 @@ export interface AgreementPayload {
     fromTemplate: boolean;
   };
   documents: AgreementDocument[];
+  /** Keyed by recipient id; a recipient never sent a signing message is absent. */
+  deliveries?: Record<string, RecipientDeliveryInfo>;
   artifacts: AgreementArtifact[];
   permissions: { manage: boolean; readAudit: boolean };
   actions: { send: boolean; cancel: boolean; edit: boolean };
@@ -156,7 +160,16 @@ function stagesOf(recipients: Recipient[]): { stages: [number, Recipient[]][]; c
   return { stages: [...stages.entries()].sort(([a], [b]) => a - b), copies };
 }
 
-function RecipientRow({ recipient }: { recipient: Recipient }) {
+interface RecipientRowProps {
+  recipient: Recipient;
+  delivery?: RecipientDeliveryInfo | undefined;
+  busy?: boolean;
+  onResend?: (url: string) => void;
+}
+
+function RecipientRow({ recipient, delivery, busy = false, onResend }: RecipientRowProps) {
+  const delivered = delivery ? deliveryLabel(delivery) : null;
+
   const when =
     recipient.signed_at ?? recipient.declined_at ?? recipient.last_reminded_at ?? recipient.invited_at ?? null;
   const whenLabel = recipient.signed_at
@@ -180,6 +193,37 @@ function RecipientRow({ recipient }: { recipient: Recipient }) {
           <p className='mt-1 text-sm'>
             <span className='font-medium'>Reason given:</span> {recipient.decline_reason}
           </p>
+        ) : null}
+        {delivered && delivery ? (
+          <p
+            className={`mt-1 text-sm ${delivery.needs_attention ? 'font-medium text-red-700 dark:text-red-400' : 'text-muted-foreground'}`}
+            data-testid='recipient-delivery'
+          >
+            {delivered}
+            {delivery.at ? (
+              <>
+                {' · '}
+                <time dateTime={delivery.at}>{formatDate(delivery.at, true)}</time>
+              </>
+            ) : null}
+          </p>
+        ) : null}
+        {delivery?.needs_attention && delivery.bounce?.message ? (
+          <p className='text-muted-foreground mt-1 text-xs break-words'>
+            <span className='font-medium'>The receiving server said:</span> {delivery.bounce.message}
+          </p>
+        ) : null}
+        {delivery?.resend_url && onResend ? (
+          <Button
+            type='button'
+            size='sm'
+            variant={delivery.needs_attention ? 'default' : 'outline'}
+            className='mt-2'
+            disabled={busy}
+            onClick={() => onResend(delivery.resend_url as string)}
+          >
+            Resend invitation
+          </Button>
         ) : null}
       </div>
       <div className='text-right text-sm'>
@@ -297,6 +341,11 @@ export default function AgreementDetail({ initial }: AgreementDetailProps) {
 
   const { envelope, settings, urls, actions } = state;
   const { stages, copies } = stagesOf(envelope.recipients);
+  const deliveries = state.deliveries ?? {};
+  const undelivered = envelope.recipients.filter((recipient) => deliveries[recipient.id]?.needs_attention);
+  const resend = (url: string): void => {
+    void act(url, {}, 'A new invitation is on its way. The previous link no longer works.');
+  };
 
   async function act(url: string, body: unknown, done: string): Promise<boolean> {
     setBusy(true);
@@ -403,6 +452,20 @@ export default function AgreementDetail({ initial }: AgreementDetailProps) {
         </Alert>
       ) : null}
 
+      {undelivered.length > 0 ? (
+        <Alert variant='destructive' data-testid='undelivered-alert'>
+          <AlertTitle>
+            {undelivered.length === 1 && undelivered[0]
+              ? `The invitation to ${displayName(undelivered[0])} was not delivered.`
+              : `Invitations to ${undelivered.length} recipients were not delivered.`}
+          </AlertTitle>
+          <AlertDescription>
+            They cannot sign until a message reaches them. Check the address with them, then resend the invitation
+            {actions.cancel ? ', or cancel this agreement and send a new one' : ''}.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       {closedReason ? (
         <Alert>
           <AlertDescription>{closedReason}</AlertDescription>
@@ -425,7 +488,13 @@ export default function AgreementDetail({ initial }: AgreementDetailProps) {
                 ) : null}
                 <ul className='divide-y rounded-lg border'>
                   {recipients.map((recipient) => (
-                    <RecipientRow key={recipient.id} recipient={recipient} />
+                    <RecipientRow
+                      key={recipient.id}
+                      recipient={recipient}
+                      delivery={deliveries[recipient.id]}
+                      busy={busy}
+                      onResend={resend}
+                    />
                   ))}
                 </ul>
               </div>

@@ -743,6 +743,12 @@ return [
         // Minimum hours between two reminders to the same person.
         'reminder_interval_hours' => (int) env('ESIGN_SIGNING_REMINDER_INTERVAL_HOURS', 24),
 
+        // Minimum minutes between a sender's "Resend invitation" and the previous
+        // invitation or reminder to the same person. A button pressed twice must
+        // not mail somebody twice; ten minutes is long enough for that and short
+        // enough that a sender who has just fixed something is not kept waiting.
+        'resend_cooldown_minutes' => (int) env('ESIGN_SIGNING_RESEND_COOLDOWN_MINUTES', 10),
+
         // How long an invitation credential stays usable, from the moment it is
         // issued. Seven days by default: long enough to survive a weekend and an
         // out-of-office, short enough that a forwarded mail from last quarter is

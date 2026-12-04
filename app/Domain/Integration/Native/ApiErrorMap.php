@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Integration\Native;
 
+use App\Domain\Delivery\Events\Exceptions\InvitationResendRefused;
 use App\Domain\Delivery\Outbound\Exceptions\DestinationRefusedException;
 use App\Domain\Delivery\Webhooks\Exceptions\UnknownEventNameException;
 use App\Domain\Preparation\Anchoring\AnchorDocumentUnavailable;
@@ -89,6 +90,17 @@ final class ApiErrorMap
             ),
 
             // Every reason at once, because send is the last cheap moment to fix any of them.
+            // A sender's "Resend invitation" that was not done. Too soon is a 429 the caller
+            // waits out; the other two are the state saying no, which a retry cannot change.
+            $exception instanceof InvitationResendRefused => ApiException::of(
+                $exception->reason === InvitationResendRefused::TOO_SOON ? ErrorCode::TooManyRequests : ErrorCode::Conflict,
+                $exception->getMessage(),
+                array_filter([
+                    'reason' => $exception->reason,
+                    'retry_after_seconds' => $exception->retryAfterSeconds,
+                ], static fn (mixed $value): bool => $value !== null),
+            ),
+
             $exception instanceof SendPreconditionsFailed => ApiException::of(
                 ErrorCode::SendPreconditionsFailed,
                 $exception->getMessage(),
