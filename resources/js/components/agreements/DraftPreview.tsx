@@ -21,16 +21,17 @@ interface Loaded {
  * signing page already use.
  */
 export default function DraftPreview({ data }: DraftPreviewProps) {
-  const box = useRef<HTMLDivElement | null>(null);
+  // State, not a ref: the pages observe it as their scroll root, so they need it while rendering.
+  const [box, setBox] = useState<HTMLDivElement | null>(null);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [failed, setFailed] = useState(false);
   const [width, setWidth] = useState(640);
 
   useEffect(() => {
-    const available = box.current?.clientWidth ?? 0;
+    const available = box?.clientWidth ?? 0;
     // Inside the scroll box's padding, and never wider than a page is legible at.
     if (available > 0) setWidth(Math.min(available - 32, 816));
-  }, []);
+  }, [box]);
 
   useEffect(() => {
     let cancelled = false;
@@ -71,31 +72,72 @@ export default function DraftPreview({ data }: DraftPreviewProps) {
   }, [data]);
 
   return (
-    <div ref={box} className='bg-muted grid max-h-[36rem] justify-items-center gap-4 overflow-y-auto rounded-md border p-4' role='region' aria-label='Preview of the rendered draft'>
+    <div ref={setBox} className='bg-muted grid max-h-[36rem] justify-items-center gap-4 overflow-y-auto rounded-md border p-4' role='region' aria-label='Preview of the rendered draft'>
       {failed ? (
         <p className='text-muted-foreground text-sm'>The preview could not be shown. Download it to read it.</p>
       ) : loaded === null ? (
         <p className='text-muted-foreground text-sm'>Opening the preview…</p>
       ) : (
         loaded.sizes.map((size, index) => (
-          <PreviewPage key={index} pdf={loaded.pdf} page={index + 1} cssWidth={width} cssHeight={(width * size.height) / size.width} />
+          <PreviewPage key={index} pdf={loaded.pdf} page={index + 1} cssWidth={width} cssHeight={(width * size.height) / size.width} root={box} />
         ))
       )}
     </div>
   );
 }
 
-function PreviewPage({ pdf, page, cssWidth, cssHeight }: { pdf: LoadedPdfDocument; page: number; cssWidth: number; cssHeight: number }) {
+/** How far outside the scroll box a page is drawn ahead of time, and kept until released. */
+const RASTER_MARGIN = '1200px 0px';
+
+interface PreviewPageProps {
+  pdf: LoadedPdfDocument;
+  page: number;
+  cssWidth: number;
+  cssHeight: number;
+  root: HTMLDivElement | null;
+}
+
+/**
+ * One page, drawn only while it is near the visible part of the preview and released again
+ * once it is well out of it, as the field editor's pages are (PageSurface). A long agreement
+ * at device-pixel resolution would otherwise hold a backing store for every page at once. The
+ * canvas keeps its CSS size throughout, so scrolling never jumps.
+ */
+function PreviewPage({ pdf, page, cssWidth, cssHeight, root }: PreviewPageProps) {
   const canvas = useRef<HTMLCanvasElement | null>(null);
+  const [near, setNear] = useState(() => typeof IntersectionObserver === 'undefined');
+
+  useEffect(() => {
+    const element = canvas.current;
+    if (element === null || typeof IntersectionObserver === 'undefined') return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) setNear(entry.isIntersecting);
+      },
+      { root, rootMargin: RASTER_MARGIN },
+    );
+
+    observer.observe(element);
+
+    return () => observer.disconnect();
+  }, [root]);
 
   useEffect(() => {
     const element = canvas.current;
     if (element === null) return;
 
+    if (!near) {
+      // Release the backing store; the CSS size keeps the layout identical.
+      element.width = 0;
+      element.height = 0;
+      return;
+    }
+
     // A superseded render rejects as a cancellation; any other failure leaves a blank page,
     // and the download is still there.
     pdf.renderPage(page, element, cssWidth, cssHeight, window.devicePixelRatio > 0 ? window.devicePixelRatio : 1).catch(() => undefined);
-  }, [pdf, page, cssWidth, cssHeight]);
+  }, [pdf, page, near, cssWidth, cssHeight]);
 
   return (
     <canvas

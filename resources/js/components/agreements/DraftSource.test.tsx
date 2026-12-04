@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import { navigate } from '@/lib/navigate';
 
@@ -175,6 +175,40 @@ describe('DraftSource', () => {
     expect(Array.from(loadPdf.mock.calls[0]?.[0] as Uint8Array)).toEqual(Array.from(pdfBytes));
     await waitFor(() => expect(renderPage).toHaveBeenCalledTimes(2));
     expect(screen.getByRole('link', { name: 'Download the preview' })).toHaveAttribute('download', 'Acme engagement (preview).pdf');
+  });
+
+  it('draws only the preview pages near the visible part of it', async () => {
+    const observed: { target: Element; callback: IntersectionObserverCallback }[] = [];
+    globalThis.IntersectionObserver = class {
+      constructor(private readonly callback: IntersectionObserverCallback) {}
+      observe(target: Element): void {
+        observed.push({ target, callback: this.callback });
+      }
+      disconnect(): void {}
+    } as unknown as typeof IntersectionObserver;
+
+    try {
+      const renderPage = jest.fn(async (..._args: unknown[]) => undefined);
+      loadPdf.mockResolvedValue({ pageCount: 3, pageSize: async () => ({ width: 612, height: 792 }), renderPage, destroy: jest.fn(async () => undefined) });
+      URL.createObjectURL = jest.fn(() => 'blob:preview');
+      URL.revokeObjectURL = jest.fn();
+      mockFetch((url) => (url === '/w/drafts/preview' ? { status: 200, body: new Uint8Array([37, 80, 68, 70]) } : { status: 200, body: { drafts: [] } }));
+
+      render(<DraftSource urls={urls} formats={['markdown']} />);
+      fill('Markdown source', 'Hello');
+      fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }));
+      await screen.findByRole('img', { name: 'Page 3' });
+
+      expect(renderPage).not.toHaveBeenCalled();
+
+      const first = observed.find(({ target }) => target.getAttribute('aria-label') === 'Page 1');
+      act(() => first?.callback([{ isIntersecting: true, target: first.target } as unknown as IntersectionObserverEntry], {} as IntersectionObserver));
+
+      await waitFor(() => expect(renderPage).toHaveBeenCalledTimes(1));
+      expect(renderPage.mock.calls[0]?.[0]).toBe(1);
+    } finally {
+      delete (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver;
+    }
   });
 
   it('asks for a variable named like an Object method instead of failing', async () => {
