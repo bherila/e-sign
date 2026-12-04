@@ -14,7 +14,6 @@ use App\Domain\Signing\Envelopes\RecipientState;
 use App\Domain\Signing\Models\Envelope;
 use App\Domain\Signing\Models\EnvelopeRecipient;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\DB;
 
 /**
  * `POST /signing-requests/{id}/resend`: upstream's route, onto the native "Resend invitation".
@@ -23,11 +22,11 @@ use Illuminate\Support\Facades\DB;
  * ({@see InvitationResender}): a fresh signing link, the previous one revoked, and a new
  * invitation message. Nothing in the signing state machine moves.
  *
- * All or nothing, as upstream's is: every refusal is decided before any message is written,
- * and the messages are written in one transaction under the envelope's lock, so a request
- * naming two recipients where the second is refused writes to neither. The order of checks
- * is upstream's: the request's own state first (`not_sent`, the three ended tokens,
- * `already_finished`), then the recipients (`recipients_already_signed`, then
+ * All or nothing, as upstream's is. That and every eligibility rule belong to
+ * {@see InvitationResender::resendAll()}, the same service behind the sender's button; this class
+ * only resolves upstream's ids and translates the service's refusals into upstream's tokens.
+ * The order of checks is upstream's: the request's own state first (`not_sent`, the three ended
+ * tokens, `already_finished`), then the recipients (`recipients_already_signed`, then
  * `invalid_signing_order`).
  *
  * Two refusals upstream does not have:
@@ -58,82 +57,84 @@ final readonly class SigningRequestResend
             );
         }
 
-        $actor = AuditActor::system('compat.firma credential '.$credential->prefix);
+        $recipients = $envelope->recipients()->get();
+        $named = $this->named($recipients, $recipientIds);
 
-        return DB::transaction(function () use ($envelope, $recipientIds, $actor): array {
-            /** @var Envelope $locked */
-            $locked = Envelope::query()->lockForUpdate()->findOrFail($envelope->getKey());
-            $recipients = $locked->recipients()->get();
+        try {
+            $this->resender->resendAll($named, AuditActor::system('compat.firma credential '.$credential->prefix));
+        } catch (InvitationResendRefused $refused) {
+            throw $this->translate($refused, $envelope, $recipients);
+        }
 
-            $this->assertOpen($locked);
-            $named = $this->named($recipients, $recipientIds);
-            $this->assertWaitingOn($named, $recipients);
-
-            foreach ($named as $recipient) {
-                try {
-                    $this->resender->resend($recipient, $actor);
-                } catch (InvitationResendRefused $refused) {
-                    // The checks above are this request's own and run under the same lock, so
-                    // only the cooldown is expected here. The other two are kept honest anyway.
-                    throw match ($refused->reason) {
-                        InvitationResendRefused::TOO_SOON => FirmaException::resendRefused(
-                            FirmaErrorCode::TooSoon,
-                            $refused->getMessage(),
-                            [
-                                'retry_after' => $refused->retryAfterSeconds,
-                                'recipient' => self::describe($recipient, $recipients),
-                            ],
-                            ['Retry-After' => (string) $refused->retryAfterSeconds],
-                        ),
-                        InvitationResendRefused::NOT_OPEN => FirmaException::resendRefused(
-                            FirmaErrorCode::InvalidState,
-                            $refused->getMessage(),
-                        ),
-                        default => FirmaException::resendRefused(
-                            FirmaErrorCode::InvalidSigningOrder,
-                            $refused->getMessage(),
-                            ['current_order' => self::currentOrder($recipients), 'invalid_recipients' => [self::describe($recipient, $recipients)]],
-                        ),
-                    };
-                }
-            }
-
-            return $named;
-        });
+        return $named;
     }
 
     /**
-     * @throws FirmaException
+     * @param  Collection<int, EnvelopeRecipient>  $recipients
      */
-    private function assertOpen(Envelope $envelope): void
+    private function translate(InvitationResendRefused $refused, Envelope $envelope, Collection $recipients): FirmaException
     {
-        $code = match ($envelope->state) {
+        return match ($refused->reason) {
+            InvitationResendRefused::NOT_OPEN => $this->notOpen($refused->envelopeState ?? $envelope->state),
+            InvitationResendRefused::TOO_SOON => FirmaException::resendRefused(
+                FirmaErrorCode::TooSoon,
+                $refused->getMessage(),
+                [
+                    'retry_after' => $refused->retryAfterSeconds,
+                    'recipient' => isset($refused->recipients[0]) ? self::describe($refused->recipients[0], $recipients) : null,
+                ],
+                ['Retry-After' => (string) $refused->retryAfterSeconds],
+            ),
+            default => $this->notWaiting($refused->recipients, $recipients),
+        };
+    }
+
+    private function notOpen(EnvelopeState $state): FirmaException
+    {
+        $code = match ($state) {
             EnvelopeState::Draft => FirmaErrorCode::NotSent,
             EnvelopeState::Cancelled => FirmaErrorCode::AlreadyCancelled,
             EnvelopeState::Declined => FirmaErrorCode::Declined,
-            EnvelopeState::Expired => FirmaErrorCode::Expired,
             EnvelopeState::Finalizing, EnvelopeState::Completed, EnvelopeState::FinalizationFailed => FirmaErrorCode::AlreadyFinished,
-            EnvelopeState::Sent, EnvelopeState::InProgress => null,
+            // Still reading `sent` or `in_progress` and refused anyway: the deadline has passed
+            // and the expiry sweep has not run yet.
+            EnvelopeState::Expired, EnvelopeState::Sent, EnvelopeState::InProgress => FirmaErrorCode::Expired,
         };
 
-        // Between the deadline and the expiry sweep the envelope still reads `sent`, and the
-        // state machine already refuses an acceptance; an invitation then would be to
-        // something that cannot be signed.
-        if ($code === null && $envelope->expires_at !== null && ! $envelope->expires_at->isFuture()) {
-            $code = FirmaErrorCode::Expired;
-        }
+        return FirmaException::resendRefused(
+            $code,
+            match ($code) {
+                FirmaErrorCode::NotSent => 'This signing request has not been sent, so there is no invitation to resend.',
+                FirmaErrorCode::AlreadyFinished => 'Everyone has signed this signing request, so there is no invitation to resend.',
+                default => 'This signing request is no longer out for signature, so there is no invitation to resend.',
+            },
+            ['from' => $state->value],
+        );
+    }
 
-        if ($code !== null) {
-            throw FirmaException::resendRefused(
-                $code,
-                match ($code) {
-                    FirmaErrorCode::NotSent => 'This signing request has not been sent, so there is no invitation to resend.',
-                    FirmaErrorCode::AlreadyFinished => 'Everyone has signed this signing request, so there is no invitation to resend.',
-                    default => 'This signing request is no longer out for signature, so there is no invitation to resend.',
-                },
-                ['from' => $envelope->state->value],
-            );
-        }
+    /**
+     * Upstream splits what the service calls "not waiting on" in two: anyone who has signed
+     * is `recipients_already_signed`, and takes precedence; anyone else (a later stage, a copy
+     * recipient, never invited) is `invalid_signing_order`.
+     *
+     * @param  list<EnvelopeRecipient>  $refused
+     * @param  Collection<int, EnvelopeRecipient>  $recipients
+     */
+    private function notWaiting(array $refused, Collection $recipients): FirmaException
+    {
+        $signed = array_values(array_filter($refused, static fn (EnvelopeRecipient $r): bool => $r->state === RecipientState::Signed));
+        $invalid = $signed !== [] ? $signed : $refused;
+
+        return FirmaException::resendRefused(
+            $signed !== [] ? FirmaErrorCode::RecipientsAlreadySigned : FirmaErrorCode::InvalidSigningOrder,
+            $signed !== []
+                ? 'A recipient named here has already signed, so there is nothing to resend to them. Nothing was sent.'
+                : 'A recipient named here is not one the signing request is waiting on now. Nothing was sent.',
+            [
+                'current_order' => self::currentOrder($recipients),
+                'invalid_recipients' => array_map(static fn (EnvelopeRecipient $r): array => self::describe($r, $recipients), $invalid),
+            ],
+        );
     }
 
     /**
@@ -162,47 +163,6 @@ final readonly class SigningRequestResend
         }
 
         return $named;
-    }
-
-    /**
-     * @param  list<EnvelopeRecipient>  $named
-     * @param  Collection<int, EnvelopeRecipient>  $recipients
-     *
-     * @throws FirmaException
-     */
-    private function assertWaitingOn(array $named, Collection $recipients): void
-    {
-        $signed = array_values(array_filter($named, static fn (EnvelopeRecipient $r): bool => $r->state === RecipientState::Signed));
-
-        if ($signed !== []) {
-            throw FirmaException::resendRefused(
-                FirmaErrorCode::RecipientsAlreadySigned,
-                'A recipient named here has already signed, so there is nothing to resend to them. Nothing was sent.',
-                [
-                    'current_order' => self::currentOrder($recipients),
-                    'invalid_recipients' => array_map(static fn (EnvelopeRecipient $r): array => self::describe($r, $recipients), $signed),
-                ],
-            );
-        }
-
-        // Waited on: active, already invited, and a party who acts. A later stage, a copy
-        // recipient, or anyone never invited is outside the current signing order; writing to
-        // a later signer early would disclose the agreement before the sender's order reached
-        // them.
-        $outOfOrder = array_values(array_filter($named, static fn (EnvelopeRecipient $r): bool => $r->state !== RecipientState::Active
-            || $r->invited_at === null
-            || $r->designation === RecipientDesignation::Cc));
-
-        if ($outOfOrder !== []) {
-            throw FirmaException::resendRefused(
-                FirmaErrorCode::InvalidSigningOrder,
-                'A recipient named here is not one the signing request is waiting on now. Nothing was sent.',
-                [
-                    'current_order' => self::currentOrder($recipients),
-                    'invalid_recipients' => array_map(static fn (EnvelopeRecipient $r): array => self::describe($r, $recipients), $outOfOrder),
-                ],
-            );
-        }
     }
 
     /**
