@@ -54,6 +54,7 @@ final class WorkBoundedCommand extends Command
         {--queue= : Comma-separated queue names (default: default plus the configured mail/webhook queues)}
         {--max-time= : Seconds queue:work runs before stopping even if jobs remain (default esign.queue.max_time)}
         {--max-jobs= : Jobs processed before queue:work stops (default esign.queue.max_jobs)}
+        {--memory= : Megabytes of process memory past which queue:work stops after its current job (default esign.queue.memory)}
         {--lease-ttl= : Seconds a lease stays valid without a heartbeat before another tick may take it over (default esign.queue.lease_ttl)}
         {--heartbeat= : Seconds between lease heartbeats while the worker runs (default esign.queue.heartbeat)}
         {--lease-name=esign-queue-worker : Lease row name; change only when running more than one bounded-worker profile}';
@@ -65,6 +66,7 @@ final class WorkBoundedCommand extends Command
         $leaseName = (string) $this->option('lease-name');
         $maxTime = $this->intOption('max-time', (int) config('esign.queue.max_time', 50));
         $maxJobs = $this->intOption('max-jobs', (int) config('esign.queue.max_jobs', 100));
+        $memory = $this->intOption('memory', (int) config('esign.queue.memory', 128));
         $leaseTtl = $this->intOption('lease-ttl', (int) config('esign.queue.lease_ttl', 900));
         $heartbeatInterval = $this->intOption('heartbeat', (int) config('esign.queue.heartbeat', 10));
 
@@ -128,6 +130,7 @@ final class WorkBoundedCommand extends Command
                 '--stop-when-empty' => true,
                 '--max-time' => $maxTime,
                 '--max-jobs' => $maxJobs,
+                '--memory' => $memory,
             ], $this->output);
         } finally {
             // A no-op if $lostLease is true: release() only deletes the row when

@@ -492,6 +492,11 @@ return [
         'max_time' => (int) env('ESIGN_QUEUE_MAX_TIME', 50),
         'max_jobs' => (int) env('ESIGN_QUEUE_MAX_JOBS', 100),
 
+        // Megabytes. queue:work stops after the job it is running once the
+        // process has used more than this, exiting 12; the next cron tick
+        // starts a fresh process. Laravel's own default.
+        'memory' => (int) env('ESIGN_QUEUE_MEMORY', 128),
+
         // Seconds. Default 15 minutes: comfortably longer than max_time plus
         // the longest sealing job's own timeout, so a live worker's lease
         // never goes stale mid-job.
