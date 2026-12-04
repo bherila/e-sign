@@ -103,6 +103,19 @@ enum FirmaErrorCode: string
      */
     case AlreadySent = 'already_sent';
 
+    /**
+     * A send or a cancel on a request that is already over, by the way it ended: declined,
+     * cancelled or expired. Upstream's codes (its post-v1.42.0 reference: `DECLINED`,
+     * `ALREADY_CANCELLED`, `EXPIRED`) in this enum's lowercase vocabulary, each a `409` here for
+     * the reason the PATCH lifecycle row of the capability matrix gives: a state conflict is
+     * the one thing a client must not retry.
+     */
+    case Declined = 'declined';
+
+    case AlreadyCancelled = 'already_cancelled';
+
+    case Expired = 'expired';
+
     /** A change to the document set of a request that is no longer a draft. */
     case DocumentSetLocked = 'document_set_locked';
 
@@ -159,6 +172,7 @@ enum FirmaErrorCode: string
             self::Forbidden => Response::HTTP_FORBIDDEN,
             self::NotFound, self::DocumentNotFound => Response::HTTP_NOT_FOUND,
             self::NoDocumentAvailable, self::InvalidState, self::AlreadySent,
+            self::Declined, self::AlreadyCancelled, self::Expired,
             self::DocumentSetLocked, self::DocumentSetVersionConflict,
             self::DocumentsLayoutVersionRequired => Response::HTTP_CONFLICT,
             self::RequestTooLarge, self::DocumentSetTooLarge => Response::HTTP_REQUEST_ENTITY_TOO_LARGE,

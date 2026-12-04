@@ -19,6 +19,7 @@ namespace App\Domain\Integration\Firma;
  * |---|---|
  * | `settings.hand_drawn_only: true` | `RenderSettings::$signatureAppearance` records a preference (`drawn`, `typed`, `either`) and **nothing in the signing flow enforces it**: a typed signature is accepted whatever it says. Recording the setting would therefore promise a caller something nothing keeps — an agreement captured under an assurance the sender was told they had asked for. |
  * | `settings.allow_editing_before_sending: true` | A draft's fields are one snapshot and are not edited; a correction after send is a new envelope with renewed signatures. |
+ * | `settings.show_signature_frame: true` | The executed PDF draws a signature as the image or the typed name and nothing around it. There is no frame to show, so `false` is what happens and `true` would be a no-op. |
  * | `settings.attach_pdf_on_finish: true` | The completion mail carries an authorized link, not the bytes. Attaching an executed agreement to an email takes it outside the boundary that authorizes it. |
  * | `settings.identity_editable_fields` (non-empty) | A recipient cannot rewrite their own identity here: it is recorded in the attestation. |
  * | `notify_signers: false` on cancel | Withdrawal notices go to everyone who was written to, decided by `EnvelopeAudience`, not by the caller. Accepting `false` and mailing anyway would be a lie in the response. |
@@ -45,6 +46,8 @@ final class UnsupportedOptions
         'allow_editing_before_sending' => 'A signing request\'s fields are not edited once it has been built: '
             .'they are one snapshot, and a correction is a new request with renewed signatures. A draft\'s '
             .'documents can change through the `/documents` routes, each placed field moving with its page.',
+        'show_signature_frame' => 'The executed PDF draws each signature as the signer\'s image or typed name '
+            .'with no frame around it, and has no option to add one.',
         'attach_pdf_on_finish' => 'The completion email carries an authorized download link rather than the '
             .'executed PDF, so that the bytes stay behind a request this service authorizes.',
     ];

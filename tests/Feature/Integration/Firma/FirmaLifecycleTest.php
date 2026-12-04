@@ -12,6 +12,7 @@ use Illuminate\Foundation\Http\Middleware\ConvertEmptyStringsToNull;
 use Illuminate\Foundation\Http\Middleware\TrimStrings;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Middleware\ValidatePostSize;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Support\FirmaFacadeScenario;
 use Tests\TestCase;
 
@@ -410,14 +411,27 @@ class FirmaLifecycleTest extends TestCase
     }
 
     /**
-     * A send on a request that was withdrawn is the generic conflict, not the
-     * already-sent one: nothing went out, so there is no send to retry into.
+     * A send on a request that already ended says how it ended, not that it was already
+     * sent: a client tells "withdrawn" from "refused" from "ran out of time" without a
+     * second call.
+     *
+     * @return array<string, array{string, string}>
      */
-    public function test_sending_a_cancelled_request_is_not_already_sent(): void
+    public static function endedRequests(): array
+    {
+        return [
+            'cancelled' => ['cancelled', 'already_cancelled'],
+            'declined' => ['declined', 'declined'],
+            'expired' => ['expired', 'expired'],
+        ];
+    }
+
+    #[DataProvider('endedRequests')]
+    public function test_sending_a_request_that_ended_names_how_it_ended(string $state, string $error): void
     {
         $scenario = FirmaFacadeScenario::create();
         $issued = $scenario->credential();
-        $envelope = $scenario->cancelled();
+        $envelope = $scenario->{$state}();
 
         $this->postJson(
             self::BASE.'/'.$envelope->public_id.'/send',
@@ -425,9 +439,9 @@ class FirmaLifecycleTest extends TestCase
             FirmaFacadeScenario::headers($issued),
         )
             ->assertStatus(409)
-            ->assertJsonPath('error', 'invalid_state')
+            ->assertJsonPath('error', $error)
             ->assertJsonPath('details.transition', 'send')
-            ->assertJsonPath('details.from', 'cancelled');
+            ->assertJsonPath('details.from', $state);
     }
 
     /**
@@ -726,11 +740,12 @@ class FirmaLifecycleTest extends TestCase
         $this->assertSame(EnvelopeState::Cancelled, $envelope->refresh()->state);
     }
 
-    public function test_cancelling_twice_is_a_conflict(): void
+    #[DataProvider('endedRequests')]
+    public function test_cancelling_a_request_that_ended_names_how_it_ended(string $state, string $error): void
     {
         $scenario = FirmaFacadeScenario::create();
         $issued = $scenario->credential();
-        $envelope = $scenario->cancelled();
+        $envelope = $scenario->{$state}();
 
         $this->postJson(
             self::BASE.'/'.$envelope->public_id.'/cancel',
@@ -738,7 +753,26 @@ class FirmaLifecycleTest extends TestCase
             FirmaFacadeScenario::headers($issued),
         )
             ->assertStatus(409)
-            ->assertJsonPath('error', 'invalid_state');
+            ->assertJsonPath('error', $error)
+            ->assertJsonPath('details.transition', 'cancel');
+    }
+
+    /**
+     * Only send and cancel name the ending. Any other refused move on an ended request keeps
+     * the generic token.
+     */
+    public function test_other_moves_on_an_ended_request_stay_invalid_state(): void
+    {
+        $scenario = FirmaFacadeScenario::create();
+        $issued = $scenario->credential();
+        $envelope = $scenario->declined();
+
+        $this->patchJson(self::BASE.'/'.$envelope->public_id, [
+            'field' => ['id' => 'agreement_effective_date', 'value' => '2026-06-01'],
+        ], FirmaFacadeScenario::headers($issued))
+            ->assertStatus(409)
+            ->assertJsonPath('error', 'invalid_state')
+            ->assertJsonPath('details.from', 'declined');
     }
 
     /**
