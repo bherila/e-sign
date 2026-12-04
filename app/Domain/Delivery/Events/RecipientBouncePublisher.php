@@ -111,6 +111,13 @@ final readonly class RecipientBouncePublisher
             return null;
         }
 
+        // An erased recipient's address and the mail's `to_email` are the same tombstone
+        // (RecipientEraser), so they compare equal below; but the report is about the address
+        // that was erased, and the tombstone is not something that bounced.
+        if (($recipient->identity_snapshot['erased'] ?? false) === true) {
+            return null;
+        }
+
         if (mb_strtolower(trim($recipient->email)) !== mb_strtolower(trim((string) $mail->to_email))) {
             return null;
         }

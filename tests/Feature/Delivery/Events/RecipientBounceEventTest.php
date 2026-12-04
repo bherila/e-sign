@@ -234,6 +234,43 @@ class RecipientBounceEventTest extends TestCase
         $this->assertStringNotContainsString('relay.target@elsewhere.test', $stored);
     }
 
+    public function test_an_address_that_crosses_the_length_limit_is_redacted_whole_not_cut_first(): void
+    {
+        [, $invitation] = $this->sentInvitation();
+
+        // Cut first, this would leave `relay.target@elsewhe`, which no redaction pattern knows.
+        $reason = str_repeat('x ', 240).'relay.target@elsewhere.test';
+
+        $this->deliver($this->event('hardBounce', $invitation->message_id, reason: $reason))->assertOk();
+
+        $message = $this->onlyBounceEvent()->payload['bounce']['message'];
+
+        $this->assertIsString($message);
+        $this->assertStringNotContainsString('relay.target', $message);
+        $this->assertStringEndsWith('[address]', $message);
+        $stored = json_encode($invitation->events()->where('source', MailEventSource::Brevo->value)->sole()->payload['bounce_report']);
+        $this->assertIsString($stored);
+        $this->assertStringNotContainsString('relay.target', $stored);
+    }
+
+    public function test_a_late_bounce_for_an_erased_recipient_publishes_nothing(): void
+    {
+        [$envelope, $invitation] = $this->sentInvitation();
+
+        // What RecipientEraser leaves behind: the recipient and the message both carry the
+        // same tombstone, so the addresses still compare equal.
+        $tombstone = 'erased-tombstone@erased.invalid';
+        $this->scenario->recipient($envelope, 'buyer')->forceFill([
+            'email' => $tombstone,
+            'identity_snapshot' => ['erased' => true, 'erased_at' => Carbon::now()->toIso8601String()],
+        ])->save();
+        $invitation->forceFill(['to_email' => $tombstone])->save();
+
+        $this->deliver($this->event('hardBounce', $invitation->message_id))->assertOk();
+
+        $this->assertCount(0, $this->bounceEvents());
+    }
+
     public function test_a_blank_reason_is_null(): void
     {
         [, $invitation] = $this->sentInvitation();

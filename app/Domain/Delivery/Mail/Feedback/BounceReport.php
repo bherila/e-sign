@@ -38,13 +38,38 @@ final readonly class BounceReport
 
     public ?string $message;
 
+    /** The cleaned provider text before the length limit: what redactedWith() works on. */
+    private ?string $fullSubType;
+
+    private ?string $fullMessage;
+
     public function __construct(
         public string $type,
         ?string $subType = null,
         ?string $message = null,
     ) {
-        $this->subType = self::clean($subType, self::SUB_TYPE_LIMIT);
-        $this->message = self::clean($message, self::MESSAGE_LIMIT);
+        $this->fullSubType = self::normalize($subType);
+        $this->fullMessage = self::normalize($message);
+        $this->subType = self::limit($this->fullSubType, self::SUB_TYPE_LIMIT);
+        $this->message = self::limit($this->fullMessage, self::MESSAGE_LIMIT);
+    }
+
+    /**
+     * The same report with its provider text passed through `$redact`.
+     *
+     * The redaction sees the whole text, not the cut one: an address or a credential that
+     * crosses the length limit would otherwise be cut to a fragment no redaction pattern
+     * recognises, and the fragment would survive into the stored report and the webhook.
+     *
+     * @param  callable(string): string  $redact
+     */
+    public function redactedWith(callable $redact): self
+    {
+        return new self(
+            $this->type,
+            $this->fullSubType === null ? null : $redact($this->fullSubType),
+            $this->fullMessage === null ? null : $redact($this->fullMessage),
+        );
     }
 
     public static function hard(?string $subType = null, ?string $message = null): self
@@ -97,6 +122,16 @@ final readonly class BounceReport
 
     public static function clean(?string $value, int $limit): ?string
     {
+        return self::limit(self::normalize($value), $limit);
+    }
+
+    private static function limit(?string $value, int $limit): ?string
+    {
+        return $value === null ? null : mb_substr($value, 0, $limit, 'UTF-8');
+    }
+
+    private static function normalize(?string $value): ?string
+    {
         if ($value === null) {
             return null;
         }
@@ -113,10 +148,6 @@ final readonly class BounceReport
         $value = preg_replace('/[\p{Cf}\p{Cs}]+/u', '', $value) ?? '';
         $value = trim(preg_replace('/ {2,}/', ' ', $value) ?? '');
 
-        if ($value === '') {
-            return null;
-        }
-
-        return mb_substr($value, 0, $limit, 'UTF-8');
+        return $value === '' ? null : $value;
     }
 }

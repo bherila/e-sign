@@ -104,6 +104,13 @@ final class MailFeedbackRecorder
         $bounce = $state === MailState::Bounced ? $this->redacted($bounce) : null;
 
         return DB::transaction(function () use ($mail, $source, $event, $state, $redacted, $occurredAt, $bounce): OutboundMailEvent {
+            // Feedback about one message is applied one report at a time. Two copies of the
+            // same report arriving together would otherwise both find no earlier row below and
+            // both publish, under different event ids a receiver cannot collapse. The lock
+            // also makes the state comparison read the state the other report left.
+            /** @var OutboundMail $mail */
+            $mail = OutboundMail::query()->lockForUpdate()->findOrFail($mail->getKey());
+
             // A provider retry repeats the same report: same message, same event, same
             // instant. Checked before this report's own row is written, and only when the
             // provider stamped the event — an unstamped one gets "now" and cannot repeat.
@@ -152,9 +159,7 @@ final class MailFeedbackRecorder
             return null;
         }
 
-        $clean = fn (?string $text): ?string => $text === null ? null : $this->redactor->text($text);
-
-        return new BounceReport($bounce->type, $clean($bounce->subType), $clean($bounce->message));
+        return $bounce->redactedWith(fn (string $text): string => $this->redactor->text($text));
     }
 
     /**
