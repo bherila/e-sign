@@ -141,6 +141,22 @@ final class AgreementContactCorrectionTest extends TestCase
         $this->assertSame($mails, OutboundMail::query()->count());
     }
 
+    public function test_a_view_from_the_old_address_is_forgotten_and_a_spelling_fix_keeps_it(): void
+    {
+        [$envelope, $buyer] = $this->invited();
+        $buyer->forceFill(['viewed_at' => now()])->save();
+
+        $this->actingAs($this->sender)
+            ->patchJson($this->url($envelope, "/recipients/{$buyer->public_id}/contact"), ['name' => 'Buyer Respelled', 'email' => $buyer->email])
+            ->assertOk();
+        $this->assertNotNull($buyer->fresh()?->viewed_at);
+
+        $this->actingAs($this->sender)
+            ->patchJson($this->url($envelope, "/recipients/{$buyer->public_id}/contact"), ['name' => 'Buyer Respelled', 'email' => 'buyer.fixed@example.test'])
+            ->assertOk();
+        $this->assertNull($buyer->fresh()?->viewed_at);
+    }
+
     public function test_a_later_stage_recipient_is_corrected_without_being_written_to_early(): void
     {
         [$envelope] = $this->invited();

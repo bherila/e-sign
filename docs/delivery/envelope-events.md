@@ -42,7 +42,9 @@ recipient starts a signing session — the `POST` behind the landing page's Cont
 again for them (`envelope_recipients.viewed_at`, claimed with a compare-and-swap in the
 session's own transaction). Fetching the link is not a view: mail scanners and link previews
 fetch every link they see, and `GET` must stay harmless (`AGENTS.md`). It schedules no mail and
-moves nothing; it is a fact for a receiver's dashboard, not a step in signing.
+moves nothing; it is a fact for a receiver's dashboard, not a step in signing. Correcting a
+recipient's address clears the claim: a view from the old mailbox was not theirs, so the
+corrected address's first session is published again.
 
 **An acceptance is not a completion.** `signing_request.recipient.signed` releases the next
 stage and produces invitations. It produces nothing else — no "one down, one to go" notice,
