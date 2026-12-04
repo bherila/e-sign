@@ -16,10 +16,12 @@ use App\Domain\Identity\Audit\AuditRecorder;
 use App\Domain\Preparation\Schema\RecipientDesignation;
 use App\Domain\Signing\Envelopes\EnvelopeState;
 use App\Domain\Signing\Envelopes\RecipientState;
+use App\Domain\Signing\Models\Envelope;
 use App\Domain\Signing\Models\EnvelopeRecipient;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use LogicException;
 
 /**
  * A sender's "Resend invitation": a fresh invitation to the recipient being waited on.
@@ -40,7 +42,11 @@ use Illuminate\Support\Facades\DB;
  * was already invited and stays exactly as far along as they were.
  *
  * The lock on the recipient row makes the cooldown hold under a double click or two tabs:
- * the second request waits, then sees the first one's message and is refused.
+ * the second request waits, then sees the first one's message and is refused. The lock is taken
+ * before anything else is read (see lock()), so this holds under REPEATABLE READ too.
+ *
+ * resendAll() is the same for several recipients at once, all or nothing; the Firma facade's
+ * `POST /signing-requests/{id}/resend` is that, translated.
  */
 final readonly class InvitationResender
 {
@@ -56,17 +62,84 @@ final readonly class InvitationResender
      */
     public function resend(EnvelopeRecipient $recipient, AuditActor $actor): OutboundMail
     {
-        $this->assertResendable($recipient);
+        return $this->resendAll([$recipient], $actor)[0];
+    }
 
-        return DB::transaction(function () use ($recipient, $actor): OutboundMail {
-            /** @var EnvelopeRecipient $locked */
-            $locked = EnvelopeRecipient::query()->with('envelope.workspace', 'envelope.creator')->lockForUpdate()->findOrFail($recipient->getKey());
+    /**
+     * The same resend to several recipients of one agreement, all or nothing: every refusal is
+     * decided before any message is written, so a list where one recipient is refused writes to
+     * none of them.
+     *
+     * Checks run in a fixed order, each over the whole list: the agreement is out for signature
+     * (`not_open`, carrying the state read under the locks), then every recipient is being
+     * waited on (`not_waiting`, carrying each one who is not), then the cooldown for each
+     * (`too_soon`, carrying the first recipient inside it).
+     *
+     * @param  list<EnvelopeRecipient>  $recipients  Of one agreement, in the order to write to them.
+     * @return list<OutboundMail> One per recipient, in the same order.
+     *
+     * @throws InvitationResendRefused
+     */
+    public function resendAll(array $recipients, AuditActor $actor): array
+    {
+        if ($recipients === []) {
+            return [];
+        }
 
-            $this->assertResendable($locked);
-            $this->assertCooledDown($locked);
+        return DB::transaction(function () use ($recipients, $actor): array {
+            $locked = $this->lock($recipients);
 
-            return $this->invite($locked, $actor, 'delivery.invitation.resent');
+            $this->assertOpen($locked[0]->envelope);
+
+            $notWaiting = array_values(array_filter($locked, fn (EnvelopeRecipient $r): bool => ! $this->isWaitingOn($r)));
+
+            if ($notWaiting !== []) {
+                throw InvitationResendRefused::notWaiting($notWaiting);
+            }
+
+            foreach ($locked as $recipient) {
+                $this->assertCooledDown($recipient);
+            }
+
+            return array_map(fn (EnvelopeRecipient $r): OutboundMail => $this->invite($r, $actor, 'delivery.invitation.resent'), $locked);
         });
+    }
+
+    /**
+     * Every recipient row locked before anything else is read in the transaction. On MySQL and
+     * MariaDB under REPEATABLE READ the first nonlocking read fixes the snapshot; taking the
+     * locks first means a resend that waited on another one's lock reads that one's message in
+     * the cooldown lookup, rather than a snapshot from before it committed. Locks go in key
+     * order so two overlapping lists cannot deadlock each other.
+     *
+     * @param  list<EnvelopeRecipient>  $recipients
+     * @return list<EnvelopeRecipient>
+     */
+    private function lock(array $recipients): array
+    {
+        $keys = array_values(array_unique(array_map(static fn (EnvelopeRecipient $r): mixed => $r->getKey(), $recipients)));
+
+        $rows = EnvelopeRecipient::query()
+            ->whereKey($keys)
+            ->orderBy((new EnvelopeRecipient)->getKeyName())
+            ->lockForUpdate()
+            ->get()
+            ->load('envelope.workspace', 'envelope.creator')
+            ->keyBy(static fn (EnvelopeRecipient $r): string => (string) $r->getKey());
+
+        $locked = [];
+
+        foreach ($recipients as $recipient) {
+            $row = $rows->get((string) $recipient->getKey());
+
+            if (! $row instanceof EnvelopeRecipient || $row->envelope_id !== $rows->first()?->envelope_id) {
+                throw new LogicException('A resend names recipients of one agreement, each of whom exists.');
+            }
+
+            $locked[] = $row;
+        }
+
+        return $locked;
     }
 
     /**
@@ -139,24 +212,35 @@ final readonly class InvitationResender
 
     private function assertResendable(EnvelopeRecipient $recipient): void
     {
-        $envelope = $recipient->envelope;
+        $this->assertOpen($recipient->envelope);
 
+        if (! $this->isWaitingOn($recipient)) {
+            throw InvitationResendRefused::notWaiting([$recipient]);
+        }
+    }
+
+    private function assertOpen(?Envelope $envelope): void
+    {
         // The deadline as well as the state: between `expires_at` and the expiry sweep the
         // envelope still reads `sent`, but the state machine already refuses an acceptance, so
         // an invitation then would be a link to something that cannot be signed.
         if ($envelope === null
             || ! in_array($envelope->state, [EnvelopeState::Sent, EnvelopeState::InProgress], true)
             || ($envelope->expires_at !== null && ! $envelope->expires_at->isFuture())) {
-            throw InvitationResendRefused::notOpen();
+            throw InvitationResendRefused::notOpen($envelope?->state);
         }
+    }
 
-        if ($recipient->state !== RecipientState::Active
-            || $recipient->designation === RecipientDesignation::Cc
-            || $recipient->invited_at === null
-            || ! is_string($recipient->email)
-            || $recipient->email === '') {
-            throw InvitationResendRefused::notWaiting();
-        }
+    /**
+     * Active, already invited, a party who acts, and somewhere to write to.
+     */
+    private function isWaitingOn(EnvelopeRecipient $recipient): bool
+    {
+        return $recipient->state === RecipientState::Active
+            && $recipient->designation !== RecipientDesignation::Cc
+            && $recipient->invited_at !== null
+            && is_string($recipient->email)
+            && $recipient->email !== '';
     }
 
     private function assertCooledDown(EnvelopeRecipient $recipient): void
@@ -180,7 +264,7 @@ final readonly class InvitationResender
         $readyAt = Carbon::parse($last)->addMinutes($minutes);
 
         if ($readyAt->isFuture()) {
-            throw InvitationResendRefused::tooSoon((int) max(1, Carbon::now()->diffInSeconds($readyAt)));
+            throw InvitationResendRefused::tooSoon((int) max(1, Carbon::now()->diffInSeconds($readyAt)), $recipient);
         }
     }
 }

@@ -37,14 +37,15 @@ is the acceptance criterion of issue #33. Counts are in [Status summary](#status
 ## Status summary
 
 Every row of every table below that has a `Status` column, from "Authentication and transport"
-through "Delta from v1.35.0", counted. There are no `unknown` rows. Recounted for issue #171, and again in the 2026-11 docs review after issues #163 and #182 (148 rows);
-the previous figures (48 / 47 / 14) had not been updated as rows were added.
+through "Delta from v1.35.0", counted. There are no `unknown` rows. Recounted for issue #171, again in the 2026-11 docs review after issues #163 and #182, and again when
+`/resend` joined the profile (168 rows; the figures before it, 148, had not been updated as the
+v1.42.0 and v1.43.0 rows were added).
 
 | Status | Rows |
 |---|---|
-| supported | 63 |
-| intentionally different | 65 |
-| unsupported | 20 |
+| supported | 71 |
+| intentionally different | 75 |
+| unsupported | 22 |
 | **unknown** | **0** |
 
 "Intentionally different" outnumbering "supported" is the accurate reading of what a
@@ -157,6 +158,21 @@ those rows are one of four recurring decisions:
 | Valid transitions | "Can only cancel requests that have been sent and are not already finished or cancelled" → `409` on violation | **intentionally different** | `FirmaLifecycleTest::test_cancelling_a_draft_succeeds` | **Cancelling a draft succeeds here.** Withdrawing a draft is a legal transition in this state machine, and refusing something this service can do in order to reproduce a limitation of somebody else's implementation would leave the caller holding a draft they asked us to withdraw. Nobody was written to, so `emails_sent` is 0. |
 | Terminal-state behaviour | `409` when already cancelled/finished/not sent | supported | `FirmaLifecycleTest::test_cancelling_a_request_that_ended_names_how_it_ended` | `409` for a request already cancelled, finished, declined, or expired. That one is a genuine conflict rather than a limitation. A request that ended says how: `already_cancelled`, `declined`, `expired`; a finished one is `invalid_state`. |
 | Idempotency | Not expressed anywhere in the document | **intentionally different** | idem | Repeating a cancel yields `409`, as upstream does. The native idempotency key is a native extension and is not honoured on this surface; see the Idempotency row under Authentication. |
+
+### `POST /signing-requests/{id}/resend`
+
+Onto the native "Resend invitation" (`App\Domain\Delivery\Events\InvitationResender`) by
+`App\Domain\Integration\Firma\SigningRequestResend`. Tests are in `FirmaResendTest`.
+
+| Surface | Upstream shape | Status | Fixture / test | Notes |
+|---|---|---|---|---|
+| Request body | Required `recipient_ids` (uuid[], `minItems` 1); optional `custom_message` (≤1000) | **intentionally different** | `FirmaResendTest::test_a_custom_message_is_refused_by_name_rather_than_dropped`, `::test_an_unknown_recipient_or_an_empty_list_is_refused` | `recipient_ids` are this service's recipient ids as `GET /users` reports them (ULIDs, as every id here). An empty list, a repeated id, or more than 100 is `400`; an id that is not a party to the request is `404 not_found`. A non-empty `custom_message` is `501`: the invitation is sent in this service's words, and accepting a message that is never delivered is the silent no-op AGENTS.md forbids. |
+| `200` response | `ResendSigningRequestResponse` — required `message`, `signing_request_id`; optional `recipients_notified`, `recipients_failed`, `recipients` (`id`, `email`, `name`), `recipients_suppressed` (v1.42.0) | **intentionally different** | `FirmaResendTest::test_the_recipient_being_waited_on_is_sent_a_fresh_invitation` | All six emitted. `recipients_failed` and `recipients_suppressed` are always `0`: the messages are queued in the outbox, so a delivery that fails later is reported as delivery outcomes are (`signing_request.recipient.email_bounced`), and there is no suppression list to hold one back. |
+| What a resend sends | Notifications to the named recipients | **intentionally different** | `FirmaResendTest::test_the_recipient_being_waited_on_is_sent_a_fresh_invitation` | A new invitation with a **new** signing link; the previous link is revoked, as the native resend does (`docs/delivery/mail.md`), so a resend never widens the set of mailboxes that can sign. A link a caller stored earlier stops working. |
+| Signing-order rule | "With signing order enabled, can only resend to recipients at the current active order. Cannot resend to recipients who have already signed." | supported | `FirmaResendTest::test_a_later_signer_is_out_of_order_and_nobody_is_written_to`, `::test_a_recipient_who_signed_is_refused_by_name` | A signed recipient is `409 recipients_already_signed`; anyone else the request is not waiting on now (a later stage, a copy recipient, anybody not yet invited) is `409 invalid_signing_order`. Both carry `details.current_order` and `details.invalid_recipients` (`id`, `email`, `order`). |
+| `409` `ResendConflictError` | `{error, code, details}`; `code` one of `NOT_SENT`, `ALREADY_CANCELLED`, `ALREADY_FINISHED`, `DECLINED`, `EXPIRED`, `RECIPIENTS_ALREADY_SIGNED`, `INVALID_SIGNING_ORDER`, `NO_PENDING_SIGNERS`, `SEND_IN_PROGRESS`; no email sent | supported | `FirmaResendTest::test_a_request_that_is_not_out_for_signature_says_why`, `::test_a_draft_has_not_been_sent`, `::test_a_request_past_its_deadline_but_not_yet_swept_has_expired` | Upstream's codes in this surface's lowercase vocabulary, in both `error` and `code`, with `message` beside them (as on `create-and-send`). A deadline that has passed before the expiry sweep is `expired`. `NO_PENDING_SIGNERS` and `SEND_IN_PROGRESS` are never emitted: a request naming nobody pending is refused per recipient, and a send here is synchronous under the envelope lock, so there is no send in flight to observe. |
+| All or nothing | Not stated | supported | `FirmaResendTest::test_one_recipient_too_soon_writes_to_nobody` | The native resend service's all-or-nothing form (`InvitationResender::resendAll`), the same rules as the sender's button. Every named recipient's row is locked first, then every refusal is decided before any message is written, all in one transaction, so a refusal writes to nobody. |
+| Cooldown | None; `429` is a per-key request rate (120 a minute) | **intentionally different** | `FirmaResendTest::test_inside_the_cooldown_it_is_too_soon_and_says_when_to_retry` | `429 too_soon` with `Retry-After`, `details.retry_after` and `details.recipient` inside `esign.signing.resend_cooldown_minutes` (ten by default) after the last invitation or reminder to a named recipient — the same cooldown the sender's button has. No per-key request rate is imposed. |
 
 ### `GET /signing-requests/{id}/users`
 
@@ -339,7 +355,8 @@ Families that are out of profile as a whole — `/templates*` (including the new
 | Per-request `settings.show_signature_frame` | post-v1.42.0 changelog | **intentionally different** | `FirmaCreateAndSendTest::test_a_signature_frame_is_not_implemented` | `true` is `501`: no frame is drawn. `false` passes. Not echoed, since the recorded responses lack it. |
 | Eight never-sent event names retired; `warnings[]` on `POST /webhooks`, `PUT /webhooks/{id}` | v1.42.0 | supported | `WebhookEventNameTest::test_every_name_upstream_retired_is_refused_here` | None was ever accepted here. `/webhooks` administration is out of profile, so there is no response to carry a warning. |
 | `GET /signing-requests?status=declined` returns declined requests; a declined request later cancelled is listed as cancelled | v1.42.0 | unsupported | `FirmaAuthTest::test_a_route_outside_the_profile_is_not_implemented` | The list is [out of profile](#out-of-profile) and answers `501`, so there is no filter to correct. |
-| `409 DECLINED`, `409 EXPIRED` on `POST /signing-requests/{id}/resend`, with no email sent | v1.42.0 | unsupported | `FirmaAuthTest::test_a_route_outside_the_profile_is_not_implemented` | `/resend` is out of profile and answers `501`. The native "Resend invitation" (`docs/delivery/mail.md`) refuses an agreement that is no longer out for signature with `409 not_open`, sending nothing. |
+| `409 DECLINED`, `409 EXPIRED` on `POST /signing-requests/{id}/resend`, with no email sent | v1.42.0 | supported | `FirmaResendTest::test_a_request_that_is_not_out_for_signature_says_why` | `declined` and `expired`, in this surface's lowercase vocabulary, sending nothing. See the [`/resend` table](#post-signing-requestsidresend). |
+| `recipients_suppressed` on the resend response | v1.42.0 | **intentionally different** | `FirmaResendTest::test_the_recipient_being_waited_on_is_sent_a_fresh_invitation` | Always `0`: there is no suppression list. See the `/resend` table. |
 | Exact pages and totals for list filters naming `in_progress` or `expired`; `400 VALIDATION_ERROR` past 50,000 requests checked | v1.43.0 | unsupported | `FirmaAuthTest::test_a_route_outside_the_profile_is_not_implemented` | The list is out of profile, as above. |
 | `PUT` adding a signer or approver requires `first_name` and an email, as `PATCH` does | v1.43.0 | unsupported | `FirmaAuthTest::test_a_route_outside_the_profile_is_not_implemented` | `PUT /signing-requests/{id}` is out of profile, and `PATCH` here corrects an existing recipient (by `id`) rather than adding one, so neither route can add a signer. |
 | Webhook events carry the real `workspace.name` | v1.43.0 | supported | `DeliveryEnvelopeEventSinkTest::test_sending_records_one_event_and_invites_only_the_released_stage`, `RecipientBounceEventTest::test_a_hard_bounce_on_an_invitation_publishes_the_upstream_shape` | Always the workspace's own name. |
@@ -478,7 +495,7 @@ required to return a clear error rather than a no-op success: `/company*`, `/wor
 `/revoke-template-token`, `/jwt/*`, `/*/custom-fields*`, `/*/email-templates*`,
 `/*/signer-terms*`, `/*/domains*`, `/*/logo`, `/signing-requests` (list), `PUT` and `DELETE`
 on `/signing-requests/{id}`, `/signing-requests/{id}/reminders`,
-`/signing-requests/{id}/audit`, `/signing-requests/{id}/resend`, and
+`/signing-requests/{id}/audit`, and
 `/signing-requests/{id}/signers/{signer_id}/{signature,initials,stamps,files}`.
 
 `/signing-requests/{id}/audit` stays out of profile after upstream's v1.40.3 added
@@ -495,8 +512,8 @@ Each answers `501` with a body naming the method and path, asserted by
 for both a `POST` to an out-of-profile signing-request sub-route and a `GET` to an
 out-of-profile family. Not `404`: that would claim an endpoint the upstream contract really
 declares does not exist, and would send an integrator hunting for a typo instead of reading
-this document. Not a plausible `200` either — on `/signing-requests/{id}/resend` that would
-report that a signer had been written to when nobody had.
+this document. Not a plausible `200` either — on `/signing-requests/{id}/reminders` that would
+report that reminders had been scheduled when none had.
 
 Expanding into any of these families is a deliberate profile change: add the rows here, with
 shapes read from the pinned document, before writing the adapter.

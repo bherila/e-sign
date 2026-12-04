@@ -152,6 +152,7 @@ Route::prefix(FirmaProfile::BASE_PATH)
                     Route::patch('/{id}', [SigningRequestController::class, 'update'])->name('update');
                     Route::post('/{id}/send', [SigningRequestController::class, 'send'])->name('send');
                     Route::post('/{id}/cancel', [SigningRequestController::class, 'cancel'])->name('cancel');
+                    Route::post('/{id}/resend', [SigningRequestController::class, 'resend'])->name('resend');
 
                     // A draft's document set (issue #182). `order` is declared before
                     // `{document_id}` so it is never read as a document id.
@@ -181,7 +182,7 @@ Route::prefix(FirmaProfile::BASE_PATH)
          * matrix for the list.
          *
          * `Route::any` rather than `Route::fallback`, because `fallback()` registers a `GET`
-         * route only: `POST /signing-requests/{id}/resend` and `DELETE /signing-requests/{id}`
+         * route only: `POST /signing-requests/{id}/reminders` and `DELETE /signing-requests/{id}`
          * are both real upstream routes that are out of this profile, and both would have
          * answered `405 Method Not Allowed` — which reads as "you used the wrong verb on an
          * endpoint we have" rather than "we do not implement that endpoint". Declared last, so
