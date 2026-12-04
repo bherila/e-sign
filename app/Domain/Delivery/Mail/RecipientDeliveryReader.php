@@ -12,7 +12,6 @@ use App\Domain\Signing\Envelopes\EnvelopeState;
 use App\Domain\Signing\Envelopes\RecipientState;
 use App\Domain\Signing\Models\Envelope;
 use App\Domain\Signing\Models\EnvelopeRecipient;
-use Illuminate\Support\Collection;
 
 /**
  * Reads RecipientDelivery for the sender's pages.
@@ -44,7 +43,11 @@ final class RecipientDeliveryReader
     {
         $envelope->loadMissing('recipients');
 
-        return $this->forRecipients($envelope, array_values($envelope->recipients->all()));
+        foreach ($envelope->recipients as $recipient) {
+            $recipient->setRelation('envelope', $envelope);
+        }
+
+        return $this->forRecipients(array_values($envelope->recipients->all()));
     }
 
     /**
@@ -85,28 +88,23 @@ final class RecipientDeliveryReader
             })
             ->get();
 
-        $byEnvelope = $recipients->groupBy('envelope_id');
+        // One pass over every candidate together, whichever agreement each belongs to: two
+        // queries in all, not two per agreement.
+        $byPublicId = $recipients->keyBy('public_id');
         $rows = [];
 
-        foreach ($byEnvelope as $group) {
-            /** @var Collection<int, EnvelopeRecipient> $group */
-            $envelope = $group->first()?->envelope;
+        foreach ($this->forRecipients(array_values($recipients->all())) as $publicId => $delivery) {
+            $recipient = $byPublicId->get($publicId);
 
-            if ($envelope === null) {
+            if (! $delivery->needsAttention || ! $recipient instanceof EnvelopeRecipient || $recipient->envelope === null) {
                 continue;
             }
 
-            foreach ($this->forRecipients($envelope, array_values($group->all())) as $publicId => $delivery) {
-                if (! $delivery->needsAttention) {
-                    continue;
-                }
-
-                $rows[] = [
-                    'envelope' => $envelope,
-                    'recipient' => $group->firstWhere('public_id', $publicId),
-                    'delivery' => $delivery,
-                ];
-            }
+            $rows[] = [
+                'envelope' => $recipient->envelope,
+                'recipient' => $recipient,
+                'delivery' => $delivery,
+            ];
         }
 
         usort($rows, static fn (array $a, array $b): int => ($b['delivery']->at?->getTimestamp() ?? 0) <=> ($a['delivery']->at?->getTimestamp() ?? 0));
@@ -115,10 +113,13 @@ final class RecipientDeliveryReader
     }
 
     /**
+     * Each recipient's own `envelope` relation decides whether the agreement is still open, so
+     * recipients of several agreements can be read in one pass.
+     *
      * @param  list<EnvelopeRecipient>  $recipients
      * @return array<string, RecipientDelivery>
      */
-    private function forRecipients(Envelope $envelope, array $recipients): array
+    private function forRecipients(array $recipients): array
     {
         if ($recipients === []) {
             return [];
@@ -148,7 +149,6 @@ final class RecipientDeliveryReader
             array_filter($latest, static fn (OutboundMail $mail): bool => $mail->state === MailState::Bounced),
         )));
 
-        $open = in_array($envelope->state, [EnvelopeState::Sent, EnvelopeState::InProgress], true);
         $deliveries = [];
 
         foreach ($latest as $recipientId => $mail) {
@@ -157,6 +157,8 @@ final class RecipientDeliveryReader
             if ($recipient === null) {
                 continue;
             }
+
+            $open = self::isOpen($recipient->envelope);
 
             $current = is_string($recipient->email)
                 && $recipient->email !== ''
@@ -176,6 +178,18 @@ final class RecipientDeliveryReader
         }
 
         return $deliveries;
+    }
+
+    /**
+     * Out for signature and not past its deadline. The expiry sweep may not have run yet, but
+     * the state machine already refuses an acceptance after `expires_at`, so nothing is being
+     * waited on.
+     */
+    private static function isOpen(?Envelope $envelope): bool
+    {
+        return $envelope !== null
+            && in_array($envelope->state, [EnvelopeState::Sent, EnvelopeState::InProgress], true)
+            && ($envelope->expires_at === null || $envelope->expires_at->isFuture());
     }
 
     /**

@@ -9,6 +9,7 @@ use App\Domain\Delivery\Mail\MailEventSource;
 use App\Domain\Delivery\Mail\MailKind;
 use App\Domain\Delivery\Mail\MailState;
 use App\Domain\Delivery\Mail\Models\OutboundMail;
+use App\Domain\Delivery\Mail\RecipientDeliveryReader;
 use App\Domain\Identity\Enums\WorkspaceRole;
 use App\Domain\Signing\Envelopes\EnvelopeState;
 use App\Domain\Signing\Envelopes\RecipientState;
@@ -18,6 +19,7 @@ use App\Domain\Signing\Sessions\Models\RecipientInvitation;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Tests\Support\DocumentWorkspace;
 use Tests\Support\NativeApiScenario;
@@ -203,6 +205,53 @@ final class AgreementDeliveryTest extends TestCase
         $this->assertSame('buyer@example.test', $page['attention'][0]['recipientEmail']);
 
         $this->assertSame([], $this->listPage($this->auditor)['attention']);
+    }
+
+    public function test_the_workspace_alert_costs_the_same_few_queries_however_many_agreements_bounced(): void
+    {
+        $count = function (): int {
+            DB::flushQueryLog();
+            DB::enableQueryLog();
+            $this->app->make(RecipientDeliveryReader::class)->needingAttention($this->scenario->workspace);
+            $queries = count(DB::getQueryLog());
+            DB::disableQueryLog();
+
+            return $queries;
+        };
+
+        [, $buyer] = $this->invited();
+        $this->bounced($this->invitationTo($buyer), 'hard', 'unknown user');
+        $one = $count();
+
+        for ($i = 0; $i < 4; $i++) {
+            [, $another] = $this->invited();
+            $this->bounced($this->invitationTo($another), 'hard', 'unknown user');
+        }
+
+        $this->assertCount(5, $this->app->make(RecipientDeliveryReader::class)->needingAttention($this->scenario->workspace));
+        $this->assertSame($one, $count());
+    }
+
+    public function test_an_agreement_past_its_deadline_cannot_be_resent_before_the_sweep_marks_it(): void
+    {
+        [$envelope, $buyer] = $this->invited();
+        $this->bounced($this->invitationTo($buyer), 'hard');
+        $envelope->forceFill(['expires_at' => now()->subMinute()])->save();
+        $this->travel(11)->minutes();
+
+        // Still `sent`: the expiry sweep has not run.
+        $this->assertSame(EnvelopeState::Sent, $envelope->fresh()?->state);
+
+        $this->actingAs($this->sender)
+            ->getJson($this->url($envelope))
+            ->assertOk()
+            ->assertJsonPath("deliveries.{$buyer->public_id}.resend_url", null)
+            ->assertJsonPath("deliveries.{$buyer->public_id}.needs_attention", false);
+
+        $this->actingAs($this->sender)
+            ->postJson($this->url($envelope, "/recipients/{$buyer->public_id}/resend-invitation"))
+            ->assertStatus(409)
+            ->assertJsonPath('error.details.reason', 'not_open');
     }
 
     public function test_the_alert_clears_when_the_address_is_no_longer_the_recipients_or_they_sign(): void

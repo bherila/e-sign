@@ -118,7 +118,12 @@ final readonly class InvitationResender
     {
         $envelope = $recipient->envelope;
 
-        if ($envelope === null || ! in_array($envelope->state, [EnvelopeState::Sent, EnvelopeState::InProgress], true)) {
+        // The deadline as well as the state: between `expires_at` and the expiry sweep the
+        // envelope still reads `sent`, but the state machine already refuses an acceptance, so
+        // an invitation then would be a link to something that cannot be signed.
+        if ($envelope === null
+            || ! in_array($envelope->state, [EnvelopeState::Sent, EnvelopeState::InProgress], true)
+            || ($envelope->expires_at !== null && ! $envelope->expires_at->isFuture())) {
             throw InvitationResendRefused::notOpen();
         }
 
