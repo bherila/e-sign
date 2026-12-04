@@ -199,8 +199,20 @@ final class FirmaErrorMap
             EnvelopeState::FinalizationFailed,
         ], true);
 
+        // A send or a cancel on a request that already ended says how it ended, as upstream
+        // does, so a client can tell "the counterparty said no" from "we withdrew it" without
+        // a second call. Every other refused move keeps the generic token.
+        $ended = in_array($exception->transition, ['send', 'cancel'], true)
+            ? match ($from) {
+                EnvelopeState::Declined => FirmaErrorCode::Declined,
+                EnvelopeState::Cancelled => FirmaErrorCode::AlreadyCancelled,
+                EnvelopeState::Expired => FirmaErrorCode::Expired,
+                default => null,
+            }
+        : null;
+
         return FirmaException::of(
-            $alreadySent ? FirmaErrorCode::AlreadySent : FirmaErrorCode::InvalidState,
+            $alreadySent ? FirmaErrorCode::AlreadySent : ($ended ?? FirmaErrorCode::InvalidState),
             $exception->getMessage(),
             ['transition' => $exception->transition, 'from' => $exception->from],
         );
