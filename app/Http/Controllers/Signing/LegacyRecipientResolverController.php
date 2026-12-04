@@ -24,6 +24,7 @@ use App\Http\Requests\Signing\ResolveLegacyRecipientRequest;
 use App\Http\Requests\Signing\VerifyLegacyRecipientRequest;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
@@ -155,23 +156,37 @@ class LegacyRecipientResolverController extends Controller
         EnvelopeRecipient $recipient,
     ): Response {
         try {
-            $this->otp->verify($recipient, OtpPurpose::LegacyResolve, $request->code(), $request);
+            $challenge = $this->otp->verify($recipient, OtpPurpose::LegacyResolve, $request->code(), $request);
 
-            if (! $this->isSignable($recipient)) {
-                throw GuestAccessDenied::recipientNotActive($recipient->state->value);
-            }
+            // Held in the order a contact correction takes them (envelope, then recipient), so
+            // a correction either commits first, burns this code and is seen here, or waits
+            // until the session below exists and then ends it with the rest.
+            [$envelope, $started] = DB::transaction(function () use ($recipient, $challenge, $request): array {
+                $envelope = Envelope::query()->whereKey($recipient->envelope_id)->lockForUpdate()->firstOrFail();
+                $locked = EnvelopeRecipient::query()->whereKey($recipient->getKey())->lockForUpdate()->firstOrFail();
 
-            $envelope = $recipient->envelope()->firstOrFail();
+                // The code went to the address on file when it was sent. A correction since
+                // then burned it, and the mailbox it proved is no longer this recipient's.
+                if ($challenge->newQuery()->whereKey($challenge->getKey())->whereNull('burned_at')->doesntExist()) {
+                    throw OtpRejected::noOpenChallenge();
+                }
 
-            // Minted and spent inside this request. The plaintext never reaches a page, a
-            // redirect, or a log; it exists to create the row the session points back at.
-            $issued = $this->invitations->issue($recipient);
-            $started = $this->sessions->start(
-                $issued->invitation->refresh(),
-                $request,
-                SigningVerification::LinkOtp,
-                $this->invitations,
-            );
+                if (! in_array($envelope->state, [EnvelopeState::Sent, EnvelopeState::InProgress], true)
+                    || $locked->state !== RecipientState::Active) {
+                    throw GuestAccessDenied::recipientNotActive($locked->state->value);
+                }
+
+                // Minted and spent inside this request. The plaintext never reaches a page, a
+                // redirect, or a log; it exists to create the row the session points back at.
+                $issued = $this->invitations->issue($locked);
+
+                return [$envelope, $this->sessions->start(
+                    $issued->invitation->refresh(),
+                    $request,
+                    SigningVerification::LinkOtp,
+                    $this->invitations,
+                )];
+            });
         } catch (OtpRejected) {
             // One message for every rejection: a wrong code, an expired one, and one that was
             // never issued because the address did not match must be indistinguishable.

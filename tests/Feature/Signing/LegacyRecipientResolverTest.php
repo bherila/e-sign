@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Signing;
 
+use App\Domain\Delivery\Events\RecipientContactCorrector;
 use App\Domain\Delivery\Mail\MailKind;
 use App\Domain\Delivery\Mail\Models\OutboundMail;
+use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Signing\Sessions\Models\RecipientInvitation;
 use App\Domain\Signing\Sessions\Models\SigningOtpChallenge;
 use App\Domain\Signing\Sessions\Models\SigningSession;
@@ -146,6 +148,42 @@ class LegacyRecipientResolverTest extends TestCase
         $wrong->assertStatus(422);
         $this->assertSame($never->getContent(), $wrong->getContent());
         $this->assertSame(0, SigningSession::query()->count());
+    }
+
+    /**
+     * The sender corrects the address after the code was checked but before the session
+     * exists. The code proved the old mailbox, which is no longer this recipient's, so no
+     * session may come of it: the correction burns the code and this request sees that under
+     * the same locks the correction takes.
+     */
+    public function test_a_code_answered_from_an_address_corrected_mid_request_starts_no_session(): void
+    {
+        $scenario = GuestSigningScenario::sent();
+        $recipient = $scenario->recipient();
+
+        $this->post('/signing/'.$recipient->public_id, ['email' => $recipient->email])->assertOk();
+        $code = $this->mailedCode();
+
+        $corrected = false;
+        SigningOtpChallenge::saved(function (SigningOtpChallenge $challenge) use ($recipient, &$corrected): void {
+            if ($corrected || $challenge->verified_at === null) {
+                return;
+            }
+            $corrected = true;
+            app(RecipientContactCorrector::class)->correct(
+                $recipient->fresh(), $recipient->name, 'corrected.signer@example.test', AuditActor::system('tests'),
+            );
+        });
+
+        $response = $this->post('/signing/'.$recipient->public_id.'/verify', ['code' => $code]);
+
+        $this->assertTrue($corrected, 'The correction ran between the code check and the session.');
+        $response->assertStatus(422);
+        $this->assertSame(0, SigningSession::query()->count());
+        $this->assertSame(0, RecipientInvitation::query()
+            ->where('recipient_id', $recipient->getKey())
+            ->whereNotNull('consumed_at')
+            ->count());
     }
 
     public function test_a_code_issued_for_the_legacy_flow_cannot_start_a_link_session(): void
