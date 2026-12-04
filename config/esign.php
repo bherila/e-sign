@@ -656,6 +656,8 @@ return [
 
         'max_source_bytes' => (int) env('ESIGN_DRAFTING_MAX_SOURCE_BYTES', 262_144),
         'max_value_bytes' => (int) env('ESIGN_DRAFTING_MAX_VALUE_BYTES', 4_096),
+        // The source with every value filled in and escaped, checked before it is built.
+        'max_expanded_bytes' => (int) env('ESIGN_DRAFTING_MAX_EXPANDED_BYTES', 1_048_576),
         'max_output_bytes' => (int) env('ESIGN_DRAFTING_MAX_OUTPUT_BYTES', 20_971_520),
 
         // The prlimit ceiling on any one file the engine writes.

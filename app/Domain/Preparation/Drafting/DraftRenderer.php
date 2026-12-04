@@ -53,44 +53,50 @@ final readonly class DraftRenderer
             $format,
             $values,
             (int) $this->config->get('esign.drafting.max_value_bytes', 4096),
+            (int) $this->config->get('esign.drafting.max_expanded_bytes', 1_048_576),
         );
 
         $engine = $format->engine();
         $this->assertAvailable($engine);
 
-        $bytes = match ($engine) {
-            DraftEngine::Pandoc => $this->sandbox->run(
-                [
-                    $this->binary(DraftEngine::Pandoc),
-                    '--sandbox',
-                    // Raw TeX, raw HTML and `{=latex}` blocks would let the Markdown carry
-                    // LaTeX straight through to pdfTeX; with them off it is all text.
-                    '--from=markdown-raw_tex-raw_html-raw_attribute',
-                    '--pdf-engine='.$this->binary(DraftEngine::Pdflatex),
-                    '--pdf-engine-opt=-no-shell-escape',
-                    '--output=draft.pdf',
-                    'draft.md',
-                ],
-                'draft.md',
-                $filled,
-                'draft.pdf',
-            ),
-            DraftEngine::Pdflatex => $this->sandbox->run(
-                [
-                    $this->binary(DraftEngine::Pdflatex),
-                    '-no-shell-escape',
-                    '-interaction=nonstopmode',
-                    '-halt-on-error',
-                    '-file-line-error',
-                    'draft.tex',
-                ],
+        $pdflatex = [
+            'command' => [
+                $this->binary(DraftEngine::Pdflatex),
+                '-no-shell-escape',
+                '-interaction=nonstopmode',
+                '-halt-on-error',
+                '-file-line-error',
                 'draft.tex',
-                $filled,
-                'draft.pdf',
-                'draft.log',
-                // Twice, so references, page totals and a table of contents are resolved.
-                max(1, (int) $this->config->get('esign.drafting.latex_passes', 2)),
-            ),
+            ],
+            'log' => 'draft.log',
+            // Twice, so references, page totals and a table of contents are resolved.
+            'passes' => max(1, (int) $this->config->get('esign.drafting.latex_passes', 2)),
+        ];
+
+        $bytes = match ($engine) {
+            // Pandoc writes LaTeX and nothing else; pdfTeX makes the PDF as for a LaTeX draft.
+            // Not `pandoc --output=draft.pdf`: producing a PDF itself, Pandoc fetches every image
+            // a Markdown source names (a URL, or any path the application can read) before pdfTeX
+            // runs, and `--sandbox` does not cover that step. Written as LaTeX, an image is an
+            // `\includegraphics` that pdfTeX opens under the same paranoid file rules as any
+            // other file, so a URL or a path outside the render directory is an error.
+            DraftEngine::Pandoc => $this->sandbox->run('draft.md', $filled, [
+                [
+                    'command' => [
+                        $this->binary(DraftEngine::Pandoc),
+                        '--sandbox',
+                        // Raw TeX, raw HTML and `{=latex}` blocks would let the Markdown carry
+                        // LaTeX straight through to pdfTeX; with them off it is all text.
+                        '--from=markdown-raw_tex-raw_html-raw_attribute',
+                        '--to=latex',
+                        '--standalone',
+                        '--output=draft.tex',
+                        'draft.md',
+                    ],
+                ],
+                $pdflatex,
+            ], 'draft.pdf'),
+            DraftEngine::Pdflatex => $this->sandbox->run('draft.tex', $filled, [$pdflatex], 'draft.pdf'),
         };
 
         return new RenderedDraft($bytes, $format, $engine);

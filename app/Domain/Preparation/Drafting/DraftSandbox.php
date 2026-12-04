@@ -43,22 +43,31 @@ final readonly class DraftSandbox
     ) {}
 
     /**
-     * @param  list<string>  $command  The engine's argv; the binary is an absolute path.
      * @param  string  $sourceName  The file name the source is written to.
-     * @param  string  $outputName  The file name the engine writes its PDF to.
-     * @param  string|null  $logName  The engine's log, read for its first errors on failure.
+     * @param  list<array{command: list<string>, log?: string|null, passes?: int}>  $steps  Run in
+     *                                                                                      order, each
+     *                                                                                      in the same
+     *                                                                                      directory and
+     *                                                                                      under the same
+     *                                                                                      confinement.
+     *                                                                                      The binary is
+     *                                                                                      an absolute
+     *                                                                                      path.
+     * @param  string  $outputName  The file name the last step writes its PDF to.
      *
      * @throws DraftRenderFailed
      */
-    public function run(array $command, string $sourceName, string $source, string $outputName, ?string $logName = null, int $passes = 1): string
+    public function run(string $sourceName, string $source, array $steps, string $outputName): string
     {
         $dir = $this->makeDirectory();
 
         try {
             file_put_contents($dir.'/'.$sourceName, $source);
 
-            for ($pass = 1; $pass <= max(1, $passes); $pass++) {
-                $this->runOnce($dir, $command, $logName);
+            foreach ($steps as $step) {
+                for ($pass = 1; $pass <= max(1, $step['passes'] ?? 1); $pass++) {
+                    $this->runOnce($dir, $step['command'], $step['log'] ?? null);
+                }
             }
 
             return $this->output($dir.'/'.$outputName);

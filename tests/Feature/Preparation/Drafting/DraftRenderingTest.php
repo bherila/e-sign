@@ -132,6 +132,35 @@ final class DraftRenderingTest extends TestCase
         }
     }
 
+    public function test_a_markdown_image_is_neither_fetched_nor_read_from_outside(): void
+    {
+        $hits = $this->outside.'/hits';
+        file_put_contents($this->outside.'/router.php', '<?php file_put_contents('.var_export($hits, true).', $_SERVER["REQUEST_URI"]."\n", FILE_APPEND); return false;');
+        copy(base_path('public/favicon.ico'), $this->outside.'/x.png');
+        $port = random_int(20_000, 40_000);
+        $server = proc_open([PHP_BINARY, '-S', '127.0.0.1:'.$port, '-t', $this->outside, $this->outside.'/router.php'], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+        usleep(300_000);
+
+        // The server answers and records, so a quiet log below means nothing asked.
+        @file_get_contents('http://127.0.0.1:'.$port.'/probe');
+        $this->assertSame("/probe\n", @file_get_contents($hits), 'The recording server did not start.');
+
+        try {
+            foreach (['http://127.0.0.1:'.$port.'/x.png', $this->outside.'/x.png'] as $image) {
+                try {
+                    $this->renderer()->render(DraftFormat::Markdown, "# Images\n\n![leak](".$image.")\n", []);
+                    $this->fail('Expected '.$image.' to be refused.');
+                } catch (DraftRenderFailed $e) {
+                    $this->assertSame(DraftRenderFailed::RENDER_FAILED, $e->reason);
+                }
+            }
+        } finally {
+            is_resource($server) && proc_terminate($server);
+        }
+
+        $this->assertSame("/probe\n", file_get_contents($hits), 'Nothing fetched the image URL.');
+    }
+
     public function test_an_error_in_the_source_names_the_line(): void
     {
         try {

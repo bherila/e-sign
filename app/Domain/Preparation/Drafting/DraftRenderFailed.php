@@ -25,7 +25,10 @@ final class DraftRenderFailed extends RuntimeException
     /** A value is too long, or holds a control character. */
     public const VALUE_INVALID = 'value_invalid';
 
-    /** The source is larger than `esign.drafting.max_source_bytes`. */
+    /** A placeholder is somewhere its value cannot be escaped exactly (Markdown YAML metadata). */
+    public const PLACEHOLDER_UNSUPPORTED = 'placeholder_unsupported';
+
+    /** The source is larger than `esign.drafting.max_source_bytes`, or would be once filled in. */
     public const SOURCE_TOO_LARGE = 'source_too_large';
 
     /** The engine for this format is not installed, or drafting is switched off. */

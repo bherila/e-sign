@@ -88,6 +88,62 @@ final class DraftVariablesTest extends TestCase
         }
     }
 
+    public function test_the_filled_in_size_is_bounded_before_it_is_built(): void
+    {
+        // 100 placeholders and a 64-byte value that escaping makes 1,024 bytes: about 100 KiB.
+        $source = str_repeat('{{a}}', 100);
+
+        try {
+            DraftVariables::substitute($source, DraftFormat::Latex, ['a' => str_repeat('\\', 64)], 4096, 50_000);
+            $this->fail('Expected a refusal.');
+        } catch (DraftRenderFailed $e) {
+            $this->assertSame(DraftRenderFailed::SOURCE_TOO_LARGE, $e->reason);
+        }
+
+        $this->assertSame(102_400, strlen(DraftVariables::substitute($source, DraftFormat::Latex, ['a' => str_repeat('\\', 64)], 4096, 102_400)));
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function metadataPlaceholders(): array
+    {
+        return [
+            'at the top' => ["---\ntitle: {{ title }}\n---\n\nBody\n"],
+            'closed with dots' => ["---\ntitle: x\nauthor: \"{{ title }}\"\n...\nBody\n"],
+            'after a blank line' => ["Intro\n\n---\nsubtitle: {{ title }}\n---\n"],
+            'CRLF' => ["---\r\ntitle: {{ title }}\r\n---\r\n"],
+        ];
+    }
+
+    #[DataProvider('metadataPlaceholders')]
+    public function test_a_placeholder_in_markdown_yaml_metadata_is_refused(string $source): void
+    {
+        try {
+            DraftVariables::substitute($source, DraftFormat::Markdown, ['title' => 'Acme: Inc.'], 100);
+            $this->fail('Expected a refusal.');
+        } catch (DraftRenderFailed $e) {
+            $this->assertSame(DraftRenderFailed::PLACEHOLDER_UNSUPPORTED, $e->reason);
+            $this->assertSame(['variables' => ['title']], $e->details);
+        }
+    }
+
+    public function test_horizontal_rules_and_latex_are_not_metadata(): void
+    {
+        $this->assertSame(
+            "Intro\n\n---\n\nAcme\\: Inc\\.\n\n---\n",
+            DraftVariables::substitute("Intro\n\n---\n\n{{ title }}\n\n---\n", DraftFormat::Markdown, ['title' => 'Acme: Inc.'], 100),
+        );
+        $this->assertSame(
+            "---\ntitle: Fixed\n---\n\n# Acme\\: Inc\\.\n",
+            DraftVariables::substitute("---\ntitle: Fixed\n---\n\n# {{ title }}\n", DraftFormat::Markdown, ['title' => 'Acme: Inc.'], 100),
+        );
+        $this->assertSame(
+            "---\nAcme: Inc.\n---\n",
+            DraftVariables::substitute("---\n{{ title }}\n---\n", DraftFormat::Latex, ['title' => 'Acme: Inc.'], 100),
+        );
+    }
+
     public function test_latex_specials_become_text_and_nothing_is_escaped_twice(): void
     {
         $this->assertSame(

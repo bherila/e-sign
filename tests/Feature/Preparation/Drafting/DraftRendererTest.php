@@ -89,9 +89,11 @@ final class DraftRendererTest extends TestCase
         $this->assertSame([], glob($this->work.'/*') ?: [], 'The render directory is removed.');
     }
 
-    public function test_markdown_runs_pandoc_sandboxed_with_raw_tex_off(): void
+    public function test_markdown_runs_pandoc_to_latex_then_pdftex_never_pandocs_own_pdf(): void
     {
-        Process::fake(function (PendingProcess $process) {
+        $commands = [];
+        Process::fake(function (PendingProcess $process) use (&$commands) {
+            $commands[] = (array) $process->command;
             file_put_contents($process->path.'/draft.pdf', '%PDF-1.7 md');
 
             return Process::result();
@@ -99,17 +101,21 @@ final class DraftRendererTest extends TestCase
 
         $this->renderer()->render(DraftFormat::Markdown, '# {{ title }}', ['title' => 'Terms']);
 
-        Process::assertRanTimes(function (PendingProcess $process): bool {
-            $argv = (array) $process->command;
-            $pandoc = array_search('--sandbox', $argv, true);
-            $this->assertIsInt($pandoc);
-            $this->assertSame('/usr/bin/true', $argv[$pandoc - 1]);
-            $this->assertContains('--from=markdown-raw_tex-raw_html-raw_attribute', $argv);
-            $this->assertContains('--pdf-engine=/usr/bin/true', $argv);
-            $this->assertContains('--pdf-engine-opt=-no-shell-escape', $argv);
+        $this->assertCount(3, $commands, 'Pandoc once, then pdfTeX twice.');
 
-            return true;
-        }, 1);
+        $pandoc = $commands[0];
+        $at = array_search('--sandbox', $pandoc, true);
+        $this->assertIsInt($at);
+        $this->assertSame(
+            ['/usr/bin/true', '--sandbox', '--from=markdown-raw_tex-raw_html-raw_attribute', '--to=latex', '--standalone', '--output=draft.tex', 'draft.md'],
+            array_slice($pandoc, $at - 1),
+        );
+        $this->assertEmpty(array_filter($pandoc, static fn (string $a): bool => str_starts_with($a, '--pdf-engine')));
+        $this->assertContains('openin_any=p', $pandoc, 'Pandoc runs inside the same confinement.');
+
+        foreach ([$commands[1], $commands[2]] as $pdftex) {
+            $this->assertSame(['-no-shell-escape', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error', 'draft.tex'], array_slice($pdftex, -5));
+        }
     }
 
     public function test_without_prlimit_the_engine_runs_directly_under_the_deadline(): void

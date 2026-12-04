@@ -18,10 +18,14 @@ What renders is only what is installed. If a format's engine is missing, that fo
 
 | Format | Engine | Command |
 | --- | --- | --- |
-| Markdown | Pandoc, with pdfTeX for the PDF | `pandoc --sandbox --from=markdown-raw_tex-raw_html-raw_attribute --pdf-engine=<pdflatex> --pdf-engine-opt=-no-shell-escape` |
+| Markdown | Pandoc to LaTeX, then pdfTeX as below | `pandoc --sandbox --from=markdown-raw_tex-raw_html-raw_attribute --to=latex --standalone` |
 | LaTeX | pdfTeX (`pdflatex`) | `pdflatex -no-shell-escape -interaction=nonstopmode -halt-on-error -file-line-error`, run twice (`ESIGN_DRAFTING_LATEX_PASSES`) so references and page totals resolve |
 
 In Markdown, raw TeX, raw HTML and `{=latex}` blocks are switched off. A Markdown draft is text and Pandoc's own markup, and nothing in it reaches pdfTeX as LaTeX. A Markdown draft needs LaTeX only through Pandoc's own template; anyone who wants LaTeX writes a LaTeX draft.
+
+Pandoc writes LaTeX, never the PDF itself. When Pandoc produces a PDF, it fetches every image a Markdown source names before pdfTeX runs, and `--sandbox` does not cover that step. Those images can be a URL, or any file the application can read. Written as LaTeX, an image is an `\includegraphics` that pdfTeX opens under the paranoid file rules below. A URL or a path outside the render directory is then a render error, and nothing is fetched or read.
+
+Images are therefore not supported in either format. The render directory holds only the source, so there is nothing for an image to point at.
 
 Left out on purpose:
 
@@ -45,10 +49,16 @@ A placeholder is `{{ name }}`. The spaces are optional. `name` is a lowercase le
   - A value is at most `ESIGN_DRAFTING_MAX_VALUE_BYTES` (4 KiB).
   - A value must be valid UTF-8 with no control characters other than line breaks and tabs.
   - A draft is at most `ESIGN_DRAFTING_MAX_SOURCE_BYTES` (256 KiB).
+  - With every value filled in and escaped, it is at most `ESIGN_DRAFTING_MAX_EXPANDED_BYTES` (1 MiB). This is checked before the filled-in text is built. Without it, a short draft repeating one placeholder with a long value could grow to gigabytes in the application's own process.
 
 Placeholders are matched anywhere in the source, including LaTeX's own braces. `{{x}}` with a bare name inside is a placeholder; anything else between double braces is left alone. If LaTeX really needs `{{name}}`, write `{ {name} }`.
 
-In a Markdown YAML header, do not put a placeholder inside double quotes. The escaping is Markdown's, and YAML would read `\,` inside double quotes as an invalid escape. Unquoted values are read as Markdown and come out right.
+A placeholder inside a Markdown YAML metadata block (the `---` lines at the top) is refused with `placeholder_unsupported`. Values are escaped as Markdown, and YAML is a different language:
+
+- `Acme: Inc.` is still a mapping in a plain YAML scalar;
+- `\,` is an invalid escape inside double quotes.
+
+No single escaping is right for every way a YAML value can be written. Put the variable in the body instead, for example as a `#` heading, where its escaping is exact.
 
 ## The sandbox
 
@@ -82,7 +92,8 @@ What the sandbox does not do:
 | `variables_missing` | A placeholder has no value | `variables` |
 | `variables_unknown` | A value has no placeholder | `variables` |
 | `value_invalid` | A value is too long, not UTF-8, or holds a control character | `variable` |
-| `source_too_large` | The draft is over the limit | |
+| `placeholder_unsupported` | A placeholder is in Markdown YAML metadata | `variables` |
+| `source_too_large` | The draft is over the limit, or would be once filled in | |
 | `engine_unavailable` | Drafting is off, or the format's engine is not installed | `engine` |
 | `render_failed` | The engine reported an error in the source | `errors` |
 | `timed_out` | The engine ran past the deadline | |
