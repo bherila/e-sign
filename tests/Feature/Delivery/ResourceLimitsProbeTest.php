@@ -34,8 +34,8 @@ class ResourceLimitsProbeTest extends TestCase
     {
         config()->set('esign.cpanel.min_memory_bytes', 256 * 1024 * 1024);
         config()->set('esign.cpanel.min_execution_seconds', 60);
-        ini_set('memory_limit', '512M');
-        ini_set('max_execution_time', '120');
+        $this->limit('memory_limit', self::roomyMegabytes().'M');
+        $this->limit('max_execution_time', '120');
 
         $result = $this->app->make(ResourceLimitsProbe::class)->check();
 
@@ -46,8 +46,8 @@ class ResourceLimitsProbeTest extends TestCase
     {
         config()->set('esign.cpanel.min_memory_bytes', 256 * 1024 * 1024);
         config()->set('esign.cpanel.min_execution_seconds', 60);
-        ini_set('memory_limit', '-1');
-        ini_set('max_execution_time', '0');
+        $this->limit('memory_limit', '-1');
+        $this->limit('max_execution_time', '0');
 
         $result = $this->app->make(ResourceLimitsProbe::class)->check();
 
@@ -56,10 +56,13 @@ class ResourceLimitsProbeTest extends TestCase
 
     public function test_fails_when_memory_limit_is_below_the_minimum(): void
     {
-        config()->set('esign.cpanel.min_memory_bytes', 512 * 1024 * 1024);
+        // The limit is raised rather than lowered (see roomyMegabytes()), so the minimum is set
+        // above it.
+        $limitMegabytes = self::roomyMegabytes();
+        config()->set('esign.cpanel.min_memory_bytes', ($limitMegabytes + 256) * 1024 * 1024);
         config()->set('esign.cpanel.min_execution_seconds', 60);
-        ini_set('memory_limit', '128M');
-        ini_set('max_execution_time', '120');
+        $this->limit('memory_limit', $limitMegabytes.'M');
+        $this->limit('max_execution_time', '120');
 
         $result = $this->app->make(ResourceLimitsProbe::class)->check();
 
@@ -70,11 +73,26 @@ class ResourceLimitsProbeTest extends TestCase
     {
         config()->set('esign.cpanel.min_memory_bytes', 64 * 1024 * 1024);
         config()->set('esign.cpanel.min_execution_seconds', 300);
-        ini_set('memory_limit', '512M');
-        ini_set('max_execution_time', '30');
+        $this->limit('memory_limit', self::roomyMegabytes().'M');
+        $this->limit('max_execution_time', '30');
 
         $result = $this->app->make(ResourceLimitsProbe::class)->check();
 
         $this->assertSame(HealthStatus::Fail, $result->status);
+    }
+
+    /**
+     * A memory limit PHP will accept now. It refuses one below what the process already uses,
+     * and a long suite run can be using hundreds of megabytes by the time these tests run.
+     */
+    private static function roomyMegabytes(): int
+    {
+        return max(512, intdiv(memory_get_usage(true), 1024 * 1024) * 2);
+    }
+
+    /** Set a limit and fail loudly if PHP refused it, rather than probing the old value. */
+    private function limit(string $directive, string $value): void
+    {
+        $this->assertNotFalse(ini_set($directive, $value), "PHP refused {$directive}={$value}.");
     }
 }

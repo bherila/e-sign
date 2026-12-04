@@ -50,12 +50,39 @@ class WorkBoundedCommandTest extends TestCase
             '--max-jobs' => 10,
             '--lease-ttl' => 60,
             '--heartbeat' => 1,
+            // queue:work runs in this process, which a long suite run can take past the 128 MB
+            // default; a cron tick's fresh process never starts near it.
+            '--memory' => 4096,
         ])->assertSuccessful();
 
         $this->assertTrue(Cache::get($cacheKey), 'the queued job should actually have run');
         $this->assertDatabaseCount('jobs', 0);
 
         // The lease is released on a clean exit, so a subsequent tick can acquire it immediately.
+        $this->assertDatabaseCount('worker_leases', 0);
+    }
+
+    public function test_past_its_memory_ceiling_the_worker_stops_after_the_job_it_ran(): void
+    {
+        config(['queue.default' => 'database']);
+
+        $first = 'test-recording-job-'.Str::uuid();
+        $second = 'test-recording-job-'.Str::uuid();
+        RecordingQueueJob::dispatch($first)->onConnection('database')->onQueue('default');
+        RecordingQueueJob::dispatch($second)->onConnection('database')->onQueue('default');
+
+        // Any running PHP process is past 1 MB, so the ceiling is reached after the first job.
+        $this->artisan('esign:queue:work-bounded', [
+            '--max-time' => 5,
+            '--max-jobs' => 10,
+            '--lease-ttl' => 60,
+            '--heartbeat' => 1,
+            '--memory' => 1,
+        ])->assertExitCode(12);
+
+        $this->assertTrue(Cache::get($first), 'the job it had started still finished');
+        $this->assertNull(Cache::get($second), 'no job was started past the ceiling');
+        $this->assertDatabaseCount('jobs', 1);
         $this->assertDatabaseCount('worker_leases', 0);
     }
 
