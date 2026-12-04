@@ -42,9 +42,17 @@ export function variableLabel(name: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+/**
+ * A variable's value as entered, or ''. An own-property read: a variable may be named
+ * `constructor` or `toString`, which a plain lookup would find on Object's prototype.
+ */
+export function valueOf(values: Record<string, string>, name: string): string {
+  return Object.hasOwn(values, name) ? (values[name] ?? '') : '';
+}
+
 /** Only the values the source uses, so a stale input from an earlier edit is never sent. */
 export function valuesFor(names: string[], values: Record<string, string>): Record<string, string> {
-  return Object.fromEntries(names.map((name) => [name, values[name] ?? '']));
+  return Object.fromEntries(names.map((name) => [name, valueOf(values, name)]));
 }
 
 /**

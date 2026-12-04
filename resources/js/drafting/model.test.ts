@@ -1,4 +1,4 @@
-import { draftVariables, engineErrors, valuesFor, variableLabel } from './model';
+import { draftVariables, engineErrors, valueOf, valuesFor, variableLabel } from './model';
 
 describe('draftVariables', () => {
   it('lists each name once in order of first use', () => {
@@ -7,6 +7,15 @@ describe('draftVariables', () => {
 
   it('ignores anything between double braces that is not a bare lowercase name', () => {
     expect(draftVariables('\\textbf{{\\large x}} {{ Client }} {{ 9a }} {{ a-b }} {{}}')).toEqual([]);
+  });
+});
+
+describe('valueOf', () => {
+  it('reads only what was entered, never Object.prototype', () => {
+    expect(valueOf({}, 'constructor')).toBe('');
+    expect(valueOf({}, 'to_string')).toBe('');
+    expect(valueOf({ constructor: 'Acme' }, 'constructor')).toBe('Acme');
+    expect(valuesFor(['constructor', 'valueOf'], {})).toEqual({ constructor: '', valueOf: '' });
   });
 });
 

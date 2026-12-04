@@ -95,6 +95,14 @@ return Application::configure(basePath: dirname(__DIR__))
         // to refuse.
         $middleware->prepend([SecurityHeaders::class, FirmaRequestSizeLimit::class]);
 
+        // A draft's source and its values are text whose edges matter: four leading spaces
+        // open a Markdown code block, and a value's leading spaces and line breaks are kept on
+        // purpose (docs/preparation/drafting.md). The drafting routes trim what should be
+        // trimmed, a draft's name and an agreement's title, themselves.
+        $middleware->trimStrings(except: [
+            static fn (Request $request): bool => $request->is('workspaces/*/drafts', 'workspaces/*/drafts/*'),
+        ]);
+
         // Empty by default, which is exactly today's behaviour: with no proxy trusted,
         // `$request->ip()` is REMOTE_ADDR and an `X-Forwarded-For` header cannot move a rate
         // limiter key, a health allowlist decision, or an evidence record. What was missing

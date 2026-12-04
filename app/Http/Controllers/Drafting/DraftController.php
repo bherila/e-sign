@@ -162,6 +162,7 @@ class DraftController extends Controller
         if ($document->status === DocumentStatus::PreflightFailed) {
             return response()->json([
                 'message' => 'The rendered PDF was not accepted for preparation.',
+                'errors' => $document->rejectionFindings(),
                 'document' => $resource,
             ], 422);
         }

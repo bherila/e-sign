@@ -54,7 +54,7 @@ class DocumentController extends Controller
         if ($document->status === DocumentStatus::PreflightFailed) {
             return response()->json([
                 'message' => 'The PDF was not accepted for preparation.',
-                'errors' => $this->rejectionMessages($document),
+                'errors' => $document->rejectionFindings(),
                 'document' => (new DocumentResource($document))->toArray($request),
             ], 422);
         }
@@ -70,21 +70,5 @@ class DocumentController extends Controller
         $document->load(['revisions', 'workspace', 'uploader']);
 
         return (new DocumentResource($document))->response($request);
-    }
-
-    /**
-     * @return array<int, array<string, mixed>>
-     */
-    private function rejectionMessages(Document $document): array
-    {
-        /** @var array<string, mixed> $report */
-        $report = $document->preflight_report ?? [];
-        /** @var array<int, array<string, mixed>> $findings */
-        $findings = $report['findings'] ?? [];
-
-        return array_values(array_filter(
-            $findings,
-            static fn (array $finding): bool => ($finding['severity'] ?? null) === 'reject',
-        ));
     }
 }

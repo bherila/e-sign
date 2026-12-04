@@ -16,7 +16,7 @@ On **New agreement**, when drafting is switched on and an engine is installed, t
 
 1. **Start from** a saved draft, or a new one. A draft can be saved to the workspace ("Save as a draft", then "Save changes"), so the same text can be reused.
 2. **Write the source.** Every `{{ name }}` in it becomes an input under **Variables**.
-3. **Preview PDF** renders it with the values given and shows the result. Nothing is kept.
+3. **Preview PDF** renders it with the values given and shows the result, with a link to download it. Nothing is kept. The pages are drawn with the application's own PDF.js, as in the field editor. The browser's PDF viewer cannot be used: the CSP's `object-src 'none'` turns it off.
 4. **Render and place fields** renders it into a document through the same intake as an upload. Then the flow is exactly the upload's: a one-off template, the field editor, and back to enter who the parties are.
 
 If a saved draft has not been changed, it is rendered by its id, so the document's audit trail names it. If it was edited and not saved, it is rendered from the text on screen, and the audit trail names no draft.
@@ -31,13 +31,14 @@ Each route is under `/workspaces/{workspace}`, in `routes/drafting.php`. Every r
 | `POST /drafts`, `PATCH /drafts/{draft}`, `DELETE /drafts/{draft}` | `createTemplates` | Save, change and delete a draft (`name`, `format`, `source`). Deleting is soft, and a document made from the draft is untouched. |
 | `GET /drafts/{draft}` | `view` | One draft, with `variables` |
 | `POST /drafts/preview` | `createEnvelopes` | The rendered PDF, inline. Nothing is stored. |
-| `POST /drafts/render` | `createEnvelopes` | Renders and takes the PDF in as a document. Answers like an upload: `201` with the document, or `422` with the preflight's reasons. |
+| `POST /drafts/render` | `createEnvelopes` | Renders and takes the PDF in as a document. Answers like an upload: `201` with the document, or `422` with the preflight's refusing findings as `errors`. |
 
 - **Inputs to preview and render.** Either `draft_id` (a saved draft, as stored) or `format` and `source`, never both, plus `values` (an object of strings) and, for render, `title`.
 - **A refusal** is `{message, code, details}`, where `code` is one of the reasons under [Errors](#errors).
   - `engine_unavailable` is `503`, because it is the deployment's doing.
   - Every other reason is `422`.
 - **Throttling.** Both routes run an engine inside the request, so they share the upload throttle.
+- **Whitespace is kept.** The global `TrimStrings` middleware skips the drafting routes. Four leading spaces open a Markdown code block, and a value's own leading spaces and line breaks are kept on purpose. A draft's name and a document's title are trimmed by the routes themselves.
 
 **Audit.** These events are recorded:
 

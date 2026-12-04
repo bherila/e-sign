@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 
+import DraftPreview from '@/components/agreements/DraftPreview';
 import PartiesEditor from '@/components/parties/PartiesEditor';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -14,12 +15,13 @@ import {
   engineErrors,
   FORMAT_LABELS,
   previewDraft,
+  valueOf,
   valuesFor,
   variableLabel,
 } from '@/drafting/model';
 import { failureText, type OneOffUrls, startOneOff } from '@/lib/oneOff';
 import { RequestError, requestJson } from '@/lib/requestJson';
-import type { UploadedDocument } from '@/lib/uploadDocuments';
+import { findingMessages, type UploadedDocument } from '@/lib/uploadDocuments';
 import { newParty, type Party, partyProblems } from '@/parties/parties';
 
 export interface DraftSourceUrls extends OneOffUrls {
@@ -68,7 +70,7 @@ export default function DraftSource({ urls, formats }: DraftSourceProps) {
   const [values, setValues] = useState<Record<string, string>>({});
   const [title, setTitle] = useState('');
   const [parties, setParties] = useState<Party[]>(() => [{ ...newParty([]), id: 'signer', role: 'Signer' }]);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ data: Uint8Array; url: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<{ message: string; lines: string[] } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -91,8 +93,8 @@ export default function DraftSource({ urls, formats }: DraftSourceProps) {
   }, [urls.drafts, formats]);
 
   useEffect(() => () => {
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-  }, [previewUrl]);
+    if (preview) URL.revokeObjectURL(preview.url);
+  }, [preview]);
 
   const saved = drafts?.find((draft) => draft.id === savedId) ?? null;
   const dirty = saved === null || saved.name !== name.trim() || saved.format !== format || saved.source !== source;
@@ -103,7 +105,9 @@ export default function DraftSource({ urls, formats }: DraftSourceProps) {
     setBusy(null);
     setError({
       message: failureText(failure, fallback),
-      lines: failure instanceof RequestError ? engineErrors(failure.details) : [],
+      // The engine's error lines when the source failed; the preflight's reasons when the PDF
+      // rendered but intake refused it, as an upload shows them.
+      lines: failure instanceof RequestError ? [...engineErrors(failure.details), ...findingMessages(failure.details.findings)] : [],
     });
   }
 
@@ -148,13 +152,13 @@ export default function DraftSource({ urls, formats }: DraftSourceProps) {
     }
   }
 
-  async function preview(): Promise<void> {
+  async function showPreview(): Promise<void> {
     setError(null);
     setBusy('Rendering the preview…');
 
     try {
       const blob = await previewDraft(urls.draftsPreview, input, valuesFor(variables, values));
-      setPreviewUrl(URL.createObjectURL(blob));
+      setPreview({ data: new Uint8Array(await blob.arrayBuffer()), url: URL.createObjectURL(blob) });
       setBusy(null);
     } catch (failure) {
       fail(failure, 'The preview could not be rendered.');
@@ -166,7 +170,7 @@ export default function DraftSource({ urls, formats }: DraftSourceProps) {
 
     const problems = [
       ...(title.trim() === '' ? ['Give the agreement a title.'] : []),
-      ...variables.filter((variable) => (values[variable] ?? '').trim() === '').map((variable) => `Fill in ${variableLabel(variable)}.`),
+      ...variables.filter((variable) => valueOf(values, variable).trim() === '').map((variable) => `Fill in ${variableLabel(variable)}.`),
       ...partyProblems(parties, { requireContacts: false }),
     ];
 
@@ -279,7 +283,7 @@ export default function DraftSource({ urls, formats }: DraftSourceProps) {
                 <Textarea
                   rows={1}
                   className='min-h-9'
-                  value={values[variable] ?? ''}
+                  value={valueOf(values, variable)}
                   onChange={(event) => setValues((current) => ({ ...current, [variable]: event.target.value }))}
                 />
               </label>
@@ -287,15 +291,15 @@ export default function DraftSource({ urls, formats }: DraftSourceProps) {
           </div>
         )}
         <div>
-          <Button type='button' variant='outline' disabled={busy !== null} onClick={() => void preview()}>
+          <Button type='button' variant='outline' disabled={busy !== null} onClick={() => void showPreview()}>
             Preview PDF
           </Button>
         </div>
-        {previewUrl ? (
+        {preview ? (
           <div className='grid gap-1'>
-            <iframe title='Preview of the rendered draft' src={previewUrl} className='h-[36rem] w-full rounded-md border' />
-            <a href={previewUrl} target='_blank' rel='noreferrer' className='text-sm underline underline-offset-4'>
-              Open the preview in a new tab
+            <DraftPreview data={preview.data} />
+            <a href={preview.url} download={`${(title.trim() || name.trim() || 'draft').replace(/[\\/:*?"<>|]+/g, '-')} (preview).pdf`} className='text-sm underline underline-offset-4'>
+              Download the preview
             </a>
           </div>
         ) : null}

@@ -6,6 +6,10 @@ import DraftSource, { type DraftSourceUrls } from './DraftSource';
 
 jest.mock('@/lib/navigate', () => ({ navigate: jest.fn() }));
 
+// PDF.js needs a real canvas and worker; the preview's own contract is what it is handed.
+const loadPdf = jest.fn();
+jest.mock('@/components/editor/pdfjs', () => ({ loadPdf: (...args: unknown[]) => loadPdf(...args) }));
+
 /**
  * Writing the document instead of uploading it, against a mocked server: the variables the
  * source names become inputs, a saved draft unchanged is rendered by its id, an edited one by
@@ -42,7 +46,13 @@ type Handler = (url: string, init?: RequestInit) => { status: number; body: unkn
 function mockFetch(handler: Handler): jest.Mock {
   const mock = jest.fn(async (input: string, init?: RequestInit) => {
     const { status, body } = handler(input, init);
-    return { ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(body), json: async () => body };
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      text: async () => JSON.stringify(body),
+      json: async () => body,
+      blob: async () => ({ arrayBuffer: async () => (body instanceof Uint8Array ? body.buffer : new ArrayBuffer(0)) }),
+    };
   });
   globalThis.fetch = mock as unknown as typeof fetch;
   return mock;
@@ -145,6 +155,62 @@ describe('DraftSource', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }));
 
     expect(await screen.findByText(/Emergency stop/)).toBeInTheDocument();
+  });
+
+  it('draws the preview with PDF.js, not the browser’s PDF viewer, and offers it as a download', async () => {
+    const pdfBytes = Uint8Array.from('%PDF-1.7 synthetic', (char) => char.charCodeAt(0));
+    const renderPage = jest.fn(async () => undefined);
+    loadPdf.mockResolvedValue({ pageCount: 2, pageSize: async () => ({ width: 612, height: 792 }), renderPage, destroy: jest.fn(async () => undefined) });
+    URL.createObjectURL = jest.fn(() => 'blob:preview');
+    URL.revokeObjectURL = jest.fn();
+    mockFetch((url) => (url === '/w/drafts/preview' ? { status: 200, body: pdfBytes } : { status: 200, body: { drafts: [] } }));
+
+    render(<DraftSource urls={urls} formats={['markdown']} />);
+    fill('Markdown source', 'Hello');
+    fill('Agreement title', 'Acme engagement');
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }));
+
+    expect(await screen.findByRole('img', { name: 'Page 2' })).toBeInTheDocument();
+    expect(document.querySelector('iframe')).toBeNull();
+    expect(Array.from(loadPdf.mock.calls[0]?.[0] as Uint8Array)).toEqual(Array.from(pdfBytes));
+    await waitFor(() => expect(renderPage).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('link', { name: 'Download the preview' })).toHaveAttribute('download', 'Acme engagement (preview).pdf');
+  });
+
+  it('asks for a variable named like an Object method instead of failing', async () => {
+    const fetch = mockFetch(() => ({ status: 200, body: { drafts: [] } }));
+
+    render(<DraftSource urls={urls} formats={['markdown']} />);
+    fill('Markdown source', 'Made by {{ constructor }}');
+    fill('Agreement title', 'Acme');
+    fireEvent.click(screen.getByRole('button', { name: 'Render and place fields' }));
+
+    expect(await screen.findByText(/Fill in Constructor\./)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Constructor/)).toHaveValue('');
+    expect(fetch.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === 'POST')).toHaveLength(0);
+  });
+
+  it('shows the preflight’s reasons when the rendered PDF is refused', async () => {
+    mockFetch((url) =>
+      url === '/w/drafts/render'
+        ? {
+            status: 422,
+            body: {
+              message: 'The rendered PDF was not accepted for preparation.',
+              errors: [{ code: 'page_count_exceeded', severity: 'reject', message: 'The PDF has 600 pages; the limit is 500.' }],
+              document: { id: 'DOC2', status: 'preflight_failed' },
+            },
+          }
+        : { status: 200, body: { drafts: [] } },
+    );
+
+    render(<DraftSource urls={urls} formats={['markdown']} />);
+    fill('Markdown source', 'Hello');
+    fill('Agreement title', 'Acme');
+    fireEvent.click(screen.getByRole('button', { name: 'Render and place fields' }));
+
+    expect(await screen.findByText('The rendered PDF was not accepted for preparation.')).toBeInTheDocument();
+    expect(screen.getByText('The PDF has 600 pages; the limit is 500.')).toBeInTheDocument();
   });
 
   it('saves a new draft and then offers to save changes to it', async () => {

@@ -8,6 +8,8 @@ use App\Domain\Identity\Audit\AuditEvent;
 use App\Domain\Identity\Enums\WorkspaceRole;
 use App\Domain\Identity\Models\Workspace;
 use App\Domain\Preparation\Documents\Models\Document;
+use App\Domain\Preparation\Drafting\DraftEscaper;
+use App\Domain\Preparation\Drafting\DraftFormat;
 use App\Domain\Preparation\Drafting\Models\DocumentDraft;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -35,6 +37,9 @@ final class DraftHttpTest extends TestCase
     /** @var list<string> */
     private array $sources = [];
 
+    /** The PDF the fake engine writes. */
+    private string $fixture = 'single-page-letter';
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -60,7 +65,7 @@ final class DraftHttpTest extends TestCase
                 $this->sources[] = $written;
             }
 
-            file_put_contents($process->path.'/draft.pdf', PdfFixtures::bytes('single-page-letter'));
+            file_put_contents($process->path.'/draft.pdf', PdfFixtures::bytes($this->fixture));
 
             return Process::result();
         });
@@ -200,6 +205,47 @@ final class DraftHttpTest extends TestCase
         ])->assertCreated()->assertJsonPath('title', 'Draft');
 
         $this->assertNull(AuditEvent::query()->where('action', 'preparation.document_drafted')->sole()->payload['draft_id']);
+    }
+
+    public function test_a_source_and_its_values_keep_their_edges_and_a_name_is_trimmed(): void
+    {
+        // Four leading spaces are a Markdown code block, and a value's leading spaces and line
+        // breaks are kept on purpose: the global TrimStrings must not reach them.
+        $this->actingAs($this->sender)->postJson($this->url('drafts/preview'), [
+            'format' => 'markdown',
+            'source' => "    indented code\n\n{{ address }} ",
+            'values' => ['address' => "  1 Main St\nSpringfield "],
+        ])->assertOk();
+
+        $this->assertSame(
+            ["    indented code\n\n".DraftEscaper::escape(DraftFormat::Markdown, "  1 Main St\nSpringfield ").' '],
+            $this->sources,
+        );
+
+        $this->postJson($this->url('drafts'), ['name' => '  Letter  ', 'format' => 'markdown', 'source' => "    code\n"])
+            ->assertCreated()
+            ->assertJsonPath('name', 'Letter')
+            ->assertJsonPath('source', "    code\n");
+    }
+
+    public function test_a_rendered_pdf_that_preflight_refuses_answers_with_its_reasons(): void
+    {
+        $this->fixture = 'encrypted-aes128';
+
+        $response = $this->actingAs($this->sender)->postJson($this->url('drafts/render'), [
+            'format' => 'latex',
+            'source' => 'Hello',
+            'values' => [],
+        ]);
+
+        $response->assertUnprocessable()
+            ->assertJsonPath('message', 'The rendered PDF was not accepted for preparation.')
+            ->assertJsonPath('document.status', 'preflight_failed');
+
+        $errors = $response->json('errors');
+        $this->assertNotEmpty($errors);
+        $this->assertSame(['reject'], array_values(array_unique(array_column($errors, 'severity'))));
+        $this->assertIsString($errors[0]['message']);
     }
 
     public function test_a_draft_id_and_a_source_together_are_refused(): void

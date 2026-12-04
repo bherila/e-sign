@@ -21,6 +21,14 @@ class SaveDraftRequest extends WorkspaceDraftRequest
     }
 
     /** @return array<string, mixed> */
+    /** The global TrimStrings skips the drafting routes, to keep a source's edges; a name is trimmed here. */
+    protected function prepareForValidation(): void
+    {
+        if (is_string($this->input('name'))) {
+            $this->merge(['name' => trim((string) $this->input('name'))]);
+        }
+    }
+
     public function rules(): array
     {
         if ($this->isMethod('DELETE')) {
