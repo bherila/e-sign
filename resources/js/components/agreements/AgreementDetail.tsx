@@ -370,6 +370,7 @@ export default function AgreementDetail({ initial }: AgreementDetailProps) {
   };
   const contactCorrections = state.contactCorrections ?? {};
   const startCorrecting = (recipient: Recipient, url: string): void => {
+    setError(null);
     setCorrecting({ recipient, url });
     setCorrectionName(recipient.name ?? '');
     setCorrectionEmail(recipient.email ?? '');
@@ -684,6 +685,11 @@ export default function AgreementDetail({ initial }: AgreementDetailProps) {
                   already sent stops working, and a new invitation goes to the new address once it is their turn.
                 </DialogDescription>
               </DialogHeader>
+              {error ? (
+                <Alert variant='destructive' data-testid='correction-error'>
+                  <AlertTitle>{error}</AlertTitle>
+                </Alert>
+              ) : null}
               <div className='grid gap-1.5'>
                 <Label htmlFor={correctionNameId}>Name</Label>
                 <Input

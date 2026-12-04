@@ -287,6 +287,15 @@ final readonly class EnvelopeStateMachine
                     throw RecipientNotEligible::notActive($lockedRecipient, 'submit values');
                 }
 
+                // The caller loaded this recipient before taking the lock. If the sender corrected
+                // the address in between (`correct_contact`), this request began under the old
+                // address's session, which the correction ended: its values must not land on the
+                // newly addressed recipient. Acceptance needs no such check, since a correction
+                // bumps the envelope version that every acceptance quotes back.
+                if ($lockedRecipient->email !== $recipient->email) {
+                    throw RecipientNotEligible::contactChanged($lockedRecipient, 'submit values');
+                }
+
                 $written = [];
 
                 foreach ($values as $fieldId => $value) {

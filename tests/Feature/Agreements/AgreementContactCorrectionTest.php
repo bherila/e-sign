@@ -11,8 +11,10 @@ use App\Domain\Delivery\Mail\MailState;
 use App\Domain\Delivery\Mail\Models\OutboundMail;
 use App\Domain\Identity\Enums\WorkspaceRole;
 use App\Domain\Signing\Envelopes\EnvelopeState;
+use App\Domain\Signing\Envelopes\EnvelopeStateMachine;
 use App\Domain\Signing\Envelopes\RecipientState;
 use App\Domain\Signing\Envelopes\ValueSource;
+use App\Domain\Signing\Exceptions\RecipientNotEligible;
 use App\Domain\Signing\Models\Envelope;
 use App\Domain\Signing\Models\EnvelopeFieldValue;
 use App\Domain\Signing\Models\EnvelopeRecipient;
@@ -175,6 +177,30 @@ final class AgreementContactCorrectionTest extends TestCase
             ->assertJsonPath('error.details.reason', 'values_submitted');
 
         $this->assertSame('buyer@example.test', $buyer->fresh()?->email);
+    }
+
+    /**
+     * A save from the old address's session that passed its session check just before the
+     * correction committed: its values must not land on the corrected recipient.
+     */
+    public function test_a_save_already_in_flight_under_the_old_address_is_refused_once_it_is_corrected(): void
+    {
+        [$envelope, $buyer] = $this->invited();
+        // What the middleware loaded for the in-flight request, before the correction.
+        $loadedBeforeCorrection = EnvelopeRecipient::query()->findOrFail($buyer->getKey());
+
+        $this->actingAs($this->sender)
+            ->patchJson($this->url($envelope, "/recipients/{$buyer->public_id}/contact"), ['name' => $buyer->name, 'email' => 'buyer.fixed@example.test'])
+            ->assertOk();
+
+        try {
+            $this->app->make(EnvelopeStateMachine::class)->submitValues($loadedBeforeCorrection, ['any_field' => 'typed by whoever held the old link']);
+            $this->fail('A save begun under the old address must not land after the correction.');
+        } catch (RecipientNotEligible $refused) {
+            $this->assertStringContainsString('changed their email address', $refused->getMessage());
+        }
+
+        $this->assertSame(0, EnvelopeFieldValue::query()->where('recipient_id', $buyer->getKey())->where('set_by', ValueSource::Recipient)->count());
     }
 
     public function test_a_recipient_who_has_acted_cannot_be_corrected(): void
