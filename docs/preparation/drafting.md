@@ -2,7 +2,49 @@
 
 A **draft** is a document written as Markdown or LaTeX, with `{{ variable }}` placeholders. Drafting renders it to a PDF with the placeholders filled in. That PDF then goes through the same intake as an uploaded one (`DocumentIntake`), so it gets the same preflight, storage and review revision as any other document before anyone is asked to sign it.
 
-This page covers the rendering core in `app/Domain/Preparation/Drafting`: what renders, how variables are substituted, and what the sandbox confines.
+This page covers:
+
+- what renders and how variables are substituted;
+- what the sandbox confines;
+- saved drafts, and how a draft becomes a document someone signs.
+
+The code is in `app/Domain/Preparation/Drafting`.
+
+## In the app
+
+On **New agreement**, when drafting is switched on and an engine is installed, there is a third way to start, after "Start from a template" and "Or upload a PDF to send once": **"Or write it in Markdown or LaTeX"**. Only the formats this deployment renders are offered. The flow:
+
+1. **Start from** a saved draft, or a new one. A draft can be saved to the workspace ("Save as a draft", then "Save changes"), so the same text can be reused.
+2. **Write the source.** Every `{{ name }}` in it becomes an input under **Variables**.
+3. **Preview PDF** renders it with the values given and shows the result, with a link to download it. Nothing is kept. The pages are drawn with the application's own PDF.js, as in the field editor. The browser's PDF viewer cannot be used: the CSP's `object-src 'none'` turns it off.
+4. **Render and place fields** renders it into a document through the same intake as an upload. Then the flow is exactly the upload's: a one-off template, the field editor, and back to enter who the parties are.
+
+If a saved draft has not been changed, it is rendered by its id, so the document's audit trail names it. If it was edited and not saved, it is rendered from the text on screen, and the audit trail names no draft.
+
+## Routes
+
+Each route is under `/workspaces/{workspace}`, in `routes/drafting.php`. Every route resolves the workspace inside the caller's memberships, so another workspace's draft is a 404.
+
+| Route | Permission | What it does |
+| --- | --- | --- |
+| `GET /drafts` | `view` | Saved drafts, and `formats`: those this deployment renders |
+| `POST /drafts`, `PATCH /drafts/{draft}`, `DELETE /drafts/{draft}` | `createTemplates` | Save, change and delete a draft (`name`, `format`, `source`). Deleting is soft, and a document made from the draft is untouched. |
+| `GET /drafts/{draft}` | `view` | One draft, with `variables` |
+| `POST /drafts/preview` | `createEnvelopes` | The rendered PDF, inline. Nothing is stored. |
+| `POST /drafts/render` | `createEnvelopes` | Renders and takes the PDF in as a document. Answers like an upload: `201` with the document, or `422` with the preflight's refusing findings as `errors`. |
+
+- **Inputs to preview and render.** Either `draft_id` (a saved draft, as stored) or `format` and `source`, never both, plus `values` (an object of strings) and, for render, `title`.
+- **A refusal** is `{message, code, details}`, where `code` is one of the reasons under [Errors](#errors).
+  - `engine_unavailable` is `503`, because it is the deployment's doing.
+  - Every other reason is `422`.
+- **Throttling.** Both routes run an engine inside the request, so they share the upload throttle.
+- **Whitespace is kept.** The global `TrimStrings` middleware skips the drafting routes. Four leading spaces open a Markdown code block, and a value's own leading spaces and line breaks are kept on purpose. A draft's name and a document's title are trimmed by the routes themselves.
+
+**Audit.** These events are recorded:
+
+- `preparation.draft_created`, `preparation.draft_updated` and `preparation.draft_deleted`.
+- `preparation.document_drafted`, beside intake's own `preparation.document_uploaded`. It names the draft (if any), the format, the engine, the variable names and the SHA-256 of the rendered PDF. Values are not recorded: they are printed in the document, and the document is what gets signed and sealed.
+- The person who rendered the document is its uploader.
 
 ## Switching it on
 
@@ -46,6 +88,7 @@ A placeholder is `{{ name }}`. The spaces are optional. `name` is a lowercase le
   - In Markdown, every ASCII punctuation character is backslash-escaped, and leading spaces become non-breaking spaces so a value cannot open a code block.
   - A line break in a value stays a line break: `\newline{}` in LaTeX, a hard break in Markdown.
 - **Limits.**
+  - A value must not be blank. Leaving a value blank is exactly the mistake substitution exists to catch.
   - A value is at most `ESIGN_DRAFTING_MAX_VALUE_BYTES` (4 KiB).
   - A value must be valid UTF-8 with no control characters other than line breaks and tabs.
   - A draft is at most `ESIGN_DRAFTING_MAX_SOURCE_BYTES` (256 KiB).

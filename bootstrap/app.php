@@ -40,6 +40,7 @@ return Application::configure(basePath: dirname(__DIR__))
             Route::group([], base_path('routes/settings.php'));
             Route::group([], base_path('routes/agreements.php'));
             Route::group([], base_path('routes/templates.php'));
+            Route::group([], base_path('routes/drafting.php'));
             Route::group([], base_path('routes/editor.php'));
             Route::group([], base_path('routes/mail-webhooks.php'));
             Route::group([], base_path('routes/signing.php'));
@@ -93,6 +94,14 @@ return Application::configure(basePath: dirname(__DIR__))
         // JSON body before any route middleware runs, which is the work the ceiling exists
         // to refuse.
         $middleware->prepend([SecurityHeaders::class, FirmaRequestSizeLimit::class]);
+
+        // A draft's source and its values are text whose edges matter: four leading spaces
+        // open a Markdown code block, and a value's leading spaces and line breaks are kept on
+        // purpose (docs/preparation/drafting.md). The drafting routes trim what should be
+        // trimmed, a draft's name and an agreement's title, themselves.
+        $middleware->trimStrings(except: [
+            static fn (Request $request): bool => $request->is('workspaces/*/drafts', 'workspaces/*/drafts/*'),
+        ]);
 
         // Empty by default, which is exactly today's behaviour: with no proxy trusted,
         // `$request->ip()` is REMOTE_ADDR and an `X-Forwarded-For` header cannot move a rate

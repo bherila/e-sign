@@ -103,6 +103,11 @@ final class DraftVariables
             throw DraftRenderFailed::invalidValue($name, 'must be text');
         }
 
+        // Fail closed: a blank is what substitution exists to prevent.
+        if (trim($value) === '') {
+            throw DraftRenderFailed::invalidValue($name, 'is empty');
+        }
+
         if (strlen($value) > $maxValueBytes) {
             throw DraftRenderFailed::invalidValue($name, 'is longer than '.$maxValueBytes.' bytes');
         }

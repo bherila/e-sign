@@ -67,6 +67,8 @@ final class DraftVariablesTest extends TestCase
     public static function badValues(): array
     {
         return [
+            'empty' => ['', 'is empty'],
+            'blank' => [" \n ", 'is empty'],
             'too long' => [str_repeat('x', 11), 'longer than 10 bytes'],
             'NUL' => ["a\0b", 'control character'],
             'escape' => ["a\x1Bb", 'control character'],

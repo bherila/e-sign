@@ -52,13 +52,30 @@ export function isRenderCancellation(error: unknown): boolean {
   return error instanceof Error && error.name === "RenderingCancelledException";
 }
 
-export async function loadPdf(url: string): Promise<LoadedPdf> {
+/** A loaded PDF that also reports each page's size, for a viewer that lays pages out itself. */
+export interface LoadedPdfDocument extends LoadedPdf {
+  /** The page's displayed size at scale 1, in PDF points. */
+  pageSize(pageNumber: number): Promise<{ width: number; height: number }>;
+}
+
+/**
+ * Load a PDF from a same-origin URL, or from bytes already in memory.
+ *
+ * Bytes are for a PDF the page fetched itself, such as a drafting preview: handing PDF.js a
+ * `blob:` URL instead would be a fetch the application's `connect-src 'self'` refuses. PDF.js
+ * transfers the buffer to its worker, so pass a copy if the caller keeps using it.
+ */
+export async function loadPdf(source: string | Uint8Array): Promise<LoadedPdfDocument> {
   const loadingTask = pdfjs.getDocument({
-    url,
-    // Same-origin, but the document endpoint is session-authenticated and streams through the
-    // application; stating this keeps the request carrying the session cookie whichever
-    // transport PDF.js picks.
-    withCredentials: true,
+    ...(typeof source === "string"
+      ? {
+          url: source,
+          // Same-origin, but the document endpoint is session-authenticated and streams
+          // through the application; stating this keeps the request carrying the session
+          // cookie whichever transport PDF.js picks.
+          withCredentials: true,
+        }
+      : { data: source }),
     // Everything below is a local path. Unset, each of these falls back to a CDN URL.
     cMapUrl: `${PDFJS_ASSET_BASE}cmaps/`,
     cMapPacked: true,
@@ -72,6 +89,12 @@ export async function loadPdf(url: string): Promise<LoadedPdf> {
 
   return {
     pageCount: pdf.numPages,
+
+    async pageSize(pageNumber): Promise<{ width: number; height: number }> {
+      const viewport = (await pdf.getPage(pageNumber)).getViewport({ scale: 1 });
+
+      return { width: viewport.width, height: viewport.height };
+    },
 
     async renderPage(pageNumber, canvas, cssWidth, cssHeight, devicePixelRatio): Promise<void> {
       renders.get(pageNumber)?.cancel();
