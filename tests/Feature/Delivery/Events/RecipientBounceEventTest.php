@@ -83,7 +83,9 @@ class RecipientBounceEventTest extends TestCase
         $this->assertSame(1, $data['recipient']['order']);
         $this->assertSame([$data['recipient']], $data['recipients']);
 
-        $this->assertSame([
+        // assertEquals: the stored payload is a JSON column, and MySQL hands its keys back in
+        // its own order. The wire body below is the exact bytes, compared the same way.
+        $this->assertEquals([
             'type' => 'hard',
             'sub_type' => null,
             'message' => 'Recipient address rejected: user unknown',
@@ -93,7 +95,8 @@ class RecipientBounceEventTest extends TestCase
         // The envelope id, the event name and the wire body agree.
         $body = json_decode($event->canonical_body, true);
         $this->assertSame(RecipientBouncePublisher::EVENT, $body['type']);
-        $this->assertSame($data, $body['data']);
+        $this->assertEquals($data, $body['data']);
+        $this->assertSame(['type', 'sub_type', 'message', 'will_retry'], array_keys($body['data']['bounce']));
         $this->assertSame('2026-01-01T00:00:00Z', $body['created_at']);
     }
 
