@@ -217,6 +217,16 @@ subscribe to. The native `esign.envelope.declined` is a separate surface and una
 26, the rows below account for 19; the other seven are the organization-seal family, out of
 profile until seals exist (issue #164).
 
+Reference v1.42.0 adds a 27th, `signing_request.recipient.email_bounced`, which is in profile
+and published (row below), and retires eight names it never sent —
+`signing_request.field.filled`, `signing_request.document.updated`,
+`signing_request.recipient.added`, `signing_request.recipient.updated`, `template.created`,
+`template.deleted`, `template.field.added`, `workspace.deleted`. None was ever accepted here,
+and `WebhookEventNameTest::test_every_name_upstream_retired_is_refused_here` keeps it that way.
+Upstream's subscription-time `warnings[]` for them has nothing to attach to: there is no HTTP
+`/webhooks` administration here, and `--event` on `esign:webhook:endpoint:create` refuses an
+unknown name outright.
+
 The outbox accepts exactly the names below plus our own, which are prefixed `esign.`;
 anything else is refused rather than recorded (`App\Domain\Delivery\Webhooks\WebhookEventName`,
 `tests/Unit/Delivery/WebhookEventNameTest.php`).
@@ -242,6 +252,7 @@ told two different stories. The mapping from transition to event to message is
 | `signing_request.reminder.sent` | idem | unsupported | | `esign:signing:remind` sends the mail and records no event. The name is accepted by the outbox and nothing publishes it, which is the honest state: a receiver subscribing to it would wait forever rather than be told so. Reminder scheduling is also not configurable per request (`reminders[]` is `501`). |
 | `signing_request.recipient.signed` | `data.recipients[]` | supported | `DeliveryEnvelopeEventSinkTest::test_an_acceptance_is_a_recipient_event_and_never_a_completion` | Does not imply full execution (`docs/HANDOFF.md` §11). `data.recipients` carries the one party who signed, with their `finished_on`; `status.finished` stays false. |
 | `signing_request.recipient.declined` | idem | supported | `DeliveryEnvelopeEventSinkTest::test_a_decline_records_both_names_and_writes_only_to_the_sender` | There is **no** `signing_request.declined` event, even though `SigningRequestDetail.status.declined` and `timestamps.declined_on` exist. See D12. We emit this one and our own `esign.envelope.declined` beside it, and never invent the upstream name. |
+| `signing_request.recipient.email_bounced` | `data`: `signing_request`, `recipient` (`id`, `email`, `name`, `first_name`, `last_name`, `order`, `designation`), `bounce` (`type` `hard`\|`soft`, `sub_type`, `message`, `will_retry`), `workspace` (reference v1.42.0; `message`/`sub_type` cleaning v1.43.0) | **intentionally different** | `RecipientBounceEventTest` | Published from Brevo and SES bounce reports on an invitation or a reminder, one event per report (a provider retry of the same report is one), by `RecipientBouncePublisher` in the feedback transaction. `bounce` is upstream's, with upstream's cleaning (control/format/separator/surrogate code points removed, empty → null, 500 and 64 code points). `will_retry` is always `false`: neither provider retries a reported bounce and this application never resends on its own. Three differences: `recipient` has no `first_name`/`last_name` (one display name is stored), `signing_request` is the full object every event here carries rather than upstream's `{id, name, workspace_id}` subset, and `recipients[]` carries the same recipient beside `recipient`, as every recipient-scoped event here does. A bounce for an address the sender has since replaced is not published, since it would report the current address as bad. No 100-events-per-minute ceiling: upstream skips events past it, which this outbox never does. |
 | `signing_request.recipient.identity_changed` | idem | unsupported | | A recipient cannot rewrite their own identity here — who signed is recorded in their attestation — so there is no change to announce. `settings.identity_editable_fields` is `501` for the same reason, and `settings.notify_identity_change_email` reports `false`. A sender correcting a draft recipient's contact details is a different thing and is not this event. |
 | `template.updated`, `template.used` | Template events | unsupported | | Out of `firma-compat-v1`. Templates are a later family (`docs/HANDOFF.md` §10). |
 | `workspace.created`, `workspace.updated` | Workspace events | unsupported | | Out of profile. |
@@ -322,6 +333,8 @@ Families that are out of profile as a whole — `/templates*` (including the new
 | `GET /signing-requests/{id}/download` partial snapshot for any unfinished sent request; `409` while the certificate is generating | v1.40.4 | supported | `FirmaDownloadTest` | Matches D11's resolution: the partial snapshot is served and flagged. Completion and the report are one transaction here, so the "certificate still generating" window does not exist. |
 | `document_only_hash` describes the sealed per-document PDF | v1.40.4 | **intentionally different** | `FirmaDocumentSetTest` | Emitted on `documents[]` once a member's sealed copy is published: the SHA-256 of exactly the bytes `type=document` serves. That copy ends with the completion report (see the multi-document read-side row), so the hash covers it. |
 | Webhook secret rotation: once per hour, one previous secret kept, `429 COOLDOWN_ACTIVE` | v1.40.4 | **intentionally different** | `DeliverWebhookTest::test_during_a_rotation_both_secrets_sign_the_same_attempt` | Rotation is an operator command here, not an HTTP route; see the rotation-overlap row. |
+| `signing_request.recipient.email_bounced`; one webhook capped at 100 events a minute | v1.42.0, v1.43.0 | **intentionally different** | `RecipientBounceEventTest` | Published; see the row under [Webhook events](#webhook-events). No rate cap: an event past upstream's is skipped and never delivered, which this outbox does not do. |
+| Eight never-sent event names retired; `warnings[]` on `POST /webhooks`, `PUT /webhooks/{id}` | v1.42.0 | supported | `WebhookEventNameTest::test_every_name_upstream_retired_is_refused_here` | None was ever accepted here. `/webhooks` administration is out of profile, so there is no response to carry a warning. |
 
 ## Disagreements
 

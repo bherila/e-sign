@@ -48,6 +48,7 @@ final class BrevoFeedbackProcessor
                     state: $this->mapper->map($name),
                     payload: $event,
                     occurredAt: $this->occurredAt($event),
+                    bounce: $this->mapper->bounceReport($event),
                 );
 
                 $recorded++;

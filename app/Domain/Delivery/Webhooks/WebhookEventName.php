@@ -47,6 +47,9 @@ final class WebhookEventName
         'signing_request.recipient.signed',
         'signing_request.recipient.declined',
         'signing_request.recipient.identity_changed',
+        // Upstream reference v1.42.0. Not a transition: published from mail feedback by
+        // App\Domain\Delivery\Events\RecipientBouncePublisher.
+        'signing_request.recipient.email_bounced',
     ];
 
     public static function isKnown(string $eventName): bool
