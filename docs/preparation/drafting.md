@@ -53,12 +53,22 @@ A placeholder is `{{ name }}`. The spaces are optional. `name` is a lowercase le
 
 Placeholders are matched anywhere in the source, including LaTeX's own braces. `{{x}}` with a bare name inside is a placeholder; anything else between double braces is left alone. If LaTeX really needs `{{name}}`, write `{ {name} }`.
 
-A placeholder inside a Markdown YAML metadata block (the `---` lines at the top) is refused with `placeholder_unsupported`. Values are escaped as Markdown, and YAML is a different language:
+Some parts of a source are not ordinary text. There a value's escaping would be printed as written, or would mean something else. A placeholder in one of them is refused with `placeholder_unsupported`, and `details.context` says which part:
 
-- `Acme: Inc.` is still a mapping in a plain YAML scalar;
-- `\,` is an invalid escape inside double quotes.
+- **`yaml_metadata`:** a Markdown YAML metadata block (the `---` lines at the top). YAML is a different language from Markdown:
+  - `Acme: Inc.` is still a mapping in a plain YAML scalar;
+  - `\,` is an invalid escape inside double quotes.
 
-No single escaping is right for every way a YAML value can be written. Put the variable in the body instead, for example as a `#` heading, where its escaping is exact.
+  Put the variable in the body instead, for example as a `#` heading.
+- **`markdown_code`:** Markdown code, meaning a backtick span, a ```` ``` ```` or `~~~` fence, or a block indented four spaces. Code prints every character as written, so `acme_01` would show as `acme\_01`.
+- **`latex_verbatim`:** in LaTeX, these print their text as written:
+  - `\verb` and `\lstinline`;
+  - the `verbatim`, `Verbatim`, `BVerbatim`, `LVerbatim`, `lstlisting` and `minted` environments;
+  - `\url`, `\path`, `\nolinkurl`, and the address of `\href` (its label is ordinary text).
+
+  Use `\texttt{{{ name }}}` for a value that should look like code.
+
+No single escaping is right everywhere, so the variable has to move. Detection follows how Pandoc and LaTeX read a source closely enough for ordinary drafts. In the rare case it misses one, the preview shows a stray backslash; it never reads a value as markup.
 
 ## The sandbox
 
@@ -92,7 +102,7 @@ What the sandbox does not do:
 | `variables_missing` | A placeholder has no value | `variables` |
 | `variables_unknown` | A value has no placeholder | `variables` |
 | `value_invalid` | A value is too long, not UTF-8, or holds a control character | `variable` |
-| `placeholder_unsupported` | A placeholder is in Markdown YAML metadata | `variables` |
+| `placeholder_unsupported` | A placeholder is in YAML metadata, Markdown code or LaTeX verbatim | `variables`, `context` |
 | `source_too_large` | The draft is over the limit, or would be once filled in | |
 | `engine_unavailable` | Drafting is off, or the format's engine is not installed | `engine` |
 | `render_failed` | The engine reported an error in the source | `errors` |

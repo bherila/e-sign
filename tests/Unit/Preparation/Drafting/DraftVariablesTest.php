@@ -124,8 +124,105 @@ final class DraftVariablesTest extends TestCase
             $this->fail('Expected a refusal.');
         } catch (DraftRenderFailed $e) {
             $this->assertSame(DraftRenderFailed::PLACEHOLDER_UNSUPPORTED, $e->reason);
-            $this->assertSame(['variables' => ['title']], $e->details);
+            $this->assertSame(['variables' => ['title'], 'context' => 'yaml_metadata'], $e->details);
         }
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function markdownCodePlaceholders(): array
+    {
+        return [
+            'backtick span' => ["Account `{{ account }}` is yours.\n"],
+            'double backtick span' => ["See ``a ` {{account}} b``.\n"],
+            'span across a line' => ["Use `the\n{{ account }}` value.\n"],
+            'backtick fence' => ["Intro\n\n```text\n{{ account }}\n```\n"],
+            'tilde fence, unclosed' => ["~~~~\nid: {{ account }}\n"],
+            'indented block' => ["Intro\n\n    {{ account }}\n"],
+            'tab-indented block' => ["\t{{ account }}\n"],
+            'indented block after a code line' => ["Intro\n\n    one\n\n    {{ account }}\n"],
+            'CRLF fence' => ["```\r\n{{ account }}\r\n```\r\n"],
+        ];
+    }
+
+    #[DataProvider('markdownCodePlaceholders')]
+    public function test_a_placeholder_in_markdown_code_is_refused(string $source): void
+    {
+        try {
+            DraftVariables::substitute($source, DraftFormat::Markdown, ['account' => 'acme_01@example.test'], 100);
+            $this->fail('Expected a refusal.');
+        } catch (DraftRenderFailed $e) {
+            $this->assertSame(DraftRenderFailed::PLACEHOLDER_UNSUPPORTED, $e->reason);
+            $this->assertSame(['variables' => ['account'], 'context' => 'markdown_code'], $e->details);
+            $this->assertStringContainsString('{{ account }}', $e->getMessage());
+        }
+    }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public static function markdownProsePlaceholders(): array
+    {
+        return [
+            'beside a closed span' => ["`code` then {{ account }}\n", "`code` then acme\\_01\\@example\\.test\n"],
+            'after a closed fence' => ["```\nx\n```\n\n{{ account }}\n", "```\nx\n```\n\nacme\\_01\\@example\\.test\n"],
+            'unmatched backtick' => ["One ` tick, {{ account }}\n", "One ` tick, acme\\_01\\@example\\.test\n"],
+            'spans do not cross paragraphs' => ["`open\n\n{{ account }}`\n", "`open\n\nacme\\_01\\@example\\.test`\n"],
+            'escaped backtick' => ["\\`{{ account }}\\`\n", "\\`acme\\_01\\@example\\.test\\`\n"],
+            'list continuation' => ["1. Item\n\n    {{ account }}\n", "1. Item\n\n    acme\\_01\\@example\\.test\n"],
+            'indented line inside a paragraph' => ["Intro\n    {{ account }}\n", "Intro\n    acme\\_01\\@example\\.test\n"],
+        ];
+    }
+
+    #[DataProvider('markdownProsePlaceholders')]
+    public function test_a_placeholder_beside_markdown_code_is_text(string $source, string $expected): void
+    {
+        $this->assertSame($expected, DraftVariables::substitute($source, DraftFormat::Markdown, ['account' => 'acme_01@example.test'], 100));
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function latexVerbatimPlaceholders(): array
+    {
+        return [
+            'verb' => ['Id: \\verb|{{ account }}|'],
+            'starred verb' => ['Id: \\verb*+{{account}}+'],
+            'verbatim' => ["\\begin{verbatim}\n{{ account }}\n\\end{verbatim}"],
+            'lstlisting' => ["\\begin{lstlisting}[language=sh]\nid={{ account }}\n\\end{lstlisting}"],
+            'Verbatim, unclosed' => ["\\begin{Verbatim}\n{{ account }}"],
+            'lstinline braces' => ['\\lstinline{{{ account }}}'],
+            'lstinline delimiter' => ['\\lstinline[basicstyle=\\ttfamily]!{{ account }}!'],
+            'url' => ['\\url{https://example.test/{{ account }}}'],
+            'url delimiter' => ['\\url|https://example.test/{{ account }}|'],
+            'href address' => ['\\href{mailto:{{ account }}}{write to us}'],
+        ];
+    }
+
+    #[DataProvider('latexVerbatimPlaceholders')]
+    public function test_a_placeholder_in_latex_verbatim_is_refused(string $source): void
+    {
+        try {
+            DraftVariables::substitute($source, DraftFormat::Latex, ['account' => 'acme_01@example.test'], 100);
+            $this->fail('Expected a refusal.');
+        } catch (DraftRenderFailed $e) {
+            $this->assertSame(DraftRenderFailed::PLACEHOLDER_UNSUPPORTED, $e->reason);
+            $this->assertSame(['variables' => ['account'], 'context' => 'latex_verbatim'], $e->details);
+        }
+    }
+
+    public function test_latex_text_beside_verbatim_and_the_href_label_are_substituted(): void
+    {
+        $this->assertSame(
+            '\\verb|x| \\href{mailto:a@example.test}{acme\\_01@example.test} \\texttt{acme\\_01@example.test}',
+            DraftVariables::substitute(
+                '\\verb|x| \\href{mailto:a@example.test}{{{ account }}} \\texttt{{{ account }}}',
+                DraftFormat::Latex,
+                ['account' => 'acme_01@example.test'],
+                100,
+            ),
+        );
     }
 
     public function test_horizontal_rules_and_latex_are_not_metadata(): void

@@ -16,7 +16,8 @@ namespace App\Domain\Preparation\Drafting;
  * Substitution fails closed. Every placeholder needs a value and every value needs a
  * placeholder, so a typo on either side is an error before anything is rendered, never a blank
  * in a signed document. It is one pass over the source: a value containing `{{ x }}` is escaped
- * text, not another placeholder.
+ * text, not another placeholder. A placeholder somewhere its escaping would print wrongly, such
+ * as code or YAML metadata, is refused by {@see DraftPlaceholderContexts}.
  */
 final class DraftVariables
 {
@@ -60,9 +61,7 @@ final class DraftVariables
             self::assertValue((string) $name, $value, $maxValueBytes);
         }
 
-        if ($format === DraftFormat::Markdown) {
-            self::assertNotInMetadata($source);
-        }
+        DraftPlaceholderContexts::assertSubstitutable($format, $source);
 
         // Each value escaped once, and the filled-in size worked out before it is built: a short
         // source repeating one placeholder thousands of times, with a value that escaping
@@ -93,43 +92,6 @@ final class DraftVariables
             static fn (array $m): string => $escaped[$m[1]],
             $source,
         );
-    }
-
-    /**
-     * A placeholder inside a Markdown YAML metadata block is refused, not escaped wrongly.
-     *
-     * Values are escaped as Markdown, and YAML is a different language: `Acme: Inc.` escaped for
-     * Markdown is still a mapping in a plain YAML scalar, and `\,` is an invalid escape in a
-     * quoted one. There is no single escaping right for every way an author can write a YAML
-     * value, so a variable goes in the body, where its escaping is exact.
-     *
-     * A block is what Pandoc reads as one: `---` on a line of its own, at the very start or after
-     * a blank line, with something other than a blank line next, up to a closing `---` or `...`.
-     *
-     * @throws DraftRenderFailed
-     */
-    private static function assertNotInMetadata(string $source): void
-    {
-        $text = str_replace(["\r\n", "\r"], "\n", $source);
-
-        if (preg_match_all('/(?:\A|\n[ \t]*\n)---[ \t]*\n(?![ \t]*\n)(.*?)\n(?:---|\.\.\.)[ \t]*(?:\n|\z)/s', $text, $blocks) === 0) {
-            return;
-        }
-
-        $inside = [];
-
-        foreach ($blocks[1] as $block) {
-            array_push($inside, ...self::names($block));
-        }
-
-        if ($inside !== []) {
-            throw new DraftRenderFailed(
-                'A variable cannot go in the YAML metadata between the --- lines at the top of a Markdown draft. '
-                .'Move {{ '.implode(' }}, {{ ', array_values(array_unique($inside))).' }} into the body, for example as a # heading.',
-                DraftRenderFailed::PLACEHOLDER_UNSUPPORTED,
-                ['variables' => array_values(array_unique($inside))],
-            );
-        }
     }
 
     /**
