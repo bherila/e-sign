@@ -8,6 +8,7 @@ use App\Domain\Delivery\Events\RecipientContactCorrector;
 use App\Domain\Delivery\Mail\MailKind;
 use App\Domain\Delivery\Mail\Models\OutboundMail;
 use App\Domain\Identity\Audit\AuditActor;
+use App\Domain\Signing\Models\Envelope;
 use App\Domain\Signing\Sessions\Models\RecipientInvitation;
 use App\Domain\Signing\Sessions\Models\SigningOtpChallenge;
 use App\Domain\Signing\Sessions\Models\SigningSession;
@@ -183,6 +184,39 @@ class LegacyRecipientResolverTest extends TestCase
         $this->assertSame(0, RecipientInvitation::query()
             ->where('recipient_id', $recipient->getKey())
             ->whereNotNull('consumed_at')
+            ->count());
+    }
+
+    /**
+     * The sender corrects the address after this request matched the old one but before the
+     * code goes out. Sent anyway, the code would reach the old mailbox unburned, since the
+     * correction's sweep ran before it existed.
+     */
+    public function test_no_code_goes_to_an_address_corrected_mid_request(): void
+    {
+        $scenario = GuestSigningScenario::sent();
+        $recipient = $scenario->recipient();
+        $oldAddress = $recipient->email;
+
+        // The first envelope read is the unlocked signability check, after the address matched.
+        $corrected = false;
+        Envelope::retrieved(function () use ($recipient, &$corrected): void {
+            if ($corrected) {
+                return;
+            }
+            $corrected = true;
+            app(RecipientContactCorrector::class)->correct(
+                $recipient->fresh(), $recipient->name, 'corrected.signer@example.test', AuditActor::system('tests'),
+            );
+        });
+
+        $this->post('/signing/'.$recipient->public_id, ['email' => $oldAddress])->assertOk();
+
+        $this->assertTrue($corrected, 'The correction ran between the address check and the code.');
+        $this->assertSame(0, SigningOtpChallenge::query()->count());
+        $this->assertSame(0, OutboundMail::query()
+            ->where('kind', MailKind::Otp->value)
+            ->where('to_email', $oldAddress)
             ->count());
     }
 
