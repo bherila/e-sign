@@ -65,38 +65,61 @@ final readonly class InvitationResender
             $this->assertResendable($locked);
             $this->assertCooledDown($locked);
 
-            $envelope = $locked->envelope;
-
-            // Inside the transaction on purpose, unlike the first invitation: if the message
-            // cannot be written, the link it would have carried must not be the one that
-            // revoked the recipient's previous link.
-            $signingUrl = $this->signingUrls->signingUrlFor($locked);
-
-            $mail = $this->outbox->enqueue(
-                kind: MailKind::Invitation,
-                recipient: new MailRecipient((string) $locked->email, $locked->name),
-                context: new MailContext(
-                    recipientName: $locked->name,
-                    senderName: EnvelopeAudience::senderName($envelope),
-                    agreementTitle: $envelope->title,
-                    actionUrl: $signingUrl,
-                    expiresAt: $envelope->expires_at,
-                    requestedAction: $locked->designation === RecipientDesignation::Approver
-                        ? MailContext::ACTION_APPROVE
-                        : null,
-                ),
-                workspace: $envelope->workspace,
-                related: $locked,
-            );
-
-            $this->audit->record($actor, 'delivery.invitation.resent', $locked, [
-                'envelope' => $envelope->public_id,
-                'recipient' => $locked->public_id,
-                'mail' => $mail->public_id,
-            ]);
-
-            return $mail;
+            return $this->invite($locked, $actor, 'delivery.invitation.resent');
         });
+    }
+
+    /**
+     * A fresh invitation to a recipient whose address was just corrected
+     * (RecipientContactCorrector), inside the caller's transaction and under its lock.
+     *
+     * No cooldown: the last message went to an address that is no longer theirs, so it does not
+     * count as having written to them. The state checks still apply; a correction to a recipient
+     * who is not being waited on (a later stage, not yet invited) writes nothing, and their
+     * invitation goes to the corrected address when their stage is reached.
+     */
+    public function reinviteAfterCorrection(EnvelopeRecipient $locked, AuditActor $actor): ?OutboundMail
+    {
+        if (! $this->isResendable($locked)) {
+            return null;
+        }
+
+        return $this->invite($locked, $actor, 'delivery.invitation.resent_after_correction');
+    }
+
+    private function invite(EnvelopeRecipient $locked, AuditActor $actor, string $auditEvent): OutboundMail
+    {
+        $envelope = $locked->envelope;
+
+        // Inside the transaction on purpose, unlike the first invitation: if the message
+        // cannot be written, the link it would have carried must not be the one that
+        // revoked the recipient's previous link.
+        $signingUrl = $this->signingUrls->signingUrlFor($locked);
+
+        $mail = $this->outbox->enqueue(
+            kind: MailKind::Invitation,
+            recipient: new MailRecipient((string) $locked->email, $locked->name),
+            context: new MailContext(
+                recipientName: $locked->name,
+                senderName: EnvelopeAudience::senderName($envelope),
+                agreementTitle: $envelope->title,
+                actionUrl: $signingUrl,
+                expiresAt: $envelope->expires_at,
+                requestedAction: $locked->designation === RecipientDesignation::Approver
+                    ? MailContext::ACTION_APPROVE
+                    : null,
+            ),
+            workspace: $envelope->workspace,
+            related: $locked,
+        );
+
+        $this->audit->record($actor, $auditEvent, $locked, [
+            'envelope' => $envelope->public_id,
+            'recipient' => $locked->public_id,
+            'mail' => $mail->public_id,
+        ]);
+
+        return $mail;
     }
 
     /**

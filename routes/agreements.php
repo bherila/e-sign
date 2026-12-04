@@ -44,6 +44,13 @@ Route::middleware(['web', 'auth', 'provider-session'])
             ->middleware('throttle:30,1')
             ->name('recipients.resend-invitation');
 
+        // Correct a recipient's name or address after send, before they acted
+        // (docs/delivery/mail.md). A changed address withdraws the old link and re-invites.
+        Route::patch('/{envelope}/recipients/{recipient}/contact', [AgreementController::class, 'correctContact'])
+            ->whereUlid('recipient')
+            ->middleware('throttle:30,1')
+            ->name('recipients.correct-contact');
+
         // Attachments, streamed through the app (docs/BLOB_STORAGE.md). The artifact id's shape
         // belongs to finalization, so it is constrained to a safe class rather than a ULID.
         Route::get('/{envelope}/artifacts/{artifact}/download', [AgreementController::class, 'download'])

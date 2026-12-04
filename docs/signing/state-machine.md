@@ -43,13 +43,14 @@ stays visibly failed rather than becoming a completed row with nothing behind it
 The table below is the code's own table, `EnvelopeStateMachine::TRANSITIONS`, and
 `EnvelopeTransitionMatrixTest::test_the_documented_transition_table_matches_the_code()` fails
 if the two drift. Every pair not listed is refused with `IllegalTransition`; the same test
-attempts all 95 of them.
+attempts all 102 of them.
 
 <!-- transitions:start -->
 | Transition | Legal from |
 |---|---|
 | `send` | `draft` |
 | `update` | `draft` |
+| `correct_contact` | `sent`, `in_progress` |
 | `change_documents` | `draft` |
 | `submit_values` | `sent`, `in_progress` |
 | `set_sender_values` | `draft`, `sent`, `in_progress` |
@@ -63,12 +64,15 @@ attempts all 95 of them.
 | `retry_finalization` | `finalization_failed` |
 <!-- transitions:end -->
 
-Four of these are not state changes on their own. `change_documents` adds, reorders, replaces,
+Five of these are not state changes on their own. `change_documents` adds, reorders, replaces,
 renames or removes a draft's document (issue #182; docs/preparation/document-sets.md): the set's
 rows, the first document, the digest an acceptance will bind and every field's absolute page move
 in one compare-and-swap. `update` corrects a draft recipient's
 name or address (and the identity snapshot beside them) under the envelope lock, so it cannot
-race a `send` (S-5). `submit_values` and `set_sender_values` write field values. All four
+race a `send` (S-5). `correct_contact` is its narrower counterpart after send: one recipient who has
+not acted (`pending` or `active`, never a cc recipient), and never an address once they have
+submitted field values (`ContactCorrectionRefused`). Withdrawing the old address's link, session
+and codes and re-inviting is the delivery module's (docs/delivery/mail.md). `submit_values` and `set_sender_values` write field values. All five
 advance the envelope's `version`; `submit_values` also moves `sent` to
 `in_progress`, because `sent` stops being an accurate description the moment somebody acts.
 

@@ -269,6 +269,9 @@ final class OtpChallenges
             ->where('recipient_id', $recipient->getKey())
             ->where('purpose', $purpose->value)
             ->whereNotNull('verified_at')
+            // A verified code is never burned by use. Burned here means withdrawn: the address
+            // it was sent to was corrected (RecipientContactCorrector), so it no longer counts.
+            ->whereNull('burned_at')
             ->where('verified_at', '>', CarbonImmutable::now()->subMinutes($this->ttlMinutes()))
             ->orderByDesc('verified_at')
             ->orderByDesc('id')

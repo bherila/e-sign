@@ -282,6 +282,36 @@ The signing state does not move. It is refused with `409` (`not_open`, `not_wait
 or reminder to that recipient). Resending a hard bounce to the same address will bounce again;
 the fix for that is the correct address.
 
+### Correcting a recipient after send
+
+**Correct details** (`PATCH /workspaces/{workspace}/agreements/{envelope}/recipients/{recipient}/contact`,
+body `{name, email}`, `App\Domain\Delivery\Events\RecipientContactCorrector`) fixes a
+recipient's name or address on an agreement that is already out, without cancelling it and
+losing the signatures already given. It is the usual answer to a hard bounce.
+
+- **Who can be corrected.** A signer or approver who has not acted: `pending` (their stage has
+  not been reached) or `active`. Not a copy recipient, not anyone who has signed or declined, and
+  not on a closed agreement (`correct_contact` is legal from `sent` and `in_progress` only,
+  docs/signing/state-machine.md). An **address** cannot change once the recipient has submitted
+  field values: those came from whoever held the old link. Refusals are `409` with
+  `reason` `already_acted`, `copy_recipient` or `values_submitted`, or `illegal_transition`.
+- **What a changed address withdraws.** Every live signing link is revoked, every open signing
+  session is ended (`contact_corrected`), and every one-time code sent to the old address is
+  burned, including one already verified. Whoever holds the old mailbox can do nothing more.
+- **What it sends.** A recipient being waited on gets a fresh invitation at the new address at
+  once, with no cooldown (the previous message went to an address that is no longer theirs),
+  audited as `delivery.invitation.resent_after_correction`. A recipient whose stage has not been
+  reached is sent nothing now; their invitation goes to the corrected address when it is.
+- **A name-only correction** withdraws nothing and sends nothing.
+- **What is recorded.** The row and its identity snapshot are rewritten under the envelope lock,
+  and the envelope's version advances. The audit event `signing.recipient.contact_corrected`
+  names the sender and which of `name` and `email` changed, never the values: an audit row is
+  append-only, and the old address may be exactly what the person later asks to have erased.
+  The bounced message keeps its state as the record of what happened to it.
+
+The agreement page offers it per recipient (`contactCorrections` in the page payload) to members
+who may manage agreements. There is no native API or Firma-compatible endpoint for it yet.
+
 ### Brevo — `POST /webhooks/mail/brevo`
 
 **Brevo signs nothing.** No HMAC, no computed header, no published source-IP range. The

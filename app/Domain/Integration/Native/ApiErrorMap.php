@@ -12,6 +12,7 @@ use App\Domain\Preparation\Contracts\DocumentReadUnavailable;
 use App\Domain\Preparation\Schema\InvalidFieldSchemaException;
 use App\Domain\Preparation\Schema\ValidationError;
 use App\Domain\Preparation\Templates\TemplateStateException;
+use App\Domain\Signing\Exceptions\ContactCorrectionRefused;
 use App\Domain\Signing\Exceptions\FieldSubmissionRejected;
 use App\Domain\Signing\Exceptions\IllegalTransition;
 use App\Domain\Signing\Exceptions\InvalidEnvelopeSnapshot;
@@ -99,6 +100,14 @@ final class ApiErrorMap
                     'reason' => $exception->reason,
                     'retry_after_seconds' => $exception->retryAfterSeconds,
                 ], static fn (mixed $value): bool => $value !== null),
+            ),
+
+            // A correction after send that the recipient's own state forbids: they have acted, they
+            // only receive a copy, or they have already filled in fields. The state saying no.
+            $exception instanceof ContactCorrectionRefused => ApiException::of(
+                ErrorCode::Conflict,
+                $exception->getMessage(),
+                ['reason' => $exception->reason],
             ),
 
             $exception instanceof SendPreconditionsFailed => ApiException::of(

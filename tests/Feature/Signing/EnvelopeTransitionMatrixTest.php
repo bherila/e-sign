@@ -55,8 +55,9 @@ class EnvelopeTransitionMatrixTest extends TestCase
             }
         }
 
-        // 9 states x 12 transitions, minus the 21 legal pairs.
-        $this->assertSame(95, $attempted);
+        // Every state paired with every transition it is not listed as legal from. Adding a
+        // transition legal from two states adds seven.
+        $this->assertSame(102, $attempted);
     }
 
     public function test_every_legal_transition_is_reachable(): void
@@ -166,6 +167,7 @@ class EnvelopeTransitionMatrixTest extends TestCase
         match ($transition) {
             'send' => $machine->send($envelope),
             'update' => $machine->correctRecipients($envelope, []),
+            'correct_contact' => $machine->correctRecipientContact($recipient, 'Corrected Name', 'corrected@example.test'),
             'change_documents' => $machine->changeDocumentSet($envelope, static fn (DocumentSet $set): DocumentSetChange => DocumentSetChange::reorder($set, [])),
             'submit_values' => $machine->submitValues($recipient, []),
             'set_sender_values' => $machine->setSenderValues($envelope, []),
