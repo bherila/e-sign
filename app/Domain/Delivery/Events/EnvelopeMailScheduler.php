@@ -64,7 +64,7 @@ final readonly class EnvelopeMailScheduler
             EnvelopeEvent::Cancelled => $this->reportCancellation($envelope),
             EnvelopeEvent::Expired => $this->reportExpiry($envelope),
             EnvelopeEvent::FinalizationFailed => $this->alertOwners($envelope),
-            EnvelopeEvent::Created, EnvelopeEvent::RecipientDeclined => null,
+            EnvelopeEvent::Created, EnvelopeEvent::RecipientDeclined, EnvelopeEvent::Viewed => null,
         };
     }
 

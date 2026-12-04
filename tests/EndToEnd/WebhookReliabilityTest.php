@@ -106,7 +106,9 @@ class WebhookReliabilityTest extends TestCase
         $consumer->signAs($id, self::SIGNER);
         $consumer->drainWebhooks();
 
-        $type = 'signing_request.recipient.signed';
+        // The first delivery after signing in is the recipient's first view, so that is the
+        // one the dropped connection catches.
+        $type = 'signing_request.viewed';
 
         $lost = WebhookDelivery::query()->whereNull('response_status')->where('attempt', 1)->sole();
         $this->assertSame(DeliveryState::Failed, $lost->state);
@@ -140,7 +142,9 @@ class WebhookReliabilityTest extends TestCase
         $consumer->signAs($id, self::SIGNER);
         $consumer->drainWebhooks();
 
-        $type = 'signing_request.recipient.signed';
+        // The first delivery after signing in is the recipient's first view, so that is the
+        // one the dropped connection catches.
+        $type = 'signing_request.viewed';
 
         // Nothing reached the receiver at all.
         $this->assertSame([], $consumer->receiver->attempts($type));
@@ -166,13 +170,13 @@ class WebhookReliabilityTest extends TestCase
         $this->travel(5)->seconds();
         $consumer->signAs($id, self::SIGNER);
 
-        // Three events are now queued and none has been delivered. Hand them to the receiver
+        // Four events are now queued and none has been delivered. Hand them to the receiver
         // newest first: two events recorded seconds apart really can arrive reversed, and a
         // retry is all it takes.
-        $this->assertSame(3, $consumer->drainWebhooks(reverse: true));
+        $this->assertSame(4, $consumer->drainWebhooks(reverse: true));
 
         $attempts = $consumer->receiver->attempts();
-        $this->assertCount(3, $attempts);
+        $this->assertCount(4, $attempts);
 
         // Every one of them verified. Arrival order has nothing to do with the signature.
         foreach ($attempts as $attempt) {
@@ -182,21 +186,25 @@ class WebhookReliabilityTest extends TestCase
 
         $this->assertSame([
             'signing_request.recipient.signed',
+            'signing_request.viewed',
             'signing_request.sent',
             'signing_request.created',
         ], array_map(static fn ($a): string => $a->type, $attempts));
 
-        // The inbox applied the newest and refused to regress to the older two, which is the
+        // The inbox applied the newest and refused to regress to the older ones, which is the
         // out-of-order protection `docs/HANDOFF.md` §11 asks a consumer for. Both were still
         // acknowledged: answering anything else asks for a redelivery of an event this inbox
         // has already dealt with.
-        $this->assertSame(['signing_request.recipient.signed'], $consumer->receiver->processedTypes());
-        $this->assertTrue($attempts[1]->regressive);
+        // `viewed` happened in the same second as the signature (one sign-in, one submit), and
+        // an event no older than the newest seen is not a regression, so it is applied too.
+        $this->assertSame(['signing_request.recipient.signed', 'signing_request.viewed'], $consumer->receiver->processedTypes());
+        $this->assertFalse($attempts[1]->regressive);
         $this->assertTrue($attempts[2]->regressive);
+        $this->assertTrue($attempts[3]->regressive);
 
         // And `created_at` is what made that decision possible: it is when the transition
         // happened, not when the attempt was made.
-        $this->assertGreaterThanOrEqual(strtotime($attempts[2]->occurredAt), strtotime($attempts[0]->occurredAt));
+        $this->assertGreaterThanOrEqual(strtotime($attempts[3]->occurredAt), strtotime($attempts[0]->occurredAt));
     }
 
     public function test_a_replay_is_a_new_attempt_of_the_same_event_and_the_receiver_ignores_it(): void

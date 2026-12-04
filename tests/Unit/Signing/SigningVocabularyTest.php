@@ -81,6 +81,7 @@ class SigningVocabularyTest extends TestCase
         $this->assertSame([
             'signing_request.created',
             'signing_request.sent',
+            'signing_request.viewed',
             'signing_request.recipient.signed',
             'signing_request.recipient.declined',
             'signing_request.completed',

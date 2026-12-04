@@ -494,6 +494,9 @@ final readonly class EnvelopeStateMachine
                     'name' => $name,
                     'email' => $email,
                     'identity_snapshot' => json_encode($snapshot, JSON_THROW_ON_ERROR),
+                    // A view from the old mailbox was not this recipient's. Cleared, so the
+                    // corrected address's first session is published as their view.
+                    ...($changed['email'] ? ['viewed_at' => null] : []),
                 ]);
 
                 $this->commitEnvelope($locked, []);
@@ -758,6 +761,9 @@ final readonly class EnvelopeStateMachine
                 'attestation' => $attestation->public_id,
                 'attestation_sha256' => $attestation->attestation_sha256,
                 'signed_at' => $now->toIso8601String(),
+                // Every signer and approver has now signed. Not "the agreement is executed":
+                // that is `signing_request.completed`, after the sealed PDF exists.
+                'all_complete' => $everyoneSigned,
             ]);
 
             $this->syncBack($envelope, $locked);
