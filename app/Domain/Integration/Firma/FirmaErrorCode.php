@@ -116,6 +116,20 @@ enum FirmaErrorCode: string
 
     case Expired = 'expired';
 
+    /**
+     * `POST /signing-requests/{id}/resend` refusals, upstream's `ResendConflictError` codes
+     * (`NOT_SENT`, `ALREADY_FINISHED`, `RECIPIENTS_ALREADY_SIGNED`, `INVALID_SIGNING_ORDER`) in
+     * this enum's lowercase vocabulary. A cancelled, declined or expired request answers the
+     * three ended tokens above, as upstream's do.
+     */
+    case NotSent = 'not_sent';
+
+    case AlreadyFinished = 'already_finished';
+
+    case RecipientsAlreadySigned = 'recipients_already_signed';
+
+    case InvalidSigningOrder = 'invalid_signing_order';
+
     /** A change to the document set of a request that is no longer a draft. */
     case DocumentSetLocked = 'document_set_locked';
 
@@ -137,6 +151,15 @@ enum FirmaErrorCode: string
 
     /** A document set over 100 MB, or an upload over its own limit. */
     case DocumentSetTooLarge = 'document_set_too_large';
+
+    /* ------------------------------------------------------------------------ 429 */
+
+    /**
+     * A resend inside the cooldown after the last invitation or reminder to that recipient
+     * (`esign.signing.resend_cooldown_minutes`). Carries `Retry-After`. Upstream has no
+     * cooldown; its own `429` is a per-key request rate, which this surface does not impose.
+     */
+    case TooSoon = 'too_soon';
 
     /* ------------------------------------------------------------------ 422 */
 
@@ -174,7 +197,10 @@ enum FirmaErrorCode: string
             self::NoDocumentAvailable, self::InvalidState, self::AlreadySent,
             self::Declined, self::AlreadyCancelled, self::Expired,
             self::DocumentSetLocked, self::DocumentSetVersionConflict,
-            self::DocumentsLayoutVersionRequired => Response::HTTP_CONFLICT,
+            self::DocumentsLayoutVersionRequired,
+            self::NotSent, self::AlreadyFinished,
+            self::RecipientsAlreadySigned, self::InvalidSigningOrder => Response::HTTP_CONFLICT,
+            self::TooSoon => Response::HTTP_TOO_MANY_REQUESTS,
             self::RequestTooLarge, self::DocumentSetTooLarge => Response::HTTP_REQUEST_ENTITY_TOO_LARGE,
             self::UnprocessableEntity, self::ValidationFailed => Response::HTTP_UNPROCESSABLE_ENTITY,
             self::Unsupported => Response::HTTP_NOT_IMPLEMENTED,

@@ -231,8 +231,8 @@ class FirmaAuthTest extends TestCase
     /**
      * Out of profile is 501 naming the path, never 404 and never an empty success.
      *
-     * `/resend` is a real upstream route. Answering 404 would claim it does not exist;
-     * answering 200 would report that a signer had been written to when nobody had.
+     * `/reminders` is a real upstream route. Answering 404 would claim it does not exist;
+     * answering 200 would report that reminders had been scheduled when none had.
      */
     public function test_a_route_outside_the_profile_is_not_implemented(): void
     {
@@ -241,14 +241,14 @@ class FirmaAuthTest extends TestCase
         $envelope = $scenario->sent();
 
         $this->postJson(
-            self::BASE.'/signing-requests/'.$envelope->public_id.'/resend',
+            self::BASE.'/signing-requests/'.$envelope->public_id.'/reminders',
             [],
             FirmaFacadeScenario::headers($issued),
         )
             ->assertStatus(501)
             ->assertJsonPath('error', 'unsupported')
             ->assertJsonPath('details.profile', FirmaProfile::NAME)
-            ->assertJsonPath('details.unsupported_option', 'POST /'.ltrim(self::BASE, '/').'/signing-requests/'.$envelope->public_id.'/resend');
+            ->assertJsonPath('details.unsupported_option', 'POST /'.ltrim(self::BASE, '/').'/signing-requests/'.$envelope->public_id.'/reminders');
 
         $this->getJson(self::BASE.'/templates', FirmaFacadeScenario::headers($issued))
             ->assertStatus(501)

@@ -26,13 +26,17 @@ final class FirmaException extends RuntimeException
      * @param  array<string, mixed>  $extra  Additional top-level members, for the routes
      *                                       whose error schema is not `Error` — currently
      *                                       only `create-and-send`, which owes `code`,
-     *                                       `phase`, and `validation_errors`.
+     *                                       `phase`, and `validation_errors`;
+     *                                       and `/resend`, which owes `code`.
+     * @param  array<string, string>  $headers  Response headers the refusal owes, such as
+     *                                          `Retry-After` on a resend that is too soon.
      */
     public function __construct(
         public readonly FirmaErrorCode $errorCode,
         string $message,
         public readonly ?array $details = null,
         public readonly array $extra = [],
+        public readonly array $headers = [],
     ) {
         parent::__construct($message);
     }
@@ -111,6 +115,19 @@ final class FirmaException extends RuntimeException
                 'validation_errors' => $validationErrors,
             ] + ($signingRequestId === null ? [] : ['signing_request_id' => $signingRequestId]),
         );
+    }
+
+    /**
+     * A `/resend` refusal, in upstream's `ResendConflictError` envelope: `error` and `code`
+     * required, `details.current_order` and `details.invalid_recipients` where they apply.
+     * `message` is kept beside them for the reason `createAndSendValidation()` gives.
+     *
+     * @param  array<string, mixed>|null  $details
+     * @param  array<string, string>  $headers
+     */
+    public static function resendRefused(FirmaErrorCode $code, string $message, ?array $details = null, array $headers = []): self
+    {
+        return new self($code, $message, $details, ['code' => $code->value], $headers);
     }
 
     public function status(): int
