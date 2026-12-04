@@ -220,6 +220,40 @@ arrive after the `bounce` that superseded it. Ordering is decided by rank
 (`MailState::supersedes()`), not by arrival time, and a negative outcome always wins because
 that is the state an operator has to see.
 
+### A bounce on a signing invitation is also a webhook event
+
+When a bounce report arrives for an **invitation or reminder**, still addressed to the
+recipient's current address, `MailFeedbackRecorder` hands it to
+`App\Domain\Delivery\Events\RecipientBouncePublisher`, which publishes
+`signing_request.recipient.email_bounced` in the same transaction as the feedback row. The
+signing state machine is not touched: a bounce is information for the sender, so they can fix
+the address and send again before the request stalls. Shape and conditions:
+`docs/delivery/envelope-events.md`.
+
+Each provider's report is classified the same way, as a `BounceReport`:
+
+| Provider report | `type` | `sub_type` |
+|---|---|---|
+| Brevo `hardBounce` | `hard` | null |
+| Brevo `invalid_email`, `blocked` | `hard` | the Brevo event name |
+| Brevo `softBounce` | `soft` | null |
+| Brevo `error` | `soft` | `error` |
+| SES `Bounce` / `Permanent` | `hard` | SES `bounceSubType` |
+| SES `Bounce` / `Transient`, `Undetermined`, unclassified | `soft` | SES `bounceSubType` |
+| SES `Reject` | `hard` | `Reject` |
+| SES `Rendering Failure` | `soft` | `RenderingFailure` |
+
+`message` is Brevo's `reason`, or SES's first `diagnosticCode` (else the reject reason, else
+the rendering error). It is a receiving server's own words: control, format, line- and
+paragraph-separator and surrogate code points are removed, an empty result is null, and it is
+cut to 500 code points (`sub_type` to 64). Treat it as plain text; never render it as HTML.
+The classification is also stored on the mail's event row as `bounce_report`.
+
+One event per report, not per state change: an invitation can bounce soft, then hard, and a
+reminder can bounce again, and each is something a sender may act on. A provider retry of the
+same report (same message, same event name, same timestamp) is recorded on the mail's log and
+published once.
+
 ### Brevo — `POST /webhooks/mail/brevo`
 
 **Brevo signs nothing.** No HMAC, no computed header, no published source-IP range. The

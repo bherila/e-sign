@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Delivery\Mail\Feedback;
 
+use App\Domain\Delivery\Events\RecipientBouncePublisher;
 use App\Domain\Delivery\Mail\MailErrorRedactor;
 use App\Domain\Delivery\Mail\MailEventSource;
 use App\Domain\Delivery\Mail\MailState;
@@ -11,6 +12,7 @@ use App\Domain\Delivery\Mail\MessageId;
 use App\Domain\Delivery\Mail\Models\OutboundMail;
 use App\Domain\Delivery\Mail\Models\OutboundMailEvent;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Applies one piece of provider feedback: finds the message it is about, records the claim,
@@ -34,10 +36,21 @@ use Illuminate\Support\Carbon;
  * Out-of-order and duplicate webhooks are expected. Providers retry, and a `delivered` can
  * arrive after the `bounce` that superseded it, so ordering is decided by
  * MailState::supersedes() rather than by arrival time.
+ *
+ * A bounce on a signing invitation or reminder is also a webhook event,
+ * `signing_request.recipient.email_bounced`, written by RecipientBouncePublisher in the same
+ * transaction as the event row and the state change. One is published per bounce *report*,
+ * not per state change: a recipient's invitation can bounce soft, then hard, and a reminder
+ * can bounce again, and each of those is something a sender may act on. The same report
+ * delivered twice (a provider retry: same message, same event, same instant) is recorded and
+ * published once.
  */
 final class MailFeedbackRecorder
 {
-    public function __construct(private readonly MailErrorRedactor $redactor) {}
+    public function __construct(
+        private readonly MailErrorRedactor $redactor,
+        private readonly RecipientBouncePublisher $bounces,
+    ) {}
 
     /**
      * @param  array<string, mixed>  $payload  The provider body; redacted here, not by the caller.
@@ -50,6 +63,8 @@ final class MailFeedbackRecorder
      *                                                  one this application stored depends on
      *                                                  the transport. See
      *                                                  SesFeedbackProcessor::messageIds().
+     * @param  BounceReport|null  $bounce  The provider's classification, when this event is a
+     *                                     bounce. Ignored unless `$state` is `bounced`.
      */
     public function record(
         MailEventSource $source,
@@ -59,6 +74,7 @@ final class MailFeedbackRecorder
         array $payload = [],
         ?Carbon $occurredAt = null,
         array $alternateMessageIds = [],
+        ?BounceReport $bounce = null,
     ): OutboundMailEvent {
         $normalized = MessageId::normalize($messageId);
         $redacted = $this->redactor->payload($payload);
@@ -85,18 +101,60 @@ final class MailFeedbackRecorder
             ]);
         }
 
-        $previous = $mail->state;
-        $moved = $state !== null && $mail->applyFeedbackState($state, $occurredAt);
+        $bounce = $state === MailState::Bounced ? $this->redacted($bounce) : null;
 
-        // Same ordering rule as above, and it matters more here: these three fields are
-        // what an operator reads to tell a duplicate webhook from one this application
-        // chose to ignore, and a payload key of the same name must not be able to rewrite
-        // them.
-        return $mail->recordEvent($source, $event, [
-            'state_before' => $previous->value,
-            'state_after' => $mail->state->value,
-            'state_changed' => $moved,
-        ] + $redacted, $occurredAt);
+        return DB::transaction(function () use ($mail, $source, $event, $state, $redacted, $occurredAt, $bounce): OutboundMailEvent {
+            // A provider retry repeats the same report: same message, same event, same
+            // instant. Checked before this report's own row is written, and only when the
+            // provider stamped the event — an unstamped one gets "now" and cannot repeat.
+            $repeated = $bounce !== null && $mail->events()
+                ->where('event', $event)
+                ->where('occurred_at', $occurredAt)
+                ->exists();
+
+            $previous = $mail->state;
+            $moved = $state !== null && $mail->applyFeedbackState($state, $occurredAt);
+
+            // Same ordering rule as above, and it matters more here: these fields are what
+            // an operator reads to tell a duplicate webhook from one this application chose
+            // to ignore, and a payload key of the same name must not be able to rewrite them.
+            $ours = [
+                'state_before' => $previous->value,
+                'state_after' => $mail->state->value,
+                'state_changed' => $moved,
+            ];
+
+            if ($bounce !== null) {
+                // Not `bounce`: SES's own body has a `bounce` object, and ours-first would
+                // overwrite it rather than sit beside it.
+                $ours['bounce_report'] = $bounce->toArray();
+            }
+
+            $row = $mail->recordEvent($source, $event, $ours + $redacted, $occurredAt);
+
+            if ($bounce !== null && ! $repeated) {
+                $this->bounces->publish($mail, $bounce, $occurredAt);
+            }
+
+            return $row;
+        });
+    }
+
+    /**
+     * The report with the provider's words put through the same redaction as every other
+     * provider text this application keeps. A diagnostic line names addresses as often as not
+     * — the rejected one, a forwarding target — and the report is both stored on the mail's
+     * log and published to a receiver; neither is the place for a third party's address.
+     */
+    private function redacted(?BounceReport $bounce): ?BounceReport
+    {
+        if ($bounce === null) {
+            return null;
+        }
+
+        $clean = fn (?string $text): ?string => $text === null ? null : $this->redactor->text($text);
+
+        return new BounceReport($bounce->type, $clean($bounce->subType), $clean($bounce->message));
     }
 
     /**

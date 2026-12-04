@@ -32,6 +32,7 @@ difference between them is the whole of this document:
 | `markCompleted()` | `signing_request.completed` | `completed` | every recipient, and the sender |
 | `markFinalizationFailed()` | `esign.envelope.finalization.failed` | `admin_failure` | the workspace's owners |
 | `esign:signing:remind` | — | `reminder` | recipients still being waited on |
+| provider reports a bounced invitation or reminder | `signing_request.recipient.email_bounced` | — | nobody |
 
 Four of those rows are decisions rather than mechanics.
 
@@ -117,6 +118,42 @@ be a guess about a person's name, and `docs/HANDOFF.md` §2 does not guess ident
 **`designation` is the recipient's own**: `Signer`, `Approver` or `CC` (issue #169), the
 designation the state machine enforces. A CC recipient's `order` is its 1-based place among the
 envelope's CC recipients, since CC recipients take no part in the signing order.
+
+## A bounced invitation
+
+`signing_request.recipient.email_bounced` is the one event that is not a transition. A
+provider's bounce report arrives on the mail feedback endpoints (`docs/delivery/mail.md`,
+"Provider feedback"), and `App\Domain\Delivery\Events\RecipientBouncePublisher` records it
+in the same transaction as the feedback row. Nothing in the state machine moves: the envelope
+is still `sent` or `in_progress`, and the recipient is still the one being waited on.
+
+```json
+{
+  "signing_request": { "id": "…", "name": "…", "…": "the same object as every other event" },
+  "recipient": { "id": "…", "name": "…", "email": "…", "designation": "Signer", "order": 1, "…": "…" },
+  "recipients": [ { "…": "the same recipient" } ],
+  "bounce": { "type": "hard", "sub_type": null, "message": "550 5.1.1 user unknown", "will_retry": false },
+  "workspace": { "id": "…", "name": "…" }
+}
+```
+
+- **`recipient`** is upstream's name for the one party the event is about; **`recipients[]`**
+  carries the same object, as every recipient-scoped event here does. Both are
+  `SigningRequestPayload::recipient()`.
+- **`bounce.type`** is `hard` (the address will not take mail: correct it) or `soft` (this
+  message did not arrive; the next may). `sub_type` and `message` are the provider's, cleaned
+  and bounded; plain text, never HTML. The classification table is in `docs/delivery/mail.md`.
+- **`bounce.will_retry`** is always `false`: neither provider retries a message it has reported
+  bounced, and this application does not resend one on its own. A later reminder is a new
+  message with its own outcome, and can produce its own event.
+
+Published only for an **invitation or reminder** (the two messages that ask a recipient to
+act), written to an envelope recipient that still exists, at the address that recipient
+**still has**. A bounce for an address the sender has since corrected would tell a receiver
+the current address is bad. Every other bounce is recorded on the mail and published nowhere.
+
+There is no per-endpoint rate limit here, so this event never displaces another. A sender who
+sends in bulk can still give it an endpoint of its own with `--event`.
 
 ## Links in messages
 

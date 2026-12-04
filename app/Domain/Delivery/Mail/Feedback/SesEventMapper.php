@@ -96,4 +96,48 @@ final class SesEventMapper
             'bounce_subtype' => is_string($subtype) ? substr(trim($subtype), 0, 64) : null,
         ];
     }
+
+    /**
+     * The bounce this notification describes, or null when it is not one.
+     *
+     * `Permanent` is hard and `Transient` is soft, which is what SES means by them.
+     * `Undetermined`, or a bounce SES did not classify, is soft: calling it hard would tell a
+     * sender to replace an address nobody has shown to be wrong. A `Reject` (SES refused to
+     * send, usually a suppression-list match or a virus) is hard, since sending the same thing
+     * again is refused again; a `Rendering Failure` is soft, since the address is not the
+     * problem. The SES sub-type is the sub-type, and the first bounced recipient's diagnostic
+     * code (else the reject reason, else the rendering error) is the message.
+     *
+     * @param  array<string, mixed>  $message  The decoded SES notification.
+     */
+    public function bounceReport(string $notificationType, array $message): ?BounceReport
+    {
+        $type = strtolower(trim($notificationType));
+
+        if ($type === 'bounce') {
+            $bounce = is_array($message['bounce'] ?? null) ? $message['bounce'] : [];
+            $subtype = is_string($bounce['bounceSubType'] ?? null) ? $bounce['bounceSubType'] : null;
+            $recipients = is_array($bounce['bouncedRecipients'] ?? null) ? $bounce['bouncedRecipients'] : [];
+            $first = is_array($recipients[0] ?? null) ? $recipients[0] : [];
+            $diagnostic = is_string($first['diagnosticCode'] ?? null) ? $first['diagnosticCode'] : null;
+
+            return ($bounce['bounceType'] ?? null) === 'Permanent'
+                ? BounceReport::hard($subtype, $diagnostic)
+                : BounceReport::soft($subtype, $diagnostic);
+        }
+
+        if ($type === 'reject') {
+            $reject = is_array($message['reject'] ?? null) ? $message['reject'] : [];
+
+            return BounceReport::hard('Reject', is_string($reject['reason'] ?? null) ? $reject['reason'] : null);
+        }
+
+        if ($type === 'rendering failure' || $type === 'renderingfailure') {
+            $failure = is_array($message['failure'] ?? null) ? $message['failure'] : [];
+
+            return BounceReport::soft('RenderingFailure', is_string($failure['errorMessage'] ?? null) ? $failure['errorMessage'] : null);
+        }
+
+        return null;
+    }
 }
