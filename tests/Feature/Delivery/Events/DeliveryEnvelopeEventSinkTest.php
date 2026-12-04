@@ -108,6 +108,8 @@ class DeliveryEnvelopeEventSinkTest extends TestCase
         $this->assertNotNull($payload['signing_request']['timestamps']['sent_on']);
         $this->assertNull($payload['signing_request']['download']);
         $this->assertSame($this->scenario->workspace->public_id, $payload['workspace']['id']);
+        // The workspace's own name, never a placeholder (upstream v1.43.0 fixed theirs).
+        $this->assertSame($this->scenario->workspace->name, $payload['workspace']['name']);
 
         // The envelope-scoped event describes everybody; the sequential invitation does not.
         $this->assertCount(2, $payload['recipients']);
