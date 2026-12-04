@@ -39,6 +39,7 @@ use Illuminate\Support\Str;
  * @property string|null $decline_reason
  * @property CarbonImmutable|null $invited_at
  * @property CarbonImmutable|null $last_reminded_at
+ * @property CarbonImmutable|null $viewed_at
  * @property array<string, mixed> $identity_snapshot
  */
 class EnvelopeRecipient extends Model
@@ -69,6 +70,7 @@ class EnvelopeRecipient extends Model
             // never read by the state machine. See the migration that adds them.
             'invited_at' => 'immutable_datetime',
             'last_reminded_at' => 'immutable_datetime',
+            'viewed_at' => 'immutable_datetime',
             'created_at' => 'immutable_datetime',
             'updated_at' => 'immutable_datetime',
         ];

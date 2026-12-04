@@ -89,9 +89,20 @@ final readonly class DeliveryEnvelopeEventSink implements EnvelopeEventSink
     {
         $recipient = $this->actingRecipient($envelope, $event, $payload);
 
-        return $recipient === null
-            ? SigningRequestPayload::for($envelope)
-            : SigningRequestPayload::forRecipient($envelope, $recipient);
+        if ($recipient === null) {
+            return SigningRequestPayload::for($envelope);
+        }
+
+        $data = SigningRequestPayload::forRecipient($envelope, $recipient);
+
+        // Upstream's v1.42 field: true only once every signer and approver has signed. Taken
+        // from the state machine's own verdict at the moment of the acceptance rather than
+        // recomputed here, where a later transition could already have moved the rows.
+        if ($event === EnvelopeEvent::RecipientSigned) {
+            $data['all_complete'] = ($payload['all_complete'] ?? false) === true;
+        }
+
+        return $data;
     }
 
     /**
@@ -99,7 +110,7 @@ final readonly class DeliveryEnvelopeEventSink implements EnvelopeEventSink
      */
     private function actingRecipient(Envelope $envelope, EnvelopeEvent $event, array $payload): ?EnvelopeRecipient
     {
-        if (! in_array($event, [EnvelopeEvent::RecipientSigned, EnvelopeEvent::RecipientDeclined], true)) {
+        if (! in_array($event, [EnvelopeEvent::Viewed, EnvelopeEvent::RecipientSigned, EnvelopeEvent::RecipientDeclined], true)) {
             return null;
         }
 
@@ -123,6 +134,6 @@ final readonly class DeliveryEnvelopeEventSink implements EnvelopeEventSink
      */
     private function schedulesMail(EnvelopeEvent $event): bool
     {
-        return ! in_array($event, [EnvelopeEvent::Created, EnvelopeEvent::RecipientDeclined], true);
+        return ! in_array($event, [EnvelopeEvent::Created, EnvelopeEvent::RecipientDeclined, EnvelopeEvent::Viewed], true);
     }
 }

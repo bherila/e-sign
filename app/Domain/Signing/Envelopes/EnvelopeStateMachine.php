@@ -758,6 +758,9 @@ final readonly class EnvelopeStateMachine
                 'attestation' => $attestation->public_id,
                 'attestation_sha256' => $attestation->attestation_sha256,
                 'signed_at' => $now->toIso8601String(),
+                // Every signer and approver has now signed. Not "the agreement is executed":
+                // that is `signing_request.completed`, after the sealed PDF exists.
+                'all_complete' => $everyoneSigned,
             ]);
 
             $this->syncBack($envelope, $locked);
