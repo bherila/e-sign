@@ -7,6 +7,7 @@ use App\Domain\Identity\Credentials\Console\ListServiceCredentialsCommand;
 use App\Domain\Identity\Credentials\Console\RevokeServiceCredentialCommand;
 use App\Domain\Identity\Credentials\Console\RotateServiceCredentialCommand;
 use App\Domain\Integration\Native\ErrorCode;
+use App\Domain\Preparation\Drafting\Console\DraftingEnginesCommand;
 use App\Http\Middleware\AuthenticateServiceCredential;
 use App\Http\Middleware\Compat\FirmaRequestSizeLimit;
 use App\Http\Middleware\RequireScope;
@@ -53,6 +54,7 @@ return Application::configure(basePath: dirname(__DIR__))
         RotateServiceCredentialCommand::class,
         RevokeServiceCredentialCommand::class,
         ListServiceCredentialsCommand::class,
+        DraftingEnginesCommand::class,
     ])
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->authenticateSessions();

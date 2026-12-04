@@ -609,6 +609,61 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Drafting: Markdown and LaTeX rendered to PDF
+    |--------------------------------------------------------------------------
+    |
+    | A draft is a Markdown or LaTeX source with `{{ variable }}` placeholders,
+    | rendered to a PDF that then goes through the same intake as an upload
+    | (docs/preparation/drafting.md).
+    |
+    | Off unless switched on. Rendering runs a TeX engine over text a
+    | workspace member wrote, so a deployment opts in once the engines are
+    | installed and it has read what the sandbox does and does not confine.
+    |
+    | The binaries are absolute paths and are never looked up on PATH. A
+    | format whose engine is missing is refused by name, never rendered by
+    | something else. Only Pandoc and pdfTeX are offered; LuaLaTeX, XeLaTeX
+    | and Tectonic are left out on purpose (DraftEngine says why).
+    |
+    | `prlimit` (util-linux) caps the size of any file an engine writes.
+    | Empty to go without; the deadline then bounds it alone, and
+    | `php artisan esign:drafting:engines` says so.
+    |
+    */
+
+    'drafting' => [
+        'enabled' => (bool) env('ESIGN_DRAFTING_ENABLED', false),
+
+        'binaries' => [
+            'pandoc' => (string) env('ESIGN_DRAFTING_PANDOC', '/usr/bin/pandoc'),
+            'pdflatex' => (string) env('ESIGN_DRAFTING_PDFLATEX', '/usr/bin/pdflatex'),
+            'env' => (string) env('ESIGN_DRAFTING_ENV', '/usr/bin/env'),
+            'prlimit' => (string) env('ESIGN_DRAFTING_PRLIMIT', '/usr/bin/prlimit'),
+        ],
+
+        // PATH inside the sandbox: where pdfTeX finds its helpers (kpsewhich,
+        // mktexpk) and Pandoc finds nothing it needs.
+        'path' => (string) env('ESIGN_DRAFTING_PATH', '/usr/local/bin:/usr/bin:/bin'),
+
+        // Each render gets a fresh directory under this one, removed afterwards.
+        'work_path' => (string) env('ESIGN_DRAFTING_WORK_PATH', storage_path('app/drafting')),
+
+        // Wall-clock seconds for one engine run, after which it is killed.
+        'timeout_seconds' => (int) env('ESIGN_DRAFTING_TIMEOUT_SECONDS', 30),
+
+        // pdfTeX runs twice by default, so references and page totals resolve.
+        'latex_passes' => (int) env('ESIGN_DRAFTING_LATEX_PASSES', 2),
+
+        'max_source_bytes' => (int) env('ESIGN_DRAFTING_MAX_SOURCE_BYTES', 262_144),
+        'max_value_bytes' => (int) env('ESIGN_DRAFTING_MAX_VALUE_BYTES', 4_096),
+        'max_output_bytes' => (int) env('ESIGN_DRAFTING_MAX_OUTPUT_BYTES', 20_971_520),
+
+        // The prlimit ceiling on any one file the engine writes.
+        'max_file_bytes' => (int) env('ESIGN_DRAFTING_MAX_FILE_BYTES', 104_857_600),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Native API (Stage 5, issue #41)
     |--------------------------------------------------------------------------
     |
