@@ -70,13 +70,23 @@ final readonly class ReminderScheduler
                 continue;
             }
 
-            $signingUrl = $this->signingUrls->signingUrlFor($recipient);
+            $sent = DB::transaction(function () use ($envelope, $recipient, $now, $remindedBefore): bool {
+                // The recipient row is held from here to the enqueue, as on every path that
+                // rotates a recipient's link (the invitation, a sender's resend, an address
+                // correction): minting revokes the previous link, and without one lock a
+                // resend could revoke the link this reminder is about to send. Re-read under
+                // the lock so the state and the address are the ones in force now.
+                /** @var EnvelopeRecipient|null $locked */
+                $locked = EnvelopeRecipient::query()->whereKey($recipient->getKey())->lockForUpdate()->first();
 
-            $sent = DB::transaction(function () use ($envelope, $recipient, $signingUrl, $now, $remindedBefore): bool {
+                if ($locked === null || $locked->state !== RecipientState::Active) {
+                    return false;
+                }
+
                 // Re-checked as a conditional update so two schedulers — a cron overlapping
                 // itself, or a manual run beside the daily one — cannot both send.
-                $claimed = $recipient->newQuery()
-                    ->whereKey($recipient->getKey())
+                $claimed = $locked->newQuery()
+                    ->whereKey($locked->getKey())
                     ->where(function ($query) use ($remindedBefore): void {
                         $query->whereNull('last_reminded_at')->orWhere('last_reminded_at', '<=', $remindedBefore);
                     })
@@ -86,21 +96,24 @@ final readonly class ReminderScheduler
                     return false;
                 }
 
+                // After the claim, so a minter that throws rolls the claim back with it.
+                $signingUrl = $this->signingUrls->signingUrlFor($locked);
+
                 $this->outbox->enqueue(
                     kind: MailKind::Reminder,
-                    recipient: new MailRecipient($recipient->email, $recipient->name),
+                    recipient: new MailRecipient($locked->email, $locked->name),
                     context: new MailContext(
-                        recipientName: $recipient->name,
+                        recipientName: $locked->name,
                         senderName: EnvelopeAudience::senderName($envelope),
                         agreementTitle: $envelope->title,
                         actionUrl: $signingUrl,
                         expiresAt: $envelope->expires_at,
-                        requestedAction: $recipient->designation === RecipientDesignation::Approver
+                        requestedAction: $locked->designation === RecipientDesignation::Approver
                             ? MailContext::ACTION_APPROVE
                             : null,
                     ),
                     workspace: $envelope->workspace,
-                    related: $recipient,
+                    related: $locked,
                 );
 
                 return true;

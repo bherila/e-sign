@@ -108,4 +108,63 @@ describe('AgreementDetail', () => {
       reason: 'Superseded',
     });
   });
+  it('shows a bounced invitation as an alert with the server\'s words as text, and resends it', async () => {
+    const bounced = payload({
+      deliveries: {
+        r2: {
+          kind: 'invitation',
+          state: 'bounced',
+          at: '2026-11-03T01:00:00Z',
+          bounce: { type: 'hard', sub_type: null, message: '<b>550</b> user unknown' },
+          needs_attention: true,
+          resend_url: '/w/agreements/E/recipients/r2/resend-invitation',
+        },
+        r1: {
+          kind: 'invitation',
+          state: 'delivered',
+          at: '2026-11-02T01:00:00Z',
+          bounce: null,
+          needs_attention: false,
+          resend_url: null,
+        },
+      },
+    });
+    const fetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () =>
+        JSON.stringify(
+          payload({
+            deliveries: {
+              r2: { kind: 'invitation', state: 'queued', at: null, bounce: null, needs_attention: false, resend_url: null },
+            },
+          }),
+        ),
+    }));
+    globalThis.fetch = fetch as unknown as typeof globalThis.fetch;
+
+    render(<AgreementDetail initial={bounced} />);
+
+    expect(screen.getByTestId('undelivered-alert')).toHaveTextContent('The invitation to Sam Seller was not delivered.');
+    expect(screen.getByText('Invitation bounced: the address does not accept mail', { exact: false })).toBeInTheDocument();
+    expect(screen.getByText('Invitation delivered', { exact: false })).toBeInTheDocument();
+    // Text, not markup.
+    expect(screen.getByText('<b>550</b> user unknown')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Resend invitation' }));
+
+    await waitFor(() =>
+      expect(screen.getByText('A new invitation is on its way. The previous link no longer works.')).toBeInTheDocument(),
+    );
+    expect((fetch.mock.calls[0] as unknown[])[0]).toBe('/w/agreements/E/recipients/r2/resend-invitation');
+    expect(screen.queryByTestId('undelivered-alert')).not.toBeInTheDocument();
+    expect(screen.getByText('Invitation waiting to send', { exact: false })).toBeInTheDocument();
+  });
+
+  it('shows no alert and no resend when nothing needs attention', () => {
+    render(<AgreementDetail initial={payload()} />);
+
+    expect(screen.queryByTestId('undelivered-alert')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Resend invitation' })).not.toBeInTheDocument();
+  });
 });

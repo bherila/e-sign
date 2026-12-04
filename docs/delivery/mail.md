@@ -254,6 +254,34 @@ reminder can bounce again, and each is something a sender may act on. A provider
 same report (same message, same event name, same timestamp) is recorded on the mail's log and
 published once.
 
+### What the sender sees, and "Resend invitation"
+
+Provider feedback is also shown to the people who can act on it, in the application rather than
+by email: nobody is mailed about a bounce.
+
+- **On the agreement page**, each recipient shows what happened to the last signing message
+  they were sent (invitation or reminder, whichever is newer): waiting to send, sent, delivered,
+  bounced (hard bounces say the address does not accept mail), marked as spam, or could not be
+  sent. A bounce shows the receiving server's own words, as text. While that message is
+  undelivered and the recipient is still the one being waited on, at the address it went to, a
+  banner says so. Read by `App\Domain\Delivery\Mail\RecipientDeliveryReader`.
+- **On the agreements list**, members who may manage agreements see every such recipient in
+  the workspace (the last 30 days, at most 20 rows), each linking to its agreement. Members who
+  may only read see the status on the agreement page and no banner.
+- The alert clears by itself when it stops being true: a resend that is not undelivered, a
+  corrected address, the recipient acting anyway, or the agreement closing. There is nothing to
+  dismiss.
+
+**Resend invitation** (`POST /workspaces/{workspace}/agreements/{envelope}/recipients/{recipient}/resend-invitation`,
+`App\Domain\Delivery\Events\InvitationResender`) is offered for a recipient being waited on
+(`active`, already invited, not a copy recipient) while the agreement is out for signature. It
+mints a fresh signing link, which revokes the previous one, writes a new `invitation` message
+(the bounced one keeps its state), and audits `delivery.invitation.resent` against the sender.
+The signing state does not move. It is refused with `409` (`not_open`, `not_waiting`) or `429`
+(`too_soon`, within `ESIGN_SIGNING_RESEND_COOLDOWN_MINUTES`, default 10, of the last invitation
+or reminder to that recipient). Resending a hard bounce to the same address will bounce again;
+the fix for that is the correct address.
+
 ### Brevo — `POST /webhooks/mail/brevo`
 
 **Brevo signs nothing.** No HMAC, no computed header, no published source-IP range. The
