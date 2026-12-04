@@ -287,14 +287,7 @@ final readonly class EnvelopeStateMachine
                     throw RecipientNotEligible::notActive($lockedRecipient, 'submit values');
                 }
 
-                // The caller loaded this recipient before taking the lock. If the sender corrected
-                // the address in between (`correct_contact`), this request began under the old
-                // address's session, which the correction ended: its values must not land on the
-                // newly addressed recipient. Acceptance needs no such check, since a correction
-                // bumps the envelope version that every acceptance quotes back.
-                if ($lockedRecipient->email !== $recipient->email) {
-                    throw RecipientNotEligible::contactChanged($lockedRecipient, 'submit values');
-                }
+                $this->assertContactUnchanged($lockedRecipient, $recipient, 'submit values');
 
                 $written = [];
 
@@ -715,6 +708,8 @@ final readonly class EnvelopeStateMachine
                 throw RecipientNotEligible::notActive($lockedRecipient, 'accept');
             }
 
+            $this->assertContactUnchanged($lockedRecipient, $recipient, 'accept');
+
             $this->assertRequiredFieldsComplete($locked, $lockedRecipient);
 
             $material = MaterialValues::forEnvelope($locked);
@@ -807,6 +802,8 @@ final readonly class EnvelopeStateMachine
                 if ($lockedRecipient->state !== RecipientState::Active) {
                     throw RecipientNotEligible::notActive($lockedRecipient, 'decline');
                 }
+
+                $this->assertContactUnchanged($lockedRecipient, $recipient, 'decline');
 
                 // Read under the lock, from the locked row, so a sender who turned declining
                 // off cannot be raced by a decline already in flight (issue #165).
@@ -1191,6 +1188,23 @@ final readonly class EnvelopeStateMachine
      * A fixed lock order is what stops two transitions on the same envelope from deadlocking
      * on MySQL and MariaDB when one starts from the envelope and the other from a recipient.
      */
+    /**
+     * Refuse a recipient's own move when the sender corrected their address after the request
+     * loaded them.
+     *
+     * Every guest request loads its recipient before taking any lock. If `correct_contact`
+     * commits in between, the request began under the old address's session, which the
+     * correction ended; nothing it does may land on the newly addressed recipient. Comparing the
+     * address the request loaded with the locked row's catches exactly that window. Acceptance
+     * is held by the envelope version as well, which a correction bumps.
+     */
+    private function assertContactUnchanged(EnvelopeRecipient $locked, EnvelopeRecipient $loaded, string $action): void
+    {
+        if ($locked->email !== $loaded->email) {
+            throw RecipientNotEligible::contactChanged($locked, $action);
+        }
+    }
+
     private function lockRecipient(EnvelopeRecipient $recipient): EnvelopeRecipient
     {
         $locked = EnvelopeRecipient::query()->whereKey($recipient->getKey())->lockForUpdate()->first();

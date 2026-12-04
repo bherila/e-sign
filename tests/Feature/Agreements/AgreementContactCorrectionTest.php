@@ -203,6 +203,26 @@ final class AgreementContactCorrectionTest extends TestCase
         $this->assertSame(0, EnvelopeFieldValue::query()->where('recipient_id', $buyer->getKey())->where('set_by', ValueSource::Recipient)->count());
     }
 
+    public function test_a_decline_already_in_flight_under_the_old_address_is_refused_once_it_is_corrected(): void
+    {
+        [$envelope, $buyer] = $this->invited();
+        $loadedBeforeCorrection = EnvelopeRecipient::query()->findOrFail($buyer->getKey());
+
+        $this->actingAs($this->sender)
+            ->patchJson($this->url($envelope, "/recipients/{$buyer->public_id}/contact"), ['name' => $buyer->name, 'email' => 'buyer.fixed@example.test'])
+            ->assertOk();
+
+        try {
+            $this->app->make(EnvelopeStateMachine::class)->decline($loadedBeforeCorrection, 'Declined by whoever held the old link.');
+            $this->fail('A decline begun under the old address must not end the agreement after the correction.');
+        } catch (RecipientNotEligible $refused) {
+            $this->assertStringContainsString('changed their email address', $refused->getMessage());
+        }
+
+        $this->assertSame(RecipientState::Active, $buyer->fresh()?->state);
+        $this->assertNotSame(EnvelopeState::Declined, $envelope->fresh()?->state);
+    }
+
     public function test_a_recipient_who_has_acted_cannot_be_corrected(): void
     {
         [$envelope, $buyer] = $this->invited();
