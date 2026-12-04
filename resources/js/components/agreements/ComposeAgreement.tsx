@@ -11,12 +11,14 @@ import {
   valuesPayload,
 } from '@/agreements/compose';
 import { displayName, type Recipient as EnvelopeRecipient } from '@/agreements/model';
+import DraftSource from '@/components/agreements/DraftSource';
 import UploadSource from '@/components/agreements/UploadSource';
 import PartiesEditor from '@/components/parties/PartiesEditor';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import type { DraftFormat } from '@/drafting/model';
 import { navigate } from '@/lib/navigate';
 import { RequestError, requestJson } from '@/lib/requestJson';
 import { partiesOf, type Party, partyProblems } from '@/parties/parties';
@@ -39,7 +41,14 @@ export interface ComposePage {
     publish: string;
     editor: string;
     resume: string;
+    drafts: string;
+    draftsStore: string;
+    draft: string;
+    draftsPreview: string;
+    draftsRender: string;
   };
+  /** Markdown and LaTeX drafting, where this deployment renders it. */
+  drafting?: { formats: DraftFormat[] };
   preselectTemplate?: string | null;
   /** A one-off template the upload flow just prepared: published here, retired once sent. */
   oneOffTemplate?: string | null;
@@ -459,6 +468,7 @@ export default function ComposeAgreement({ page }: ComposeAgreementProps) {
               resume: page.urls.resume,
             }}
           />
+          {page.drafting && page.drafting.formats.length > 0 ? <DraftSource urls={page.urls} formats={page.drafting.formats} /> : null}
         </section>
       ) : null}
 

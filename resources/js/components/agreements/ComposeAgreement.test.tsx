@@ -30,6 +30,11 @@ const page: ComposePage = {
     publish: '/w/templates/__TEMPLATE__/versions/__VERSION__/publish',
     editor: '/w/templates/__TEMPLATE__/versions/__VERSION__/editor',
     resume: '/w/agreements/new?oneoff=__TEMPLATE__',
+    drafts: '/w/drafts',
+    draftsStore: '/w/drafts',
+    draft: '/w/drafts/__DRAFT__',
+    draftsPreview: '/w/drafts/preview',
+    draftsRender: '/w/drafts/render',
   },
 };
 

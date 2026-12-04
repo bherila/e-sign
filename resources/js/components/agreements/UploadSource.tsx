@@ -5,11 +5,9 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { navigate } from '@/lib/navigate';
-import { RequestError, requestJson } from '@/lib/requestJson';
+import { failureText, startOneOff } from '@/lib/oneOff';
 import { uploadDocuments } from '@/lib/uploadDocuments';
-import { newParty, type Party, partyProblems, starterSchema } from '@/parties/parties';
-import { fill, type Template, type TemplateVersionSummary } from '@/templates/model';
+import { newParty, type Party, partyProblems } from '@/parties/parties';
 
 interface UploadSourceProps {
   urls: {
@@ -61,32 +59,12 @@ export default function UploadSource({ urls }: UploadSourceProps) {
     try {
       setBusy('Checking the PDF…');
       const documents = await uploadDocuments(urls.documents, files, (done, total) => setBusy(`Checking the PDFs (${done} of ${total})…`));
-      const [first, ...rest] = documents;
-      if (!first) throw new RequestError('No document was uploaded.', 0);
 
       setBusy('Preparing the fields…');
-      const template = await requestJson<Template>(urls.templatesStore, 'POST', {
-        name: title.trim().slice(0, 200),
-        description: 'One-off agreement. Retired automatically once the agreement is created; restore it to reuse.',
-      });
-
-      const version = await requestJson<TemplateVersionSummary>(fill(urls.versions, { template: template.id }), 'POST', {
-        document_id: first.id,
-        ...(rest.length > 0 ? { additional_document_ids: rest.map((document) => document.id) } : {}),
-        field_schema: starterSchema(first.id, parties),
-      });
-
-      const resume = fill(urls.resume, { template: template.id });
-      navigate(
-        `${fill(urls.editor, { template: template.id, version: version.version })}?continue=${encodeURIComponent(resume)}`,
-      );
+      await startOneOff(urls, title, documents, parties);
     } catch (failure) {
       setBusy(null);
-      setError(
-        failure instanceof RequestError
-          ? [failure.message, ...Object.values(failure.fieldErrors).flat()].filter((line, index, all) => all.indexOf(line) === index).join(' ')
-          : 'The PDF could not be prepared.',
-      );
+      setError(failureText(failure, 'The PDF could not be prepared.'));
     }
   }
 

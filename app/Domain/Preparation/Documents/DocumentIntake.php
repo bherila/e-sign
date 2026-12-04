@@ -98,6 +98,9 @@ final readonly class DocumentIntake
      * audit trail names the actor instead. A fabricated user id would be worse than an honest
      * absence: it would make an integration's upload indistinguishable from a person's.
      *
+     * A person who made the bytes here (a draft rendered to PDF) is named as `$uploader`,
+     * exactly as an upload names them.
+     *
      * The MIME type is fixed by the caller rather than sniffed, because there is no uploaded
      * file to sniff — and it is not taken from the request either. Whether the bytes really
      * are a PDF is decided by the preflight parser, which is the only judge that matters.
@@ -111,13 +114,14 @@ final readonly class DocumentIntake
         string $title,
         AuditActor $actor,
         string $mimeType = 'application/pdf',
+        ?User $uploader = null,
     ): Document {
         $staged = $this->stageBytes($bytes);
 
         try {
             return $this->record(
                 $workspace,
-                null,
+                $uploader,
                 $actor,
                 $mimeType,
                 $staged,

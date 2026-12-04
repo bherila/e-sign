@@ -9,6 +9,8 @@ use App\Domain\Identity\Models\Workspace;
 use App\Domain\Integration\Native\EnvelopeService;
 use App\Domain\Integration\Native\EnvelopeValueReader;
 use App\Domain\Integration\Native\FieldValueView;
+use App\Domain\Preparation\Drafting\DraftFormat;
+use App\Domain\Preparation\Drafting\DraftRenderer;
 use App\Domain\Preparation\Templates\Models\Template;
 use App\Domain\Preparation\Templates\Models\TemplateVersion;
 use App\Domain\Preparation\Templates\TemplateService;
@@ -43,6 +45,7 @@ class AgreementComposeController extends Controller
         private readonly EnvelopeService $envelopes,
         private readonly EnvelopeValueReader $values,
         private readonly TemplateService $templates,
+        private readonly DraftRenderer $drafting,
     ) {}
 
     public function create(ComposeAgreementRequest $request): View
@@ -216,6 +219,19 @@ class AgreementComposeController extends Controller
                 'publish' => route('templates.versions.publish', $ids + ['template' => '__TEMPLATE__', 'version' => '__VERSION__']),
                 'editor' => route('editor.show', $ids + ['template' => '__TEMPLATE__', 'version' => '__VERSION__']),
                 'resume' => route('agreements.create', $ids).'?oneoff=__TEMPLATE__',
+                'drafts' => route('drafts.index', $ids),
+                'draftsStore' => route('drafts.store', $ids),
+                'draft' => route('drafts.update', $ids + ['draft' => '__DRAFT__']),
+                'draftsPreview' => route('drafts.preview', $ids),
+                'draftsRender' => route('drafts.render', $ids),
+            ],
+            // Markdown and LaTeX drafting is offered only where it is switched on and its
+            // engines are installed (docs/preparation/drafting.md).
+            'drafting' => [
+                'formats' => array_values(array_map(
+                    static fn (DraftFormat $format): string => $format->value,
+                    array_filter(DraftFormat::cases(), fn (DraftFormat $format): bool => $this->drafting->supports($format)),
+                )),
             ],
         ];
     }
