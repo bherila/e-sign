@@ -121,7 +121,7 @@ final readonly class ContractCatalog
         $contract = Contract::query()
             ->where('workspace_id', $workspace->getKey())
             ->where('public_id', $publicId)
-            ->with(['instruments.envelope', 'terms.instrument'])
+            ->with(['instruments.envelope', 'instruments.importedRecord', 'terms.instrument'])
             ->first();
 
         if (! $contract instanceof Contract) {

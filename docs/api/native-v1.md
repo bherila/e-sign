@@ -72,8 +72,8 @@ surface belongs at the edge, where the operator can see the traffic.
 | `templates:read` | `GET /templates`, `GET /templates/{template}` |
 | `envelopes:read` | `GET /envelopes/{envelope}` and everything under it |
 | `envelopes:write` | `POST /envelopes`, `PATCH`, `send`, `cancel` |
-| `contracts:read` | `GET /contracts`, `GET /contracts/{contract}` |
-| `contracts:write` | `POST /contracts/{contract}/instruments/{instrument}/terms` |
+| `contracts:read` | `GET /contracts`, `GET /contracts/{contract}`, `GET /contracts/{contract}/instruments/{instrument}/document` |
+| `contracts:write` | `POST /contracts/{contract}/instruments/{instrument}/terms`, `POST /contracts/import`, `POST /contracts/import/manifests`, `POST /contracts/import/uploads` |
 | `webhooks:manage` | everything under `/webhooks/endpoints` |
 | *(none)* | `GET /me`, `GET /openapi.json` |
 
@@ -112,6 +112,7 @@ human reading a log, and `details` appears only when there is something structur
 | `method_not_allowed` | 405 | |
 | `illegal_transition` | 409 | The move is illegal from this state, whoever asks (`details.transition`, `details.from`) |
 | `conflict` | 409 | The move was legal and somebody else made it first — re-read and retry |
+| `import_conflict` | 409 | This source id was already imported with different details (`details.differences`, and the first import's `contract_id` and `instrument_id`) |
 | `not_completed` | 409 | Artifacts asked for before the envelope completed |
 | `idempotency_key_in_flight` | 409 | A request with this key is still running |
 | `validation_failed` | 422 | The body did not validate (`details.fields`) |
@@ -235,6 +236,11 @@ returned whole and still carry `meta.next_cursor: null`, so one paging loop work
 | `GET` | `/contracts` | `contracts:read` | Paginated, newest first. `?status=`, `?reference=`, `?counterparty=`, `?expiring_before=`. |
 | `GET` | `/contracts/{contract}` | `contracts:read` | With its instruments, in order, its effective terms and their history. |
 | `POST` | `/contracts/{contract}/instruments/{instrument}/terms` | `contracts:write` | Records terms on one instrument, with a reason. Returns the contract. |
+| `GET` | `/contracts/{contract}/instruments/{instrument}/document` | `contracts:read` | An imported instrument's PDF, exactly as received. |
+| `POST` | `/contracts/import` | `contracts:write` | Imports one agreement executed elsewhere. Idempotent on its source id. |
+| `POST` | `/contracts/import/manifests` | `contracts:write` | Up to 200 uploaded documents, JSON or CSV; one outcome per line. |
+| `POST` | `/contracts/import/uploads` | `contracts:write` | Upload-first: returns a `document_id` and a signed URL. |
+| `PUT` | *the `upload_url` returned* | none — the signed URL | The raw PDF bytes, up to 50 MB. |
 | `GET` | `/webhooks/endpoints` | `webhooks:manage` | Paginated. |
 | `POST` | `/webhooks/endpoints` | `webhooks:manage` | Returns the secret **once**. |
 | `PATCH` | `/webhooks/endpoints/{endpoint}` | `webhooks:manage` | Only the keys you send are applied. |
@@ -402,13 +408,14 @@ GET /api/v1/contracts?status=active&counterparty=example.test&limit=50
 
 A contract is the agreement a completed envelope executed, followed through the documents that
 come after it — amendments, renewals, notices. Every completed envelope becomes a contract
-with an `original` instrument shortly after completion; there is no endpoint that creates one,
-and the `contracts:read` scope is separate from `envelopes:read` because the two answer
-different questions. See [docs/contracts/README.md](../contracts/README.md) for the model.
+with an `original` instrument shortly after completion; the only other way one is created is
+by [importing](#importing-contracts) an agreement executed elsewhere. The `contracts:read`
+scope is separate from `envelopes:read` because the two answer different questions. See [docs/contracts/README.md](../contracts/README.md) for the model.
 
 Newest first, cursor-paginated. Each row carries `instrument_count` in place of the history;
 `GET /contracts/{id}` adds `instruments`, ordered by `sequence`, each naming the envelope that
-executed it in `envelope_id` (`GET /envelopes/{id}` reads it). `status` takes one or more
+executed it in `envelope_id` (`GET /envelopes/{id}` reads it), or, when it was imported, what
+was received in `imported_record`. `status` takes one or more
 statuses, comma-separated — `pending`, `active`, `expiring`, `expired`, `terminated` (and
 `superseded`, reserved) — and an unknown one is `422 validation_failed` naming the
 alternatives. `reference` matches the workspace's own reference exactly. `counterparty` is a
@@ -462,6 +469,99 @@ recomputed: the change and the new status commit together. A value that is malfo
 that would not make sense together (a term end before the effective date, auto-renew without a
 renewal term or a term end), are `422 validation_failed` with `errors` keyed `terms.<field>`. A
 contract or instrument outside the credential's workspace is `404`.
+
+### Importing contracts
+
+```http
+POST /api/v1/contracts/import
+Content-Type: application/json
+
+{
+  "kind": "original",
+  "executed_date": "2025-01-10",
+  "effective_date": "2025-02-01",
+  "title": "Services agreement",
+  "contract_reference": "SVC-2025-014",
+  "counterparties": [{ "name": "Avery Example", "email": "avery@example.test" }],
+  "document": "JVBERi0xLjcK...",
+  "file_name": "services-agreement.pdf",
+  "source_system": "legacy-dms",
+  "source_id": "DOC-88121",
+  "source_hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+  "source_hash_algorithm": "sha256",
+  "terms": { "effective_date": "2025-02-01", "term_end": "2026-01-31", "auto_renew": false },
+  "note": "Scanned from the signed paper copy"
+}
+```
+
+An agreement executed somewhere else. The PDF is kept byte for byte, with our SHA-256, and
+labelled **"Imported — not executed here"** everywhere: `source: "imported"`,
+`source_label`, and `imported_record` on the instrument, which says what was received, where
+from, and whether the source's digest matched (`matched`, `mismatched` — imported anyway — or
+`unverifiable`). Signatures inside the PDF are never checked (`embedded_signatures:
+"not_validated"`). Nothing is preflighted, sealed or stamped, and no envelope is created.
+
+- **Which contract.** An `original` starts one, with `title` (required), `counterparties` and
+  an optional `contract_reference` unique in the workspace — or joins one named by
+  `contract_id` or `contract_reference` that has no original yet. Any other kind names its
+  contract by `contract_id` or `contract_reference`; an unused reference with a `title` starts
+  a contract flagged `original_not_on_file`. An original for a contract that has one is
+  `409 conflict` with `details.reason: "contract_has_original"`. Another workspace's contract is
+  `404`.
+- **Order.** `executed_date` places the instrument in the history; an earlier document is
+  inserted and later ones renumbered. Orderings that cannot be right raise
+  `history_needs_review` on the contract, with the reason, instead of refusing.
+- **Terms** are recorded exactly as the terms endpoint records them; terms that do not make
+  sense together refuse the whole import.
+- **Idempotency.** Keyed on `source_system` and `source_id`, both compared exactly: ids that
+  differ only in case are different documents. The same request again answers
+  `200` with `outcome: "already_imported"` and writes nothing (a different `note` counts as
+  the same request). Different details are `409 import_conflict`; `details.differences` lists
+  them. A new import answers `201` with `outcome` `created` or `attached`, the `instrument`, and
+  the `contract` as `GET /contracts/{id}` returns it.
+
+`document` is base64 and at most 4.5 MB decoded. Larger documents, up to 50 MB, go
+upload-first:
+
+```http
+POST /api/v1/contracts/import/uploads
+{ "file_name": "services-agreement.pdf", "file_size": 18734211 }
+
+→ 201 { "document_id": "01J...", "upload_url": "https://.../api/v1/contracts/import/uploads/01J...?expires=...&signature=...", "expires_in": 900, "max_bytes": 52428800 }
+
+PUT {upload_url}
+Content-Type: application/pdf
+<the raw bytes>
+```
+
+The PUT carries no credential; the signed URL is the authority and names one upload. Then send
+`document_id` in place of `document`. An upload is usable for 24 hours, by one import. If its
+stored bytes are no longer there as received, the import is `409 conflict` with
+`details.reason: "upload_state"`: upload the file again. Inline or uploaded, the file must
+start with `%PDF-` and its content must sniff as a PDF. If the workspace already holds this
+PDF and the stored copy no longer matches its digest, the import or the PUT is `409 conflict`
+with `details.reason: "stored_document_mismatch"`; the stored copy is left for an operator to
+restore.
+
+`GET /contracts/{contract}/instruments/{instrument}/document` streams an imported PDF back
+with `X-Document-Sha256`. An instrument signed here is `404` there: its PDF is an artifact of
+its envelope. So is one whose bytes retention removed after its contract ended; its record
+stays.
+
+#### Manifests
+
+`POST /api/v1/contracts/import/manifests` takes `{"lines": [...]}`, each line the body above
+with a `document_id` (inline `document` is refused per line), or CSV with
+`Content-Type: text/csv`: a header row of the same names, `terms.<field>` for a term, and
+`counterparties` as `Name <email>; Other <other@example.test>`. An unknown column refuses the
+manifest. At most 200 lines, imported synchronously.
+
+Lines sharing a `contract_reference` become one contract, with the title and counterparties of
+its original (or the first line that gives them), imported in executed-date then
+effective-date order. The answer lists every line in manifest order, each with its own
+`outcome` — `created`, `attached`, `already_imported`, or `error` with the `{code, message,
+details}` the single import would have answered — and a `summary` count. Running the same
+manifest again changes nothing.
 
 ### Contract webhooks
 

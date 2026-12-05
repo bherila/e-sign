@@ -41,6 +41,18 @@ interface ArtifactStore
     public function putVerified(string $disk, ArtifactStorageKey $key, string $bytes, string $sha256): void;
 
     /**
+     * Move an object to another key on the same disk, replacing whatever is there.
+     *
+     * For publishing bytes that were written and verified under a key nothing refers to, so a
+     * reader of the destination never sees a write in progress: a rename on a local disk, a
+     * server-side copy (then a delete of the source) on an S3-compatible store. The caller
+     * re-reads the destination before it relies on it.
+     *
+     * @throws ArtifactStorageException When the move fails.
+     */
+    public function move(string $disk, string $from, string $to): void;
+
+    /**
      * The SHA-256 of a stored object, computed by streaming it back.
      *
      * Never an ETag. An ETag is a transfer checksum whose algorithm depends on how the

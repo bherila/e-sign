@@ -45,6 +45,19 @@ function requestedUrls(fetchMock: jest.Mock): string[] {
 }
 
 describe('ContractList', () => {
+  it('offers the import form only to a role that may import', async () => {
+    respondWith([]);
+
+    const { unmount } = render(<ContractList page={page({ importUrl: '/w/contracts/import' })} />);
+    expect(screen.getByRole('link', { name: 'Import a signed document' })).toHaveAttribute('href', '/w/contracts/import');
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
+    unmount();
+
+    render(<ContractList page={page({ importUrl: null })} />);
+    expect(screen.queryByRole('link', { name: 'Import a signed document' })).not.toBeInTheDocument();
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
+  });
+
   it('lists each contract with its counterparties, reference and status, linked to its page', async () => {
     respondWith([ROW]);
 

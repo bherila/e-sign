@@ -75,6 +75,28 @@ export interface ContractFlag {
   raised_at: string | null;
 }
 
+/** Whether the digest the source system gave matches the bytes received. */
+export type SourceVerification = 'matched' | 'mismatched' | 'unverifiable' | (string & {});
+
+/** What was received for an imported instrument (ImportedRecordResource). */
+export interface ImportedRecord {
+  id: string;
+  /** Always "Imported — not executed here". */
+  label: string;
+  file_name: string | null;
+  sha256: string;
+  bytes: number;
+  source: { system: string; id: string; hash: string | null; hash_algorithm: string | null };
+  verification: SourceVerification;
+  /** Signatures inside the PDF are never checked: always `not_validated`. */
+  embedded_signatures: string;
+  note: string | null;
+  imported_at: string | null;
+  imported_by: { type: string; label: string | null };
+  /** When retention removed the bytes; the record stays. */
+  bytes_purged_at: string | null;
+}
+
 export interface ContractInstrument {
   id: string;
   sequence: number;
@@ -82,6 +104,9 @@ export interface ContractInstrument {
   restates: boolean;
   source: InstrumentSource;
   envelope_id: string | null;
+  /** "Signed here" or "Imported — not executed here". */
+  source_label?: string;
+  imported_record?: ImportedRecord | null;
   executed_at: string | null;
   effective_at: string | null;
   attached_at: string;
@@ -218,4 +243,19 @@ export function formatTermValue(field: string, value: TermValue | undefined): st
     default:
       return value === null ? 'None' : String(value);
   }
+}
+
+const VERIFICATION_LABELS: Record<string, string> = {
+  matched: 'Source hash matched',
+  mismatched: 'Source hash did not match',
+  unverifiable: 'No source hash to check',
+};
+
+export function verificationLabel(verification: string): string {
+  return VERIFICATION_LABELS[verification] ?? verification;
+}
+
+/** The calendar day of a `YYYY-MM-DD…` timestamp, without moving it into the viewer's zone. */
+export function calendarDayOf(value: string | null | undefined): string {
+  return value ? formatCalendarDate(value.slice(0, 10)) : '';
 }

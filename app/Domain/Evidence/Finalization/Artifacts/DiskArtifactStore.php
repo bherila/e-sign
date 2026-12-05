@@ -53,6 +53,22 @@ final readonly class DiskArtifactStore implements ArtifactStore
         }
     }
 
+    public function move(string $disk, string $from, string $to): void
+    {
+        try {
+            $moved = $this->disk($disk)->move($from, $to);
+        } catch (Throwable $exception) {
+            throw new ArtifactStorageException(
+                "Moving {$from} to {$to} on disk [{$disk}] failed: ".$exception->getMessage(),
+                previous: $exception,
+            );
+        }
+
+        if ($moved === false) {
+            throw new ArtifactStorageException("Moving {$from} to {$to} on disk [{$disk}] failed.");
+        }
+    }
+
     public function digestOf(string $disk, string $path): string
     {
         $stream = $this->readStream($disk, $path);

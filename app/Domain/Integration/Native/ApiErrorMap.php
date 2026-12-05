@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Domain\Integration\Native;
 
+use App\Domain\Contracts\Import\ImportRefused;
+use App\Domain\Contracts\Import\InvalidImport;
 use App\Domain\Contracts\Terms\InvalidContractTerms;
 use App\Domain\Delivery\Events\Exceptions\InvitationResendRefused;
 use App\Domain\Delivery\Outbound\Exceptions\DestinationRefusedException;
@@ -22,6 +24,7 @@ use App\Domain\Signing\Exceptions\SigningException;
 use App\Domain\Signing\Exceptions\StaleEnvelope;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Routing\Exceptions\InvalidSignatureException;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
@@ -68,6 +71,31 @@ final class ApiErrorMap
                     array_map(static fn (string $field): string => $field === 'terms' ? 'terms' : 'terms.'.$field, array_keys($exception->errors)),
                     array_values($exception->errors),
                 )],
+            ),
+
+            // An import request that cannot be carried out as written, every reason keyed by field.
+            $exception instanceof InvalidImport => ApiException::of(
+                ErrorCode::ValidationFailed,
+                $exception->getMessage(),
+                ['fields' => $exception->errors],
+            ),
+
+            // An import the workspace's current state says no to.
+            $exception instanceof ImportRefused => ApiException::of(
+                match ($exception->reason) {
+                    ImportRefused::NOT_FOUND => ErrorCode::NotFound,
+                    ImportRefused::CONFLICT => ErrorCode::ImportConflict,
+                    default => ErrorCode::Conflict,
+                },
+                $exception->getMessage(),
+                ['reason' => $exception->reason] + $exception->details,
+            ),
+
+            // A signed upload URL that was altered or has expired. The signature is this route's
+            // credential, so it is answered like any other unusable credential.
+            $exception instanceof InvalidSignatureException => ApiException::of(
+                ErrorCode::InvalidCredential,
+                'This upload URL is not valid or has expired. Request a new upload.',
             ),
 
             // The move is illegal from this state no matter who asks: send twice, cancel a

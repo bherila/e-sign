@@ -20,6 +20,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\Support\ContractScenario;
+use Tests\Support\ImportScenario;
 use Tests\Support\SigningScenario;
 use Tests\TestCase;
 
@@ -233,6 +234,7 @@ final class RefreshContractStatusCommandTest extends TestCase
             'restates' => false,
             'source' => InstrumentSource::Imported,
             'envelope_id' => null,
+            'imported_record_id' => ImportScenario::record($this->contract->workspace_id, $kind->value.'-'.$effectiveAt)->getKey(),
             'executed_at' => CarbonImmutable::parse($effectiveAt.' 10:00:00', 'UTC'),
             'effective_at' => CarbonImmutable::parse($effectiveAt, 'UTC'),
             'attached_by_type' => 'system',

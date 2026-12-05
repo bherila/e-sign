@@ -154,6 +154,101 @@ describe('ContractDetail', () => {
 
     expect(await within(form).findByText('Auto-renew needs a renewal term: how many months each renewal runs.')).toBeInTheDocument();
   });
+
+  it('labels an imported instrument, says how its hash checked out, and links its PDF', () => {
+    const imported = payload(
+      {
+        flags: [{ flag: 'original_not_on_file', reason: 'Only an amendment (#1) is on file.', raised_at: null }],
+        instruments: [
+          {
+            id: 'I2',
+            sequence: 1,
+            kind: 'amendment',
+            restates: false,
+            source: 'imported',
+            source_label: 'Imported — not executed here',
+            envelope_id: null,
+            executed_at: '2025-01-10T00:00:00+00:00',
+            effective_at: '2025-02-01T00:00:00+00:00',
+            attached_at: '2026-11-03T01:00:01Z',
+            attached_by: { type: 'user', label: 'Synthetic Clerk' },
+            imported_record: {
+              id: 'R1',
+              label: 'Imported — not executed here',
+              file_name: 'synthetic-amendment.pdf',
+              sha256: 'a'.repeat(64),
+              bytes: 1200,
+              source: { system: 'legacy-dms', id: 'DOC-1', hash: 'b'.repeat(64), hash_algorithm: 'sha256' },
+              verification: 'mismatched',
+              embedded_signatures: 'not_validated',
+              note: 'Combined scan',
+              imported_at: '2026-11-03T01:00:01Z',
+              imported_by: { type: 'user', label: 'Synthetic Clerk' },
+              bytes_purged_at: null,
+            },
+          },
+        ],
+      },
+      { I1: null, I2: { url: '/w/contracts/C1/instruments/I2/document', title: 'synthetic-amendment.pdf', download: true } },
+    );
+
+    render(<ContractDetail payload={{ ...imported, importUrl: '/w/contracts/import?contract=C1' }} />);
+
+    const documents = screen.getByRole('region', { name: 'Documents' });
+    expect(within(documents).getByText('Imported — not executed here')).toBeInTheDocument();
+    expect(within(documents).getByText(/Source hash did not match/)).toBeInTheDocument();
+    expect(within(documents).getByText(/Signatures in the PDF not validated/)).toBeInTheDocument();
+    expect(within(documents).getByText(/legacy-dms \(DOC-1\)/)).toBeInTheDocument();
+    expect(within(documents).getByRole('link', { name: 'synthetic-amendment.pdf' })).toHaveAttribute(
+      'href',
+      '/w/contracts/C1/instruments/I2/document',
+    );
+    expect(within(documents).getByRole('link', { name: 'Import a document' })).toHaveAttribute('href', '/w/contracts/import?contract=C1');
+    expect(screen.getByText(/Original not on file/)).toBeInTheDocument();
+    // A calendar day, not an instant moved into the viewer's zone.
+    expect(within(documents).getByText(/Executed/).textContent).toContain('2025');
+  });
+
+  it('says when retention removed an imported document and offers no import to a read-only role', () => {
+    const base = payload();
+    const instrument = base.contract.instruments[0];
+
+    if (!instrument) throw new Error('No instrument.');
+
+    const purged = payload(
+      {
+        instruments: [
+          {
+            ...instrument,
+            source: 'imported',
+            envelope_id: null,
+            imported_record: {
+              id: 'R1',
+              label: 'Imported — not executed here',
+              file_name: null,
+              sha256: 'a'.repeat(64),
+              bytes: 1200,
+              source: { system: 'web-upload', id: 'a'.repeat(64), hash: null, hash_algorithm: null },
+              verification: 'unverifiable',
+              embedded_signatures: 'not_validated',
+              note: null,
+              imported_at: '2026-11-03T01:00:01Z',
+              imported_by: { type: 'user', label: 'Synthetic Clerk' },
+              bytes_purged_at: '2032-01-01T00:00:00+00:00',
+            },
+          },
+        ],
+      },
+      { I1: null },
+    );
+
+    render(<ContractDetail payload={{ ...purged, importUrl: null }} />);
+
+    const documents = screen.getByRole('region', { name: 'Documents' });
+    expect(within(documents).queryByRole('link')).not.toBeInTheDocument();
+    expect(within(documents).getByText(/retention removed the document/)).toBeInTheDocument();
+    expect(within(documents).getByText(/No source hash to check/)).toBeInTheDocument();
+  });
 });
 
 function withTerms(overrides: Partial<ContractPayload['contract']> = {}, termsUrl: string | null = null): ContractPayload {

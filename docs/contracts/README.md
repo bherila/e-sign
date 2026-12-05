@@ -4,8 +4,9 @@ An envelope ends at `completed`. A contract is what comes after: the agreement t
 executed, followed through the documents that later change it. This module records that
 layer without changing how anything is signed.
 
-Issues [#226](https://github.com/bherila/e-sign/issues/226) (the record) and
-[#227](https://github.com/bherila/e-sign/issues/227) (terms and derived status), part of
+Issues [#226](https://github.com/bherila/e-sign/issues/226) (the record),
+[#227](https://github.com/bherila/e-sign/issues/227) (terms and derived status) and
+[#228](https://github.com/bherila/e-sign/issues/228) (import), part of
 [#225](https://github.com/bherila/e-sign/issues/225). The code is `app/Domain/Contracts/`.
 
 ## The model
@@ -20,9 +21,11 @@ Issues [#226](https://github.com/bherila/e-sign/issues/226) (the record) and
   from 1. Its `kind` is `original`, `amendment`, `renewal`, `termination`,
   `non_renewal_notice`, `notice` or `other`; `restates` marks an amendment that replaces all
   earlier terms. Its `source` is `envelope` (signed here; `envelope_id` names it, and one
-  envelope belongs to at most one instrument) or `imported`. It carries the executed and
-  effective dates and who attached it (actor kind, id and label — the API shows the kind and
-  label only).
+  envelope belongs to at most one instrument) or `imported` (executed elsewhere;
+  `imported_record_id` names what was received, [below](#importing)). Exactly one of the two
+  references is set, and it is the one `source` names; the model refuses to save anything else.
+  It carries the executed and effective dates and who attached it (actor kind, id and label —
+  the API shows the kind and label only).
 
 **Status** is derived from the terms and the date, never set by a person: `pending`,
 `active`, `expiring`, `expired` or `terminated` ([below](#how-status-is-derived)). There is no
@@ -30,10 +33,10 @@ endpoint, form or command that sets it. `superseded` is reserved for a contract 
 another and is not derived yet. The column is a string, so a later status needs no migration;
 a client should treat a status it does not recognise as informational.
 
-**Flags** are a JSON object keyed by flag, each with the reason and when it was raised.
-`original_not_on_file` and `history_needs_review` are defined; nothing raises them yet,
-because nothing yet records a history that could be incomplete or out of order. A messy
-history is flagged rather than refused.
+**Flags** are a JSON object keyed by flag, each with the reason and when it was raised. A messy
+history is flagged rather than refused. Import raises and clears them
+([below](#history-flags)): `original_not_on_file` while no original is on file, and
+`history_needs_review` for an ordering that cannot have happened.
 
 **`ended_at`** is null while a contract is in force. The status refresh sets it when the
 contract becomes `expired` (to the last term end) or `terminated` (to the termination's
@@ -292,6 +295,122 @@ After deploying the release that adds this module:
    completion date, which is the old rule. See
    [`docs/operations/retention.md`](../operations/retention.md#agreements-that-belong-to-a-contract).
 
+## Importing
+
+Agreements executed somewhere else — before this application, or by another system — come in as
+imported instruments. An import never enters preparation: the PDF is not preflighted, flattened,
+sealed or stamped, and no envelope exists for it.
+
+### What is kept
+
+- **The PDF, byte for byte**, with our own SHA-256, through the same `ArtifactStore` port as
+  every artifact but under its own root and kind: `imported/{workspace}/imported_pdf-{sha256}.pdf`.
+  It is not a row in `artifacts`, which belongs to envelopes; envelope housekeeping
+  (`esign:artifacts:prune-staging`, `esign:retention:purge-blobs`) never walks that root.
+  The same PDF imported again in the workspace reuses the object once it hashes to its key; it
+  is never written over, since it may already back other agreements. A new object is written
+  and read back under `imported/{workspace}/staging/`, then moved into place, so its key never
+  holds a partial write. An object that no longer hashes to its key is logged and left alone,
+  and the import is refused (`409`, `details.reason: "stored_document_mismatch"`).
+- **An imported record** (`contract_imported_records`): the digest and size, the source system
+  and the id there, the source's own digest and algorithm if it gave one, the **verification
+  state** — `matched`, `mismatched` (imported anyway, and said so) or `unverifiable` (no digest
+  given) — the importer and the time, and an optional note. Embedded signatures are reported as
+  `not_validated`: nothing inside the PDF is checked. The record is immutable; the one later
+  write is retention marking its bytes gone.
+- **The label "Imported — not executed here"** on every surface that shows it: the API
+  (`source_label`, `imported_record.label`), the contract page, and an `X-Esign-Source` header on
+  the download.
+
+### One document
+
+`POST /api/v1/contracts/import` (`contracts:write`), or *Import a signed document* on the
+contracts pages (owner, admin, sender; the auditor reads what was imported and nothing more).
+
+- An **original** starts a contract with its title, counterparties and optional reference
+  (unique in the workspace) — unless it names, by id or reference, a contract that has no
+  original yet, which it then joins. An original for a contract that already has one is
+  refused (`409 conflict`, `contract_has_original`).
+- **Any other kind** names its contract by `contract_id` or `contract_reference`. A reference
+  not yet in use starts a contract, flagged `original_not_on_file`, when the line gives a title.
+- **Dates.** `executed_date` is required and places the instrument in the history: an
+  instrument executed before ones already there is inserted and the later ones renumbered, so
+  importing an original after its amendments still puts it first. `effective_date` is the
+  instrument's own; the `effective_date` *term* is separate and only set when `terms` says so.
+  Imported dates are calendar days, stored at midnight UTC and read as such.
+- **Terms** the document sets may be sent with it; they go through `TermsRecorder::set()`
+  exactly as the terms endpoint would, so an incoherent set refuses the whole import.
+- **Idempotent on (workspace, source system, source id),** compared exactly on every database:
+  `Doc-1` and `doc-1` are two documents. The same details again answer
+  `already_imported` and write nothing; the note is commentary and is not compared. Different
+  details — another document, date, kind or contract — are refused with `409 import_conflict`
+  naming what differs, and the first import stands. To correct an import, import again under a
+  new source id.
+- Every import is audited: `contracts.document_imported`, `contracts.instrument_attached`, and
+  `contracts.contract_created` when it started one.
+
+From the page, the source fields may be left empty: the source is then `web-upload` and the id
+the document's own SHA-256, so uploading the same file twice is a repeat rather than a copy.
+
+A combined scan — one PDF holding an original and its amendments — is imported as one
+instrument of the earliest kind, with a note saying what it contains.
+
+### Upload-first and manifests
+
+Every route in — inline, the page's upload, and the upload-first PUT that manifests use — takes
+only a file that starts with `%PDF-` and whose content sniffs as a type on
+`esign.documents.allowed_mimetypes`; the page's form also applies that allowlist in its Form
+Request.
+
+A PDF over 4.5 MB, and every document in a manifest, is uploaded first:
+`POST /api/v1/contracts/import/uploads` returns a `document_id` and a signed URL; the bytes are
+PUT there (streamed through the application, at most 50 MB, nothing presigned), and the
+`document_id` is then usable by one import for 24 hours.
+
+`POST /api/v1/contracts/import/manifests` imports up to 200 such documents at once, as JSON or
+CSV. Lines that share a reference become one contract, imported in executed-date and then
+effective-date order; each line reports its own outcome — `created`, `attached`,
+`already_imported`, or an error with the same body the single import would answer — and one
+failing does not stop the others. Re-running a manifest changes nothing. The run is synchronous
+and audited as `contracts.manifest_imported` when it changed anything.
+
+### History flags
+
+Recomputed from the whole history on every import, raised rather than refused, and audited as
+`contracts.flags_changed`:
+
+| Flag | Raised while |
+|---|---|
+| `original_not_on_file` | No original is on file. Cleared when one is imported into the contract. |
+| `history_needs_review` | The history cannot be right as recorded: more than one original; a later document taking effect before the original did; an amendment, renewal or non-renewal notice taking effect on or after a termination took effect. The reason names the instruments and dates. |
+
+Recording terms through the terms endpoint does not re-evaluate them yet.
+
+### Retention of imported documents
+
+An imported document follows its contract exactly as an envelope does: kept while the contract
+has not ended, kept under the contract's legal hold, and otherwise removed once the contract's
+`ended_at` is older than the executed-documents window plus the purge grace period (an
+imported record has no soft-delete stage, so the grace is added up front). Evidence's sweep
+selects envelopes and never sees one, so this module applies the rule itself:
+
+```bash
+php artisan esign:contracts:purge-imported          # report
+php artisan esign:contracts:purge-imported --apply  # remove
+```
+
+With no `esign.retention.executed_documents_days` nothing is ever removed. Eligibility is
+checked again at the moment of removal, holding the locks of every contract whose records name
+the same object. Because storage is content-addressed, one PDF can back several records: each
+record is marked purged when its own check passes, but the object is deleted only by the last
+reference — while any other record still holds it, it stays. The last record is not marked at
+all while an upload that can still be imported names the same bytes: it stays eligible, so a
+later run marks it once that upload has become a record of its own, or removes the object once
+the upload has expired unused (an upload is usable for 24 hours). An import checks that the object is still there, with its digest, before
+recording it. A purged record keeps its digest, source and importer, is still shown, and reads
+as removed (its download is a 404 saying so) even while its bytes remain for another record.
+Each purge is audited as `contracts.imported_document.purged`.
+
 ## Retention and legal hold
 
 - A contract that has not ended keeps the envelope of every instrument, however old. **That
@@ -306,6 +425,8 @@ After deploying the release that adds this module:
 - `ended_at` follows the status: set when a contract expires or is terminated, cleared again if a
   correction puts it back in force — at which point its envelopes are protected again.
 - An envelope that belongs to no contract is retained exactly as before.
+- Imported documents follow the same window, end and hold through their own command
+  ([above](#retention-of-imported-documents)).
 
 ```bash
 php artisan esign:contracts:hold place   <contract> --reason="Preservation notice 2026-14"
@@ -330,24 +451,29 @@ existed.
   *Expiring soon* chip, and counterparty and reference search; each row shows the next date
   that matters. The detail page shows the status, the effective terms and which document set
   each, what happens next (the term end, notice deadline or termination), the counterparties,
-  each document with a link to the agreement that executed it, and the term history.
-- **API:** `GET /api/v1/contracts` (with `?expiring_before=YYYY-MM-DD`) and
-  `GET /api/v1/contracts/{contract}`, scope `contracts:read`; recording terms needs
-  `contracts:write`. See [`docs/api/native-v1.md`](../api/native-v1.md#listing-contracts).
+  each document with a link to the agreement that executed it — or, for an imported one, its
+  label, verification state and a download of the PDF as received — and the term history.
+- **API:** `GET /api/v1/contracts` (with `?expiring_before=YYYY-MM-DD`),
+  `GET /api/v1/contracts/{contract}` and
+  `GET /api/v1/contracts/{contract}/instruments/{instrument}/document`, scope `contracts:read`;
+  recording terms and importing need `contracts:write`. See [`docs/api/native-v1.md`](../api/native-v1.md#listing-contracts).
 
 `expiring_before=D` lists contracts not yet ended whose `ends_on` is on or before D, or whose
 notice deadline falls between today and D: everything that needs a decision by then.
 
 ## What comes next
 
-The record and terms are two of five pieces. The seams the rest build on:
+The record, terms and import are three of five pieces. The seams the rest build on:
 
 | Piece | Builds on |
 |---|---|
-| Import | `InstrumentSource::Imported` exists; an imported instrument adds its own nullable reference column beside `envelope_id`. `ContractFlag` already names the two history flags. Terms read from an imported document go through `TermsRecorder::set()` with a system actor, which validates, audits and refreshes status like any other change. |
-| Amendments, renewals, terminations | `InstrumentKind` already has every kind, and `sequence` orders the history. An envelope sent against a contract attaches on completion instead of creating a new one — the recorder is the one place that decides. The fold already honours `restates`, `termination_effective_date` on a termination, and the effective date of a `non_renewal_notice`; attaching one and calling `ContractStatusRefresher::refresh()` (or `TermsRecorder::set()` for its terms) is all status needs. |
+| Amendments, renewals, terminations | `InstrumentKind` already has every kind, and `sequence` orders the history. An envelope sent against a contract attaches on completion instead of creating a new one — the recorder is the one place that decides. The fold already honours `restates`, `termination_effective_date` on a termination, and the effective date of a `non_renewal_notice`; attaching one and calling `ContractStatusRefresher::refresh()` (or `TermsRecorder::set()` for its terms) is all status needs. `HistoryFlags::apply()` re-evaluates the flags for any history. |
 | Template field term roles | Reads values from the completed envelope when the recorder attaches it. |
 
+Not yet done: moving an instrument between contracts, re-evaluating flags when terms change,
+pruning upload-first uploads that were never used, and covering imported documents in
+`esign:artifacts:verify`.
+
 Writing a contract is for owners, admins and senders (`manageContracts` on the web,
-`contracts:write` on the API); the auditor stays read-only. Recording terms is the first such
-write; import, recording a notice and moving an instrument will use the same permission.
+`contracts:write` on the API); the auditor stays read-only. Recording terms and importing are
+such writes; recording a notice and moving an instrument will use the same permission.

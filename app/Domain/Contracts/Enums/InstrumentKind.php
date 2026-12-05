@@ -7,10 +7,9 @@ namespace App\Domain\Contracts\Enums;
 /**
  * What one executed document does to a contract.
  *
- * Every completed envelope is recorded as an `original` today. The other kinds are part of the
- * model now so the column and the API vocabulary do not change when import and envelopes sent
- * against an existing contract arrive. An `amendment` with `restates` set supersedes all earlier
- * terms; that flag lives on the instrument, not in this enum.
+ * Every completed envelope is recorded as an `original` today; an import may be any kind. Envelopes
+ * sent against an existing contract will use the rest. An `amendment` with `restates` set
+ * supersedes all earlier terms; that flag lives on the instrument, not in this enum.
  */
 enum InstrumentKind: string
 {

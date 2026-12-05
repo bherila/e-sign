@@ -33,8 +33,20 @@ use InvalidArgumentException;
  */
 final readonly class ArtifactStorageKey
 {
-    /** Everything this class ever writes lives under here. Never taken from a caller. */
+    /** Every envelope artifact lives under here. Never taken from a caller. */
     public const ROOT = 'envelopes';
+
+    /**
+     * Imported executed documents: agreements signed somewhere else and kept byte for byte.
+     *
+     * A root of their own, beside `envelopes/` rather than inside it, for the reason `envelopes/`
+     * is beside `documents/`: the staging pruner walks `envelopes/` against the `artifacts` table,
+     * and an imported document is never an envelope artifact, so it must never be in that walk.
+     */
+    public const IMPORTED_ROOT = 'imported';
+
+    /** The artifact kind an imported document is stored as. Not an {@see ArtifactKind}: it has no envelope. */
+    public const IMPORTED_KIND = 'imported_pdf';
 
     private function __construct(public string $value) {}
 
@@ -52,6 +64,44 @@ final readonly class ArtifactStorageKey
             $kind->value,
             self::digest($sha256),
             $kind->extension(),
+        ));
+    }
+
+    /**
+     * The key for an imported executed PDF, kept exactly as received:
+     *
+     *     imported/{workspace public id}/imported_pdf-{sha256}.pdf
+     *
+     * Content-addressed and scoped by workspace like every other key here, so the same bytes
+     * imported twice in one workspace are one object. That object may back several agreements, so
+     * it is never written in place: see `ImportedDocuments::publish()`.
+     */
+    public static function imported(string $workspacePublicId, string $sha256): self
+    {
+        return new self(sprintf(
+            '%s/%s/%s-%s.pdf',
+            self::IMPORTED_ROOT,
+            self::segment($workspacePublicId, 'workspace public id'),
+            self::IMPORTED_KIND,
+            self::digest($sha256),
+        ));
+    }
+
+    /**
+     * Where an imported PDF is written and verified before it is moved to its
+     * {@see imported()} key, so that key never holds a partial write:
+     *
+     *     imported/{workspace public id}/staging/{token}.pdf
+     *
+     * `$token` is unique to the one write (a ULID), so two imports of the same bytes never share it.
+     */
+    public static function importedStaging(string $workspacePublicId, string $token): self
+    {
+        return new self(sprintf(
+            '%s/%s/staging/%s.pdf',
+            self::IMPORTED_ROOT,
+            self::segment($workspacePublicId, 'workspace public id'),
+            self::segment($token, 'staging token'),
         ));
     }
 

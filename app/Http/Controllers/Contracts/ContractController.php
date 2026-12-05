@@ -25,8 +25,9 @@ use Illuminate\Http\Request;
  * instruments, each linked to where it came from.
  *
  * The contract is the native API's own resource. What the page adds is navigation — an
- * instrument signed here links to its agreement, unless retention has since removed that
- * agreement, in which case it is listed without a link rather than with one that 404s — and,
+ * instrument signed here links to its agreement, and an imported one to its PDF, unless retention
+ * has since removed either, in which case it is listed without a link rather than with one that
+ * 404s — a link to import another document into it, and,
  * for the roles that may record terms (owner, admin, sender), the form to set them. Saving goes
  * through the same service as `POST /api/v1/contracts/{contract}/instruments/{instrument}/terms`.
  */
@@ -81,12 +82,32 @@ class ContractController extends Controller
 
         foreach ($contract->instruments as $instrument) {
             /** @var ContractInstrument $instrument */
+            $record = $instrument->importedRecord;
+
+            if ($record !== null) {
+                // An imported document links to its own bytes, while retention has kept them.
+                $links[$instrument->public_id] = $record->bytesPurged()
+                    ? null
+                    : [
+                        'url' => route('contracts.instruments.document', [
+                            'workspace' => $workspace->public_id,
+                            'contract' => $contract->public_id,
+                            'instrument' => $instrument->public_id,
+                        ]),
+                        'title' => $record->file_name ?? 'Imported document',
+                        'download' => true,
+                    ];
+
+                continue;
+            }
+
             $envelope = $instrument->envelope;
 
             $links[$instrument->public_id] = $envelope !== null && $envelope->deleted_at === null
                 ? [
                     'url' => route('agreements.show', ['workspace' => $workspace->public_id, 'envelope' => $envelope->public_id]),
                     'title' => $envelope->title,
+                    'download' => false,
                 ]
                 : null;
         }
@@ -98,6 +119,10 @@ class ContractController extends Controller
             'contract' => ContractResource::make($contract)->resolve($request),
             'sources' => $links,
             'listUrl' => route('contracts.index', ['workspace' => $workspace->public_id]),
+            // The same permission as terms: owner, admin and sender import, the auditor reads.
+            'importUrl' => $canEditTerms
+                ? route('contracts.import', ['workspace' => $workspace->public_id, 'contract' => $contract->public_id])
+                : null,
             'termsUrlTemplate' => $canEditTerms
                 ? route('contracts.terms.store', [
                     'workspace' => $workspace->public_id,

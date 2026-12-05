@@ -57,6 +57,12 @@ enum ErrorCode: string
     /** The same idempotency key is being replayed while the first attempt is still running. */
     case IdempotencyKeyInFlight = 'idempotency_key_in_flight';
 
+    /**
+     * This source system and source id were imported before, as something different. A repeat of
+     * the same import is not this: it answers with what the first one created.
+     */
+    case ImportConflict = 'import_conflict';
+
     /* ------------------------------------------------------------------------ 422 */
 
     case ValidationFailed = 'validation_failed';
@@ -133,7 +139,8 @@ enum ErrorCode: string
             self::IllegalTransition,
             self::Conflict,
             self::NotCompleted,
-            self::IdempotencyKeyInFlight => Response::HTTP_CONFLICT,
+            self::IdempotencyKeyInFlight,
+            self::ImportConflict => Response::HTTP_CONFLICT,
             self::ValidationFailed,
             self::IdempotencyKeyReused,
             self::InvalidCursor,

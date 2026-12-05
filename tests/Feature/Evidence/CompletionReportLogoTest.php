@@ -145,10 +145,22 @@ final class CompletionReportLogoTest extends TestCase
 
     private function assertReportTextIsReadable(string $pdf): void
     {
-        preg_match_all('/stream\r?\n(.*?)\r?\nendstream/s', $pdf, $streams);
+        // Capture up to `endstream` and try the possible end-of-line markers in turn. Stripping
+        // `\r?\n` in the pattern would also eat a 0x0D that is the last byte of the deflated data,
+        // which happens whenever the compressed bytes end that way, so the content would not
+        // inflate and the test would fail on some report contents and not others.
+        preg_match_all('/stream\r?\n(.*?)endstream/s', $pdf, $streams);
 
-        foreach ($streams[1] as $stream) {
-            $content = @gzuncompress($stream);
+        foreach ($streams[1] as $raw) {
+            $content = false;
+
+            foreach ([substr($raw, 0, -2), substr($raw, 0, -1), $raw] as $stream) {
+                $content = @gzuncompress($stream);
+
+                if (is_string($content)) {
+                    break;
+                }
+            }
 
             if (is_string($content) && str_contains($content, '(Completion report) Tj')) {
                 // A string in a stream is insufficient: PDF viewers require a Tf operator

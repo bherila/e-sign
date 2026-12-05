@@ -58,6 +58,8 @@ php artisan esign:retention:run --dry-run        # report; change nothing
 php artisan esign:retention:run                  # apply exactly what the dry run printed
 php artisan esign:retention:purge-blobs --dry-run
 php artisan esign:retention:purge-blobs          # remove bytes past the grace period
+php artisan esign:contracts:purge-imported       # report imported documents past the window
+php artisan esign:contracts:purge-imported --apply
 
 php artisan esign:hold:place   <envelope> --reason="Preservation notice 2026-14"
 php artisan esign:hold:release <envelope> --reason="Matter closed"
@@ -154,6 +156,15 @@ contract:
 
 An envelope that belongs to no contract behaves exactly as before. A sweep reports how many
 envelopes it kept because their contract is still in force, separately from held ones.
+
+**Imported documents** — agreements executed elsewhere and imported into a contract — have no
+envelope, so the sweep never sees them. `esign:contracts:purge-imported` applies the same rule
+to them: never without `executed_documents_days`, never while the contract has not ended or is
+held, and otherwise once its `ended_at` is older than the window plus `purge_grace_days` (there
+is no soft-delete stage to wait through, so the grace is added to the window). It reports by
+default and removes with `--apply`; a PDF that several records share is deleted only with the
+last of them; the record of each document, digest included, is kept
+([`docs/contracts/README.md`](../contracts/README.md#retention-of-imported-documents)).
 
 The Evidence module asks through a port, `App\Domain\Evidence\Contracts\RetentionAnchors`,
 which the Contracts module implements; Evidence never reads a contracts table. The port has
@@ -412,6 +423,7 @@ understands them.
 | `retention.executed_envelope.deleted` | `esign:retention:run`, with every artifact digest |
 | `retention.artifact_blobs.purged` | `esign:retention:purge-blobs`, with every purged digest |
 | `retention.recipient.erased` | `esign:privacy:erase-recipient` |
+| `contracts.imported_document.purged` | `esign:contracts:purge-imported --apply`, one per imported document |
 
 All of them land in `esign_audit_events`, which is append-only through its model. A
 deployment that wants that enforced rather than asserted grants the application's database

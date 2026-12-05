@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Contracts;
 
 use App\Domain\Contracts\Enums\ContractStatus;
 use App\Domain\Contracts\Terms\ContractClock;
+use App\Domain\Identity\Enums\WorkspacePermission;
 use App\Domain\Integration\Native\ContractCatalog;
 use App\Http\Controllers\Agreements\RespondsWithDomainErrors;
 use App\Http\Controllers\Controller;
@@ -40,6 +41,9 @@ class ContractListController extends Controller
                 'page' => [
                     'workspace' => ['publicId' => $workspace->public_id, 'name' => $workspace->name],
                     'listUrl' => route('contracts.index', ['workspace' => $workspace->public_id]),
+                    'importUrl' => $request->can(WorkspacePermission::ManageContracts)
+                        ? route('contracts.import', ['workspace' => $workspace->public_id])
+                        : null,
                     'detailUrlTemplate' => route('contracts.show', ['workspace' => $workspace->public_id, 'contract' => '__ID__']),
                     'statuses' => array_map(
                         static fn (ContractStatus $status): array => ['value' => $status->value, 'label' => $status->label()],

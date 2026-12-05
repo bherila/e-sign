@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\Contracts\Terms;
 
 use App\Domain\Contracts\Enums\InstrumentKind;
+use App\Domain\Contracts\Enums\InstrumentSource;
 use App\Domain\Contracts\Models\ContractInstrument;
 use App\Domain\Contracts\Models\ContractTerm;
 
@@ -84,8 +85,7 @@ final readonly class TermsSnapshot
      * When an instrument took effect, as a calendar date.
      *
      * `effective_at` is a date the document states, stored at midnight UTC, so its UTC date is
-     * read back unchanged. Without one, the instrument took effect when it was executed — an
-     * instant, so it is read in the contracts zone like every other "today".
+     * read back unchanged. Without one, the instrument took effect when it was executed.
      */
     public static function effectiveDateOf(ContractInstrument $instrument, string $timezone): ?TermDate
     {
@@ -93,6 +93,26 @@ final readonly class TermsSnapshot
             return TermDate::fromInstant($instrument->effective_at, 'UTC');
         }
 
-        return $instrument->executed_at !== null ? TermDate::fromInstant($instrument->executed_at, $timezone) : null;
+        return self::executedDateOf($instrument, $timezone);
+    }
+
+    /**
+     * When an instrument was executed, as a calendar date.
+     *
+     * For one signed here that is the instant the envelope completed, read in the contracts zone
+     * like every other "today". For an imported one it is a date the importer stated, stored at
+     * midnight UTC like `effective_at`, so its UTC date is read back unchanged — reading it in a
+     * zone west of UTC would move it to the day before.
+     */
+    public static function executedDateOf(ContractInstrument $instrument, string $timezone): ?TermDate
+    {
+        if ($instrument->executed_at === null) {
+            return null;
+        }
+
+        return TermDate::fromInstant(
+            $instrument->executed_at,
+            $instrument->source === InstrumentSource::Imported ? 'UTC' : $timezone,
+        );
     }
 }

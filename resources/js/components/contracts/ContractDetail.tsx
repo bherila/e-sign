@@ -6,6 +6,7 @@ import InstrumentTermsForm from '@/components/contracts/InstrumentTermsForm';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
+  calendarDayOf,
   type ContractDetail as ContractDetailShape,
   type ContractInstrument,
   counterpartyLabel,
@@ -16,14 +17,20 @@ import {
   TERM_FIELDS,
   type TermEntry,
   termLabel,
+  verificationLabel,
 } from '@/contracts/model';
 
 export interface ContractPayload {
   workspace: { publicId: string; name: string };
   contract: ContractDetailShape;
-  /** Per instrument id: the agreement it was signed as, or null when there is none to open. */
-  sources: Record<string, { url: string; title: string } | null>;
+  /**
+   * Per instrument id: the agreement it was signed as, or an imported document's PDF
+   * (`download`), or null when there is none to open.
+   */
+  sources: Record<string, { url: string; title: string; download?: boolean } | null>;
   listUrl: string;
+  /** Where to import another document into this contract; null for a read-only role. */
+  importUrl?: string | null;
   /** Where to record terms, with `__INSTRUMENT__` for the instrument id; null for a read-only role. */
   termsUrlTemplate?: string | null;
   /** Today's date in the contracts zone, the zone itself, and the "expiring" lead time. */
@@ -38,7 +45,33 @@ interface ContractDetailProps {
 
 function InstrumentSource({ instrument, link }: { instrument: ContractInstrument; link: ContractPayload['sources'][string] }) {
   if (instrument.source === 'imported') {
-    return <span>Imported — not executed here</span>;
+    const record = instrument.imported_record ?? null;
+    const label = record?.label ?? instrument.source_label ?? 'Imported — not executed here';
+
+    return (
+      <span className='grid gap-1'>
+        <span>
+          <span className='font-medium'>{label}</span>
+          {link ? (
+            <>
+              {': '}
+              <a href={link.url} className='underline underline-offset-4' download>
+                {link.title}
+              </a>
+            </>
+          ) : record?.bytes_purged_at ? (
+            ' (retention removed the document; its record remains)'
+          ) : null}
+        </span>
+        {record ? (
+          <span>
+            {verificationLabel(record.verification)}
+            {' · '}Signatures in the PDF not validated{' · '}From {record.source.system} ({record.source.id})
+          </span>
+        ) : null}
+        {record?.note ? <span className='italic'>“{record.note}”</span> : null}
+      </span>
+    );
   }
 
   if (link) {
@@ -253,9 +286,16 @@ export default function ContractDetail({ payload: initial }: ContractDetailProps
       </section>
 
       <section aria-labelledby='instruments-heading' className='grid gap-3'>
-        <h2 id='instruments-heading' className='text-lg font-semibold'>
-          Documents
-        </h2>
+        <div className='flex flex-wrap items-center justify-between gap-2'>
+          <h2 id='instruments-heading' className='text-lg font-semibold'>
+            Documents
+          </h2>
+          {payload.importUrl ? (
+            <Button asChild variant='outline' size='sm'>
+              <a href={payload.importUrl}>Import a document</a>
+            </Button>
+          ) : null}
+        </div>
         <ol className='divide-y rounded-lg border'>
           {contract.instruments.map((instrument) => {
             const carried = TERM_FIELDS.filter((field) => instrument.terms && field in instrument.terms);
@@ -268,13 +308,19 @@ export default function ContractDetail({ payload: initial }: ContractDetailProps
                       {kindLabel(instrument.kind)}
                       {instrument.restates ? ' (restates all earlier terms)' : ''}
                     </p>
-                    <p className='text-muted-foreground'>
+                    <div className='text-muted-foreground'>
                       <InstrumentSource instrument={instrument} link={sources[instrument.id] ?? null} />
-                    </p>
+                    </div>
                     <p className='text-muted-foreground'>
                       {instrument.executed_at ? (
                         <>
-                          Executed <time dateTime={instrument.executed_at}>{formatDate(instrument.executed_at, true)}</time>
+                          Executed{' '}
+                          <time dateTime={instrument.executed_at}>
+                            {/* An imported date is a calendar day; one signed here is an instant. */}
+                            {instrument.source === 'imported'
+                              ? calendarDayOf(instrument.executed_at)
+                              : formatDate(instrument.executed_at, true)}
+                          </time>
                         </>
                       ) : (
                         'Execution date not recorded'
@@ -282,7 +328,11 @@ export default function ContractDetail({ payload: initial }: ContractDetailProps
                       {instrument.effective_at ? (
                         <>
                           {' · Effective '}
-                          <time dateTime={instrument.effective_at}>{formatDate(instrument.effective_at)}</time>
+                          <time dateTime={instrument.effective_at}>
+                            {instrument.source === 'imported'
+                              ? calendarDayOf(instrument.effective_at)
+                              : formatDate(instrument.effective_at)}
+                          </time>
                         </>
                       ) : null}
                     </p>

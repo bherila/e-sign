@@ -97,6 +97,23 @@ class ArtifactStorageTest extends TestCase
         $store->putVerified('documents', $key, '{}', hash('sha256', 'different'));
     }
 
+    public function test_a_move_replaces_the_destination_and_leaves_no_source(): void
+    {
+        Storage::fake('documents');
+
+        $store = app(ArtifactStore::class);
+        Storage::disk('documents')->put('imported/a/staging/one.pdf', 'new');
+        Storage::disk('documents')->put('imported/a/final.pdf', 'old');
+
+        $store->move('documents', 'imported/a/staging/one.pdf', 'imported/a/final.pdf');
+
+        $this->assertSame('new', $store->get('documents', 'imported/a/final.pdf'));
+        $this->assertFalse($store->exists('documents', 'imported/a/staging/one.pdf'));
+
+        $this->expectException(ArtifactStorageException::class);
+        $store->move('documents', 'imported/a/staging/gone.pdf', 'imported/a/final.pdf');
+    }
+
     public function test_reading_a_missing_object_is_a_typed_failure(): void
     {
         Storage::fake('documents');

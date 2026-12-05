@@ -12,13 +12,15 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Str;
+use LogicException;
 
 /**
  * One executed document in a contract's history.
  *
- * Exactly one source: a completed envelope signed here (`envelope_id`), or an imported record
- * (added by import). `envelope_id` is unique, so an envelope is the source of at most one
- * instrument anywhere.
+ * Exactly one source: a completed envelope signed here (`envelope_id`), or an agreement executed
+ * somewhere else and imported (`imported_record_id`). Exactly one of the two columns is set, and it
+ * is the one `source` names; saving anything else throws. Both are unique, so an envelope or an
+ * imported record is the source of at most one instrument anywhere.
  *
  * @property int $id
  * @property string $public_id
@@ -28,6 +30,7 @@ use Illuminate\Support\Str;
  * @property bool $restates
  * @property InstrumentSource $source
  * @property int|null $envelope_id
+ * @property int|null $imported_record_id
  * @property CarbonImmutable|null $executed_at
  * @property CarbonImmutable|null $effective_at
  * @property string $attached_by_type
@@ -46,6 +49,7 @@ class ContractInstrument extends Model
         'restates',
         'source',
         'envelope_id',
+        'imported_record_id',
         'executed_at',
         'effective_at',
         'attached_by_type',
@@ -76,6 +80,30 @@ class ContractInstrument extends Model
                 $instrument->public_id = (string) Str::ulid();
             }
         });
+
+        static::saving(static function (self $instrument): void {
+            $envelope = $instrument->envelope_id !== null;
+            $imported = $instrument->imported_record_id !== null;
+
+            $consistent = match ($instrument->source) {
+                InstrumentSource::Envelope => $envelope && ! $imported,
+                InstrumentSource::Imported => $imported && ! $envelope,
+            };
+
+            if (! $consistent) {
+                throw new LogicException(sprintf(
+                    'An instrument has exactly one source: an `%s` instrument names %s and nothing else.',
+                    $instrument->source->value,
+                    $instrument->source === InstrumentSource::Envelope ? 'an envelope' : 'an imported record',
+                ));
+            }
+        });
+    }
+
+    /** How the instrument's source is labelled wherever it appears. */
+    public function sourceLabel(): string
+    {
+        return $this->source === InstrumentSource::Imported ? ImportedRecord::LABEL : 'Signed here';
     }
 
     /** @return BelongsTo<Contract, $this> */
@@ -105,5 +133,15 @@ class ContractInstrument extends Model
     public function envelope(): BelongsTo
     {
         return $this->belongsTo(Envelope::class)->withTrashed();
+    }
+
+    /**
+     * The imported record this instrument is, for an `imported` source.
+     *
+     * @return BelongsTo<ImportedRecord, $this>
+     */
+    public function importedRecord(): BelongsTo
+    {
+        return $this->belongsTo(ImportedRecord::class, 'imported_record_id');
     }
 }

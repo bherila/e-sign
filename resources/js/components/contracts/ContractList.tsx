@@ -20,6 +20,8 @@ export interface ContractListPage {
    */
   expiringSoonBefore?: string;
   leadDays?: number;
+  /** The import form; null for a role that may not import (the auditor). */
+  importUrl?: string | null;
 }
 
 /** The chip that filters on dates rather than on a status. */
@@ -182,11 +184,18 @@ export default function ContractList({ page }: ContractListProps) {
 
   return (
     <div className='grid gap-6'>
-      <div>
-        <h1 className='text-2xl font-semibold tracking-tight'>Contracts</h1>
-        <p className='text-muted-foreground mt-1 text-sm'>
-          Every agreement {page.workspace.name} has executed, as an ongoing relationship with its history.
-        </p>
+      <div className='flex flex-wrap items-start justify-between gap-3'>
+        <div>
+          <h1 className='text-2xl font-semibold tracking-tight'>Contracts</h1>
+          <p className='text-muted-foreground mt-1 text-sm'>
+            Every agreement {page.workspace.name} has executed, as an ongoing relationship with its history.
+          </p>
+        </div>
+        {page.importUrl ? (
+          <Button asChild variant='outline'>
+            <a href={page.importUrl}>Import a signed document</a>
+          </Button>
+        ) : null}
       </div>
 
       <div className='flex flex-wrap items-end justify-between gap-3'>
