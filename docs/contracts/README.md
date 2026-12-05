@@ -351,6 +351,11 @@ instrument of the earliest kind, with a note saying what it contains.
 
 ### Upload-first and manifests
 
+Every route in — inline, the page's upload, and the upload-first PUT that manifests use — takes
+only a file that starts with `%PDF-` and whose content sniffs as a type on
+`esign.documents.allowed_mimetypes`; the page's form also applies that allowlist in its Form
+Request.
+
 A PDF over 4.5 MB, and every document in a manifest, is uploaded first:
 `POST /api/v1/contracts/import/uploads` returns a `document_id` and a signed URL; the bytes are
 PUT there (streamed through the application, at most 50 MB, nothing presigned), and the
@@ -390,7 +395,8 @@ php artisan esign:contracts:purge-imported --apply  # remove
 
 With no `esign.retention.executed_documents_days` nothing is ever removed. Eligibility is
 checked again, under the contract's lock, at the moment of removal; an object another kept
-record still names is left in place; and the record — digest, source, importer — survives
+record, or an upload that can still be imported, names is left in place (and an import checks
+that the object is still there, with its digest, before recording it); and the record — digest, source, importer — survives
 with `bytes_purged_at` set and is still shown. Each removal is audited as
 `contracts.imported_document.purged`.
 

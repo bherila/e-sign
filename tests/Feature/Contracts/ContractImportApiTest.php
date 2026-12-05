@@ -8,15 +8,19 @@ use App\Domain\Contracts\ContractRecorder;
 use App\Domain\Contracts\Enums\InstrumentKind;
 use App\Domain\Contracts\History\HistoryFlags;
 use App\Domain\Contracts\Import\ContractImporter;
+use App\Domain\Contracts\Import\ImportOutcome;
+use App\Domain\Contracts\Import\ImportRequestParser;
 use App\Domain\Contracts\Models\Contract;
 use App\Domain\Contracts\Models\ContractImportUpload;
 use App\Domain\Contracts\Models\ContractInstrument;
 use App\Domain\Contracts\Models\ContractTerm;
 use App\Domain\Contracts\Models\ImportedRecord;
+use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditEvent;
 use App\Domain\Identity\Credentials\Scope;
 use App\Domain\Preparation\Documents\Models\Document;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -469,6 +473,85 @@ final class ContractImportApiTest extends TestCase
 
         $this->import(['document_id' => $issued->json('document_id')] + array_diff_key(ImportScenario::body('E-1'), ['document' => true]))
             ->assertNotFound();
+    }
+
+    public function test_only_a_file_that_starts_as_a_pdf_is_kept_inline_or_uploaded(): void
+    {
+        $disguised = "<html><body>\n%PDF-1.7 not really a PDF</body></html>\n";
+
+        $this->import(ImportScenario::body('MIME-1', ['document' => base64_encode($disguised)]))
+            ->assertUnprocessable()
+            ->assertJsonStructure(['error' => ['details' => ['fields' => ['document']]]]);
+
+        $url = (string) $this->postJson('/api/v1/contracts/import/uploads', ['file_name' => 'x.pdf', 'file_size' => strlen($disguised)], $this->headers([Scope::ContractsWrite]))
+            ->assertCreated()
+            ->json('upload_url');
+
+        $this->call('PUT', $url, [], [], [], ['CONTENT_TYPE' => 'application/pdf'], $disguised)
+            ->assertUnprocessable()
+            ->assertJsonStructure(['error' => ['details' => ['fields' => ['document']]]]);
+
+        $this->assertSame(0, ImportedRecord::query()->count());
+        $this->assertNull(ContractImportUpload::query()->sole()->sha256);
+        $this->assertSame([], Storage::disk('documents')->allFiles());
+    }
+
+    public function test_an_upload_whose_stored_bytes_are_gone_or_changed_is_refused_and_nothing_is_written(): void
+    {
+        foreach (['gone' => null, 'changed' => ImportScenario::pdf('something else')] as $case => $replacement) {
+            $pdf = ImportScenario::pdf('vanishing '.$case);
+            $issued = $this->postJson('/api/v1/contracts/import/uploads', ['file_name' => 'v.pdf', 'file_size' => strlen($pdf)], $this->headers([Scope::ContractsWrite]));
+            $this->call('PUT', (string) $issued->json('upload_url'), [], [], [], ['CONTENT_TYPE' => 'application/pdf'], $pdf)->assertOk();
+
+            $upload = ContractImportUpload::query()->where('public_id', $issued->json('document_id'))->sole();
+            $replacement === null
+                ? Storage::disk('documents')->delete((string) $upload->path)
+                : Storage::disk('documents')->put((string) $upload->path, $replacement);
+
+            $this->import(['document_id' => $issued->json('document_id')] + array_diff_key(ImportScenario::body('GONE-'.$case), ['document' => true]))
+                ->assertConflict()
+                ->assertJsonPath('error.details.reason', 'upload_state')
+                ->assertJsonPath('error.details.document_id', $issued->json('document_id'));
+
+            $this->assertNull($upload->refresh()->consumed_at, $case);
+        }
+
+        $this->assertSame(0, ImportedRecord::query()->count());
+        $this->assertSame(0, Contract::query()->count());
+    }
+
+    public function test_an_identical_original_racing_into_a_contract_without_one_is_a_repeat(): void
+    {
+        $this->import(ImportScenario::body('RACE-amend', [
+            'kind' => 'amendment',
+            'contract_reference' => 'SYN-RACE',
+            'executed_date' => '2025-06-01',
+            'effective_date' => '2025-06-01',
+        ]))->assertCreated();
+
+        $body = ImportScenario::body('RACE-original', ['contract_reference' => 'SYN-RACE']);
+        $importer = app(ContractImporter::class);
+        $request = ImportRequestParser::parse($body);
+        $actor = AuditActor::system('tests');
+        $workspace = $this->scenario->workspace;
+        $first = null;
+
+        // The first import commits between the second one's look-up of the source and the locked
+        // section: the second sees nothing at first, then finds the contract has an original.
+        DB::listen(function (QueryExecuted $query) use (&$first, $importer, $request, $workspace, $actor): void {
+            if ($first === null && str_contains($query->sql, 'contract_imported_records') && str_starts_with(strtolower($query->sql), 'select')) {
+                $first = false;
+                $first = $importer->import($workspace, $request, $actor);
+            }
+        });
+
+        $second = $importer->import($workspace, $request, $actor);
+
+        $this->assertInstanceOf(ImportOutcome::class, $first);
+        $this->assertSame(ImportOutcome::ATTACHED, $first->outcome);
+        $this->assertSame(ImportOutcome::ALREADY_IMPORTED, $second->outcome);
+        $this->assertSame($first->instrument->public_id, $second->instrument->public_id);
+        $this->assertSame(1, ImportedRecord::query()->where('source_id', 'RACE-original')->count());
     }
 
     public function test_an_instrument_has_exactly_one_source(): void

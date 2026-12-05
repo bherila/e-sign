@@ -534,7 +534,10 @@ Content-Type: application/pdf
 ```
 
 The PUT carries no credential; the signed URL is the authority and names one upload. Then send
-`document_id` in place of `document`. An upload is usable for 24 hours, by one import.
+`document_id` in place of `document`. An upload is usable for 24 hours, by one import. If its
+stored bytes are no longer there as received, the import is `409 conflict` with
+`details.reason: "upload_state"`: upload the file again. Inline or uploaded, the file must
+start with `%PDF-` and its content must sniff as a PDF.
 
 `GET /contracts/{contract}/instruments/{instrument}/document` streams an imported PDF back
 with `X-Document-Sha256`. An instrument signed here is `404` there: its PDF is an artifact of

@@ -34,8 +34,9 @@ use Illuminate\Database\Query\Builder;
  * - **Re-checked at the moment of removal**, under the contract's row lock, because the plan is
  *   printed to a human first and a hold or a correction can arrive in between.
  * - **Set membership, not ownership.** Keys are content-addressed per workspace, so two records
- *   can name one object. It is removed only when every record naming it is being purged or
- *   already was.
+ *   can name one object, and so can an upload-first upload waiting to be imported. It is removed
+ *   only when every record naming it is being purged or already was, and no upload that can
+ *   still be used names it. (An import also checks the object is there before recording it.)
  * - **The row survives.** `bytes_purged_at` is set and the digest, source and importer stay: the
  *   document is destroyed, not the evidence that there was one.
  */
@@ -132,6 +133,16 @@ final readonly class ImportedRecordRetention
                     ->isNotEmpty();
 
                 $removed = false;
+
+                // An upload that received these bytes and can still be imported names the same
+                // object; its import would otherwise record a document that is gone.
+                $sharedWithKept = $sharedWithKept || $this->db->table('contract_import_uploads')
+                    ->where('disk', $planned['disk'])
+                    ->where('path', $planned['path'])
+                    ->whereNotNull('uploaded_at')
+                    ->whereNull('consumed_at')
+                    ->where('expires_at', '>', CarbonImmutable::now()->toDateTimeString())
+                    ->exists();
 
                 if ($sharedWithKept) {
                     $result['shared_kept']++;

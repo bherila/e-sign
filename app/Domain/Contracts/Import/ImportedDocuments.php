@@ -11,6 +11,7 @@ use App\Domain\Evidence\Finalization\Exceptions\ArtifactStorageException;
 use App\Domain\Identity\Credentials\ServiceCredential;
 use App\Domain\Identity\Models\Workspace;
 use Carbon\CarbonImmutable;
+use finfo;
 use Illuminate\Contracts\Config\Repository;
 use Throwable;
 
@@ -22,7 +23,8 @@ use Throwable;
  * {@see ArtifactStore} as an executed PDF, which writes and reads back before anything refers to
  * the key. Nothing here parses, renders or repairs a PDF: an imported document never enters
  * preparation, so the preflight that refuses an already-signed upload never sees it. The one check
- * is that the bytes start like a PDF, so a JSON file or an image is not kept as an agreement.
+ * is that the bytes are a PDF — they start with `%PDF-` and sniff as one ({@see guardPdf()}) — so
+ * a JSON file, an image or an HTML page is not kept as an agreement.
  *
  * ## Upload-first
  *
@@ -65,6 +67,19 @@ final readonly class ImportedDocuments
         $this->store->putVerified($disk, $key, $bytes, $sha256);
 
         return new StoredDocument($disk, $key->value, $sha256, strlen($bytes));
+    }
+
+    /**
+     * Store the bytes again if their object is missing. For an import that wrote them before its
+     * record could protect them.
+     */
+    public function ensureStored(Workspace $workspace, string $bytes): void
+    {
+        $key = ArtifactStorageKey::imported($workspace->public_id, hash('sha256', $bytes));
+
+        if (! $this->store->exists($this->disk(), $key->value)) {
+            $this->store->putVerified($this->disk(), $key, $bytes, hash('sha256', $bytes));
+        }
     }
 
     /**
@@ -200,6 +215,36 @@ final readonly class ImportedDocuments
     }
 
     /**
+     * The upload's bytes, checked to still be in storage and to still be the bytes received:
+     * retention or an operator may have removed a content-addressed object after the PUT, and an
+     * import must never record a document it does not hold.
+     *
+     * @throws ImportRefused `upload_state`, naming the upload, when the bytes are gone or changed.
+     */
+    public function storedUpload(ContractImportUpload $upload): StoredDocument
+    {
+        $stored = new StoredDocument((string) $upload->disk, (string) $upload->path, (string) $upload->sha256, (int) $upload->bytes);
+
+        try {
+            $intact = $this->store->exists($stored->disk, $stored->path)
+                && hash_equals($stored->sha256, $this->store->digestOf($stored->disk, $stored->path));
+        } catch (ArtifactStorageException) {
+            $intact = false;
+        }
+
+        if (! $intact) {
+            throw new ImportRefused(
+                ImportRefused::UPLOAD_STATE,
+                'The file of upload "'.$upload->public_id.'" is no longer in storage as it was received, so it cannot be '
+                .'imported. Request a new upload and send the file again.',
+                ['document_id' => $upload->public_id],
+            );
+        }
+
+        return $stored;
+    }
+
+    /**
      * The digest of an upload in this workspace whatever its state, for telling a repeated import
      * from a conflicting one. Null when there is no such upload or it never received its bytes.
      */
@@ -253,6 +298,14 @@ final readonly class ImportedDocuments
     }
 
     /**
+     * The one check on the bytes, for every route in: the inline body, the page's multipart upload
+     * and the upload-first PUT (and so every manifest line, which names such an upload).
+     *
+     * The file must *start* with `%PDF-`, as the sealing validator and the draft sandbox require,
+     * and its content must sniff as a type on `esign.documents.allowed_mimetypes` — the same
+     * allowlist as document intake, checked against the bytes, never against a declared type. A
+     * header found further in is not enough: an HTML page carrying `%PDF-` is not an agreement.
+     *
      * @throws InvalidImport
      */
     private static function guardPdf(string $bytes): void
@@ -261,11 +314,16 @@ final readonly class ImportedDocuments
             throw InvalidImport::field('document', 'The document is larger than the '.self::MAX_BYTES.'-byte (50 MB) limit.');
         }
 
-        // ISO 32000 lets the header sit anywhere in the first 1024 bytes.
-        $header = strpos(substr($bytes, 0, 1024), '%PDF-');
-
-        if ($header === false) {
+        if (! str_starts_with($bytes, '%PDF-')) {
             throw InvalidImport::field('document', 'The document is not a PDF: it does not start with a %PDF- header.');
+        }
+
+        /** @var list<string> $allowed */
+        $allowed = (array) config('esign.documents.allowed_mimetypes', ['application/pdf']);
+        $sniffed = (new finfo(FILEINFO_MIME_TYPE))->buffer($bytes);
+
+        if (! is_string($sniffed) || ! in_array($sniffed, $allowed, true)) {
+            throw InvalidImport::field('document', 'The document is not a PDF: its content reads as '.(is_string($sniffed) ? $sniffed : 'an unknown type').'.');
         }
     }
 

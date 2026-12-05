@@ -171,6 +171,17 @@ final class ContractImportPagesTest extends TestCase
             ->assertUnprocessable()
             ->assertJsonStructure(['error' => ['details' => ['fields' => ['document']]]]);
 
+        // Sniffed server-side, whatever the name says: HTML carrying a PDF marker is not a PDF.
+        $this->actingAs($this->sender)
+            ->post($this->base().'/import', [
+                'file' => $this->realUpload('disguised.pdf', "<html><body>\n%PDF-1.7</body></html>\n"),
+                'kind' => 'original',
+                'executed_date' => '2027-02-01',
+                'title' => 'Synthetic',
+            ], ['Accept' => 'application/json'])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['file' => 'Only a PDF can be imported. The file you sent is not a PDF.']);
+
         $this->actingAs($this->sender)
             ->post($this->base().'/import', ['kind' => 'original'], ['Accept' => 'application/json'])
             ->assertUnprocessable();
@@ -200,6 +211,18 @@ final class ContractImportPagesTest extends TestCase
             ->getJson($this->base().'/'.$contract->public_id)
             ->assertJsonPath('contract.instruments.0.source_label', 'Signed here')
             ->assertJsonPath('sources.'.$instrument->public_id.'.download', false);
+    }
+
+    /**
+     * A file uploaded as a browser would send it. A fake upload reports the type its extension
+     * implies; this one is sniffed from its content, as in production.
+     */
+    private function realUpload(string $name, string $content): UploadedFile
+    {
+        $path = tempnam(sys_get_temp_dir(), 'import-');
+        file_put_contents((string) $path, $content);
+
+        return new UploadedFile((string) $path, $name, null, null, true);
     }
 
     private function base(): string

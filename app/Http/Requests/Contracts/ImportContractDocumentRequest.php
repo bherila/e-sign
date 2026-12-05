@@ -13,7 +13,8 @@ use RuntimeException;
 /**
  * POST /workspaces/{workspace}/contracts/import — one PDF, multipart, from the import form.
  *
- * Only the file is checked here. Every other field is the native API's import body and is
+ * Only the file is checked here: present, within the size limit, and sniffed as a type on the
+ * document MIME allowlist (AGENTS.md, "File uploads"). Every other field is the native API's import body and is
  * validated by the same parser, so a refusal reads the same on the page and to an integration
  * (App\Domain\Contracts\Import\ImportRequestParser).
  */
@@ -34,8 +35,13 @@ class ImportContractDocumentRequest extends WorkspaceScopedRequest
      */
     public function rules(): array
     {
+        /** @var array<int, string> $mimetypes */
+        $mimetypes = config('esign.documents.allowed_mimetypes', ['application/pdf']);
+
         return [
-            'file' => ['required', 'file', 'max:'.intdiv(ImportedDocuments::MAX_BYTES, 1024)],
+            // Sniffed from the content, never the name or the declared type; the importer then
+            // also requires the bytes to start with %PDF- (ImportedDocuments::guardPdf()).
+            'file' => ['required', 'file', 'mimetypes:'.implode(',', $mimetypes), 'max:'.intdiv(ImportedDocuments::MAX_BYTES, 1024)],
         ];
     }
 
@@ -46,6 +52,7 @@ class ImportContractDocumentRequest extends WorkspaceScopedRequest
     {
         return [
             'file.required' => 'Choose the signed PDF to import.',
+            'file.mimetypes' => 'Only a PDF can be imported. The file you sent is not a PDF.',
             'file.max' => 'The PDF is over the 50 MB limit for an imported document.',
         ];
     }

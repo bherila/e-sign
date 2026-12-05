@@ -1955,7 +1955,7 @@
             }
           },
           "409": {
-            "description": "`import_conflict`: this source id was imported with different details; `details.differences` names them and `details.contract_id` / `instrument_id` the first import. `conflict` with `details.reason: contract_has_original`: an original for a contract that already has one.",
+            "description": "`import_conflict`: this source id was imported with different details; `details.differences` names them and `details.contract_id` / `instrument_id` the first import. `conflict` with `details.reason: contract_has_original`: an original for a contract that already has one. `conflict` with `details.reason: upload_state`: the upload's stored bytes are no longer there as received; upload again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2253,7 +2253,7 @@
             }
           },
           "422": {
-            "description": "`validation_failed`: not a PDF, or not the declared size.",
+            "description": "`validation_failed`: not a PDF (it must start with `%PDF-` and sniff as one), or not the declared size.",
             "content": {
               "application/json": {
                 "schema": {

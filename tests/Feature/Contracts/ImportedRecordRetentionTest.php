@@ -131,6 +131,32 @@ final class ImportedRecordRetentionTest extends TestCase
         $this->assertTrue(Storage::disk('documents')->exists($kept->path));
     }
 
+    public function test_an_object_a_usable_upload_still_needs_is_not_removed(): void
+    {
+        $pdf = ImportScenario::pdf('uploaded and imported');
+        $ended = $this->importEnding('UPLOAD-ENDED', '2025-03-31', $pdf);
+
+        $headers = NativeApiScenario::headers($this->scenario->credential([Scope::ContractsWrite]));
+        $issued = $this->postJson('/api/v1/contracts/import/uploads', ['file_name' => 'same.pdf', 'file_size' => strlen($pdf)], $headers)->assertCreated();
+        $this->call('PUT', (string) $issued->json('upload_url'), [], [], [], ['CONTENT_TYPE' => 'application/pdf'], $pdf)->assertOk();
+
+        $result = $this->retention()->purge($this->retention()->plan($this->policy()), $this->policy(), AuditActor::console('test'));
+
+        $this->assertSame(1, $result['purged']);
+        $this->assertSame(1, $result['shared_kept']);
+        $this->assertSame(0, $result['objects_removed']);
+        $this->assertNotNull($ended->refresh()->bytes_purged_at);
+        $this->assertTrue(Storage::disk('documents')->exists($ended->path));
+
+        // The upload is still good for the import it was made for.
+        $this->postJson('/api/v1/contracts/import', ['document_id' => $issued->json('document_id')] + array_diff_key(
+            ImportScenario::body('UPLOAD-LATER', ['contract_reference' => 'UPLOAD-LATER']),
+            ['document' => true],
+        ), $headers)->assertCreated();
+
+        $this->assertSame($pdf, Storage::disk('documents')->get($ended->path));
+    }
+
     public function test_without_a_window_nothing_is_ever_removed(): void
     {
         config(['esign.retention.executed_documents_days' => null]);

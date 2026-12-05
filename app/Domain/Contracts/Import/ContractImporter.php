@@ -87,7 +87,19 @@ final readonly class ContractImporter
         [$stored, $upload] = $this->document($workspace, $request);
 
         try {
-            return $this->db->transaction(fn (): ImportOutcome => $this->create($workspace, $request, $stored, $upload, $actor));
+            $outcome = $this->db->transaction(fn (): ImportOutcome => $this->create($workspace, $request, $stored, $upload, $actor));
+
+            if ($request->inlineBytes !== null) {
+                // The bytes were written before the record existed, so a retention purge of an
+                // ended contract naming the same content-addressed object could have removed
+                // them in between. Now the record holds the object; put it back if it went.
+                $this->documents->ensureStored($workspace, $request->inlineBytes);
+            }
+
+            return $outcome;
+        } catch (ImportedMeanwhile $meanwhile) {
+            // Nothing this attempt would have written was written: the check runs before any write.
+            return $this->repeat($workspace, $meanwhile->record, $request);
         } catch (UniqueConstraintViolationException $race) {
             // Another import of the same source, or one starting a contract under the same new
             // reference, committed between the lookups and the inserts. Everything this attempt
@@ -102,13 +114,18 @@ final readonly class ContractImporter
         }
     }
 
-    private function existing(Workspace $workspace, ImportRequest $request): ?ImportedRecord
+    /**
+     * The record already imported under this source, if any. `$locking` reads it with a shared
+     * lock, which sees the latest committed row rather than the transaction's snapshot.
+     */
+    private function existing(Workspace $workspace, ImportRequest $request, bool $locking = false): ?ImportedRecord
     {
-        return ImportedRecord::query()
+        $query = ImportedRecord::query()
             ->where('workspace_id', $workspace->getKey())
             ->where('source_system', $request->sourceSystem)
-            ->where('source_id', $request->sourceId)
-            ->first();
+            ->where('source_id', $request->sourceId);
+
+        return ($locking ? $query->sharedLock() : $query)->first();
     }
 
     /**
@@ -171,10 +188,7 @@ final readonly class ContractImporter
 
         $upload = $this->documents->usableUpload($workspace, (string) $request->documentId);
 
-        return [
-            new StoredDocument((string) $upload->disk, (string) $upload->path, (string) $upload->sha256, (int) $upload->bytes),
-            $upload,
-        ];
+        return [$this->documents->storedUpload($upload), $upload];
     }
 
     /**
@@ -305,6 +319,15 @@ final readonly class ContractImporter
         }
 
         if ($contract !== null) {
+            // An identical import may have committed between the look-up in import() and this
+            // lock. It went into this contract (the one it names), so holding the lock now, the
+            // source is seen as it is; a repeat is answered as one rather than refused below.
+            $already = $this->existing($workspace, $request, locking: true);
+
+            if ($already !== null) {
+                throw new ImportedMeanwhile($already);
+            }
+
             if ($request->kind === InstrumentKind::Original) {
                 $original = ContractInstrument::query()
                     ->where('contract_id', $contract->getKey())
