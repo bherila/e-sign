@@ -460,6 +460,17 @@ function report(array $components, array $exceptions, array $violations): void
     fwrite(STDERR, "Remove the dependency, or record the decision in THIRD_PARTY_NOTICES.md and add it here.\n");
 }
 
+/** `urn:uuid:` and a random (version 4) UUID, the form CycloneDX's `serialNumber` takes. */
+function sbomSerialNumber(): string
+{
+    $bytes = random_bytes(16);
+    $bytes[6] = chr((ord($bytes[6]) & 0x0F) | 0x40);
+    $bytes[8] = chr((ord($bytes[8]) & 0x3F) | 0x80);
+    $hex = bin2hex($bytes);
+
+    return 'urn:uuid:'.substr($hex, 0, 8).'-'.substr($hex, 8, 4).'-'.substr($hex, 12, 4).'-'
+        .substr($hex, 16, 4).'-'.substr($hex, 20, 12);
+}
 /**
  * Emit a CycloneDX 1.6 JSON SBOM.
  *
@@ -490,6 +501,9 @@ function writeSbom(string $path, array $components): void
     $bom = [
         'bomFormat' => 'CycloneDX',
         'specVersion' => '1.6',
+        // A fresh RFC 4122 UUID per BOM, as CycloneDX asks. `actions/attest` also requires it
+        // before it recognises the file as CycloneDX (publish-image.yml attests this BOM).
+        'serialNumber' => sbomSerialNumber(),
         'version' => 1,
         'metadata' => [
             'timestamp' => gmdate('Y-m-d\TH:i:s\Z'),

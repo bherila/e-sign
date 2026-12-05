@@ -65,24 +65,42 @@ revision/version. The production target also copies `LICENSE` and `THIRD_PARTY_N
 `/usr/share/doc/bwh-esign/` inside the image — the LGPL dependency's notices obligation travels
 with the image, not just the source tree.
 
-### SBOM
+### Provenance and SBOM
 
-The published image does not carry an embedded SBOM attestation. `publish-image.yml` builds each
-architecture natively and pushes by digest before a separate job assembles the multi-arch
-manifest with `docker buildx imagetools create` (see the "Publish: build each architecture
-natively" history on this repository) — `imagetools create` combines existing per-arch manifests
-by reference and does not merge the attestation manifests that `sbom: true`/`provenance:
-mode=min` would attach to each per-arch build, short of reintroducing a single QEMU-emulated
-multi-platform build purely to get attestation merging for free. That trade was rejected once
-already for build speed and dist-fetch reliability, so this repository takes the escape hatch
-instead: the CycloneDX SBOM is the CI license job's inventory. `.github/workflows/ci.yml`'s
-`licenses` job already produces `build/licenses/sbom.cdx.json` from the exact production
-dependency tree (`composer licenses` + `pnpm licenses list`, gated by `scripts/check-licenses.php`)
-on every change to a lock file. `publish-image.yml` regenerates that same file for the commit it
-publishes and attaches it to the GitHub Release (`gh release upload`) on a release, and uploads it
-as a workflow artifact on every `main` push. **The image's SBOM is that file**, not something
-baked into the manifest; fetch it from the Release assets or the `image-sbom` workflow artifact
-for a given publish run.
+Every published manifest digest carries two signed attestations in GitHub's attestation store,
+made by `publish-image.yml` with `actions/attest` under that run's OIDC identity:
+
+- **Build provenance**, naming the repository, workflow, commit and run that built the digest.
+- **The SBOM**: the CycloneDX inventory described below, bound to the same digest.
+
+Verify the digest you are about to deploy with the GitHub CLI:
+
+```bash
+gh attestation verify oci://ghcr.io/bherila/e-sign@sha256:<digest> -R bherila/e-sign
+gh attestation verify oci://ghcr.io/bherila/e-sign@sha256:<digest> -R bherila/e-sign \
+  --predicate-type https://cyclonedx.org/bom
+```
+
+Verify the multi-arch manifest digest, the one a deployment pins, not a per-architecture digest:
+the attestations name the manifest. They are not pushed to the registry, so the manifest is
+exactly what `docker buildx imagetools create` assembles, and the registry's untagged-version
+pruning never touches them.
+
+Neither is embedded in the manifest. `publish-image.yml` builds each architecture natively and
+pushes by digest before a separate job assembles the multi-arch manifest with
+`docker buildx imagetools create`. That combines existing per-arch manifests by reference and does
+not merge the attestation manifests that `sbom: true`/`provenance: mode=min` would attach to each
+per-arch build, short of reintroducing a single QEMU-emulated multi-platform build. That trade was
+rejected once already for build speed and dist-fetch reliability, so the manifest digest is
+attested after the merge instead.
+
+The SBOM is the CI license job's inventory. `.github/workflows/ci.yml`'s `licenses` job produces
+`build/licenses/sbom.cdx.json` from the exact production dependency tree (`composer licenses` +
+`pnpm licenses list`, gated by `scripts/check-licenses.php`) on every change to a lock file.
+`publish-image.yml` regenerates that same file for the commit it publishes, attests it to the
+manifest digest, attaches it to the GitHub Release (`gh release upload`) on a release, and uploads
+it as a workflow artifact on every `main` push. It covers the application's Composer and pnpm
+dependencies, not the base image's system packages.
 
 ## Standalone stack (this repository)
 
