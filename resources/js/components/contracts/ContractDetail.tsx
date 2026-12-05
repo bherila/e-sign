@@ -1,8 +1,11 @@
 import { useState } from 'react';
 
 import { formatDate } from '@/agreements/model';
+import ContractHistory from '@/components/contracts/ContractHistory';
 import ContractStatusBadge from '@/components/contracts/ContractStatusBadge';
 import InstrumentTermsForm from '@/components/contracts/InstrumentTermsForm';
+import MoveInstrumentForm from '@/components/contracts/MoveInstrumentForm';
+import RecordNoticeForm from '@/components/contracts/RecordNoticeForm';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
@@ -13,7 +16,9 @@ import {
   flagLabel,
   formatCalendarDate,
   formatTermValue,
+  hasStatedDates,
   kindLabel,
+  type KindOption,
   TERM_FIELDS,
   type TermEntry,
   termLabel,
@@ -33,6 +38,19 @@ export interface ContractPayload {
   importUrl?: string | null;
   /** Where to record terms, with `__INSTRUMENT__` for the instrument id; null for a read-only role. */
   termsUrlTemplate?: string | null;
+  /** Where to record a notice given without a signature; null for a read-only role. */
+  noticeUrl?: string | null;
+  /** Where to move a document, with `__INSTRUMENT__` for the instrument id; null for a read-only role. */
+  moveUrlTemplate?: string | null;
+  /** The new-agreement page with this contract chosen; null for a role that cannot write contracts. */
+  sendUrl?: string | null;
+  /** This contract's history, a page at a time. */
+  historyUrl?: string | null;
+  /** The notices that can be recorded, and the kinds an agreement can be sent as. */
+  recordableKinds?: KindOption[];
+  sendableKinds?: KindOption[];
+  /** After a move: the contract the document went to. */
+  movedTo?: { id: string; title: string; url: string } | null;
   /** Today's date in the contracts zone, the zone itself, and the "expiring" lead time. */
   today?: string;
   timezone?: string;
@@ -44,6 +62,27 @@ interface ContractDetailProps {
 }
 
 function InstrumentSource({ instrument, link }: { instrument: ContractInstrument; link: ContractPayload['sources'][string] }) {
+  if (instrument.source === 'recorded') {
+    return (
+      <span className='grid gap-1'>
+        <span>
+          <span className='font-medium'>{instrument.source_label ?? 'Recorded — not signed'}</span>
+          {link ? (
+            <>
+              {': '}
+              <a href={link.url} className='underline underline-offset-4' download>
+                {link.title}
+              </a>
+            </>
+          ) : instrument.imported_record?.bytes_purged_at ? (
+            ' (retention removed the letter; its record remains)'
+          ) : null}
+        </span>
+        {instrument.note ? <span className='italic'>“{instrument.note}”</span> : null}
+      </span>
+    );
+  }
+
   if (instrument.source === 'imported') {
     const record = instrument.imported_record ?? null;
     const label = record?.label ?? instrument.source_label ?? 'Imported — not executed here';
@@ -74,6 +113,8 @@ function InstrumentSource({ instrument, link }: { instrument: ContractInstrument
     );
   }
 
+  const note = instrument.note ? <span className='block italic'>“{instrument.note}”</span> : null;
+
   if (link) {
     return (
       <span>
@@ -81,11 +122,17 @@ function InstrumentSource({ instrument, link }: { instrument: ContractInstrument
         <a href={link.url} className='underline underline-offset-4'>
           {link.title}
         </a>
+        {note}
       </span>
     );
   }
 
-  return <span>Signed here (the agreement is no longer available)</span>;
+  return (
+    <span>
+      Signed here (the agreement is no longer available)
+      {note}
+    </span>
+  );
 }
 
 function instrumentName(contract: ContractDetailShape, instrumentId: string | null): string {
@@ -169,15 +216,27 @@ function TermHistory({ contract, entries }: { contract: ContractDetailShape; ent
 }
 
 /**
- * One contract: who it is with, where it stands and why, its terms and who set them, and its
- * history of executed documents in order, each saying where it came from.
+ * One contract: who it is with, where it stands and why, its terms and who set them, its
+ * documents in order, each saying where it came from, and everything that has happened to it.
+ * Someone who may write contracts can also record terms, record a notice, move a document, and
+ * start an agreement to send against it.
  */
 export default function ContractDetail({ payload: initial }: ContractDetailProps) {
   const [payload, setPayload] = useState(initial);
   const [editing, setEditing] = useState<string | null>(null);
+  const [moving, setMoving] = useState<string | null>(null);
+  const [recording, setRecording] = useState(false);
+  const [version, setVersion] = useState(0);
   const { contract, sources } = payload;
   const termsUrlTemplate = payload.termsUrlTemplate ?? null;
+  const moveUrlTemplate = payload.moveUrlTemplate ?? null;
+  const noticeUrl = payload.noticeUrl ?? null;
   const history = contract.term_history ?? [];
+
+  function changed(next: ContractPayload): void {
+    setPayload(next);
+    setVersion((current) => current + 1);
+  }
 
   return (
     <div className='grid gap-8'>
@@ -206,10 +265,27 @@ export default function ContractDetail({ payload: initial }: ContractDetailProps
         </div>
       </div>
 
+      {payload.movedTo ? (
+        <Alert>
+          <AlertTitle>Document moved</AlertTitle>
+          <AlertDescription>
+            <p>
+              It is now in{' '}
+              <a href={payload.movedTo.url} className='underline underline-offset-4'>
+                {payload.movedTo.title}
+              </a>
+              . The move is in both contracts’ histories.
+            </p>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       {contract.legal_hold ? (
         <Alert>
           <AlertTitle>Under legal hold</AlertTitle>
-          <AlertDescription>No document in this contract will be deleted while the hold is in place.</AlertDescription>
+          <AlertDescription>
+            No document in this contract will be deleted while the hold is in place, and none can be moved into or out of it.
+          </AlertDescription>
         </Alert>
       ) : null}
 
@@ -290,13 +366,42 @@ export default function ContractDetail({ payload: initial }: ContractDetailProps
           <h2 id='instruments-heading' className='text-lg font-semibold'>
             Documents
           </h2>
-          {payload.importUrl ? (
-            <Button asChild variant='outline' size='sm'>
-              <a href={payload.importUrl}>Import a document</a>
-            </Button>
-          ) : null}
+          <div className='flex flex-wrap gap-2'>
+            {payload.sendUrl ? (
+              <Button asChild variant='outline' size='sm'>
+                <a href={payload.sendUrl}>Send an agreement against this contract</a>
+              </Button>
+            ) : null}
+            {noticeUrl && !recording ? (
+              <Button type='button' variant='outline' size='sm' onClick={() => setRecording(true)}>
+                Record a notice
+              </Button>
+            ) : null}
+            {payload.importUrl ? (
+              <Button asChild variant='outline' size='sm'>
+                <a href={payload.importUrl}>Import a document</a>
+              </Button>
+            ) : null}
+          </div>
         </div>
-        <ol className='divide-y rounded-lg border'>
+        {noticeUrl && recording ? (
+          <RecordNoticeForm<ContractPayload>
+            url={noticeUrl}
+            kinds={payload.recordableKinds ?? []}
+            today={payload.today}
+            onSaved={(next) => {
+              changed({ ...next, movedTo: null });
+              setRecording(false);
+            }}
+            onCancel={() => setRecording(false)}
+          />
+        ) : null}
+        {contract.instruments.length === 0 ? (
+          <p className='text-muted-foreground text-sm'>
+            No documents are on file: every document was moved to another contract. The contract and its history are kept.
+          </p>
+        ) : null}
+        <ol className='divide-y rounded-lg border empty:hidden'>
           {contract.instruments.map((instrument) => {
             const carried = TERM_FIELDS.filter((field) => instrument.terms && field in instrument.terms);
 
@@ -316,8 +421,8 @@ export default function ContractDetail({ payload: initial }: ContractDetailProps
                         <>
                           Executed{' '}
                           <time dateTime={instrument.executed_at}>
-                            {/* An imported date is a calendar day; one signed here is an instant. */}
-                            {instrument.source === 'imported'
+                            {/* An imported or recorded date is a calendar day; one signed here is an instant. */}
+                            {hasStatedDates(instrument)
                               ? calendarDayOf(instrument.executed_at)
                               : formatDate(instrument.executed_at, true)}
                           </time>
@@ -329,7 +434,7 @@ export default function ContractDetail({ payload: initial }: ContractDetailProps
                         <>
                           {' · Effective '}
                           <time dateTime={instrument.effective_at}>
-                            {instrument.source === 'imported'
+                            {hasStatedDates(instrument)
                               ? calendarDayOf(instrument.effective_at)
                               : formatDate(instrument.effective_at)}
                           </time>
@@ -345,21 +450,56 @@ export default function ContractDetail({ payload: initial }: ContractDetailProps
                       </p>
                     ) : null}
                   </div>
-                  {termsUrlTemplate && editing !== instrument.id ? (
-                    <Button type='button' variant='outline' size='sm' onClick={() => setEditing(instrument.id)}>
-                      Edit terms
-                    </Button>
-                  ) : null}
+                  <div className='flex flex-wrap gap-2'>
+                    {termsUrlTemplate && editing !== instrument.id ? (
+                      <Button
+                        type='button'
+                        variant='outline'
+                        size='sm'
+                        onClick={() => {
+                          setEditing(instrument.id);
+                          setMoving(null);
+                        }}
+                      >
+                        Edit terms
+                      </Button>
+                    ) : null}
+                    {moveUrlTemplate && moving !== instrument.id ? (
+                      <Button
+                        type='button'
+                        variant='outline'
+                        size='sm'
+                        aria-label={`Move the ${kindLabel(instrument.kind).toLowerCase()} (#${instrument.sequence})`}
+                        onClick={() => {
+                          setMoving(instrument.id);
+                          setEditing(null);
+                        }}
+                      >
+                        Move
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>
                 {termsUrlTemplate && editing === instrument.id ? (
                   <InstrumentTermsForm<ContractPayload>
                     instrument={instrument}
                     url={termsUrlTemplate.replace('__INSTRUMENT__', encodeURIComponent(instrument.id))}
                     onSaved={(next) => {
-                      setPayload(next);
+                      changed({ ...next, movedTo: null });
                       setEditing(null);
                     }}
                     onCancel={() => setEditing(null)}
+                  />
+                ) : null}
+                {moveUrlTemplate && moving === instrument.id ? (
+                  <MoveInstrumentForm<ContractPayload>
+                    instrument={instrument}
+                    url={moveUrlTemplate.replace('__INSTRUMENT__', encodeURIComponent(instrument.id))}
+                    onMoved={(next) => {
+                      changed(next);
+                      setMoving(null);
+                    }}
+                    onCancel={() => setMoving(null)}
                   />
                 ) : null}
               </li>
@@ -374,6 +514,15 @@ export default function ContractDetail({ payload: initial }: ContractDetailProps
             Term history
           </h2>
           <TermHistory contract={contract} entries={history} />
+        </section>
+      ) : null}
+
+      {payload.historyUrl ? (
+        <section aria-labelledby='history-heading' className='grid gap-3'>
+          <h2 id='history-heading' className='text-lg font-semibold'>
+            History
+          </h2>
+          <ContractHistory url={payload.historyUrl} version={version} />
         </section>
       ) : null}
     </div>

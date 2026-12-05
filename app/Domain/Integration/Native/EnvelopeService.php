@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace App\Domain\Integration\Native;
 
+use App\Domain\Contracts\Lifecycle\ContractChangeRefused;
 use App\Domain\Contracts\Lifecycle\EnvelopeContractLinks;
 use App\Domain\Contracts\Lifecycle\EnvelopeLinkRequest;
+use App\Domain\Contracts\Lifecycle\InvalidContractChange;
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditRecorder;
 use App\Domain\Identity\Credentials\ServiceCredential;
@@ -185,10 +187,17 @@ final readonly class EnvelopeService
      * ({@see Envelope::SNAPSHOT_COLUMNS}) and by design: `schema_recipient_id` is the handle
      * a field uses to find its owner, and rewriting the schema would move fields.
      *
+     * The contract the draft is sent against is set, replaced or cleared through the Contracts
+     * module ({@see EnvelopeContractLinks}), also only while it is a draft.
+     *
      * @param  array<string, mixed>  $values  Schema field id => value.
      * @param  list<array{id: string, name?: string|null, email?: string|null}>  $recipients
+     * @param  array<string, mixed>|null  $contract  The `contract` object: `id` or `reference`, `kind`,
+     *                                               `restates`, `effective_date`. Null clears it.
+     * @param  bool  $contractSpecified  Whether the request said anything about the contract; when
+     *                                   false, `$contract` is ignored and the link is left alone.
      *
-     * @throws ApiException|IllegalTransition
+     * @throws ApiException|IllegalTransition|ContractChangeRefused|InvalidContractChange
      */
     public function updateDraft(
         Envelope $envelope,

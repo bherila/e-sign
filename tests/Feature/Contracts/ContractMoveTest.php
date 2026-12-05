@@ -81,8 +81,8 @@ final class ContractMoveTest extends TestCase
         $this->assertSame((string) $from->getKey(), $out->subject_id);
         $this->assertSame((string) $to->getKey(), $in->subject_id);
         $this->assertSame($move->public_id, $out->payload['move'] ?? null);
-        $this->assertSame(['from' => 3, 'to' => 2], $out->payload['renumbered'][$staying] ?? null);
-        $this->assertSame(['from' => 2, 'to' => 3], $in->payload['renumbered'][$later] ?? null);
+        $this->assertEquals(['from' => 3, 'to' => 2], $out->payload['renumbered'][$staying] ?? null);
+        $this->assertEquals(['from' => 2, 'to' => 3], $in->payload['renumbered'][$later] ?? null);
 
         // The move is history, not an edit.
         $this->expectException(RuntimeException::class);

@@ -72,8 +72,8 @@ surface belongs at the edge, where the operator can see the traffic.
 | `templates:read` | `GET /templates`, `GET /templates/{template}` |
 | `envelopes:read` | `GET /envelopes/{envelope}` and everything under it |
 | `envelopes:write` | `POST /envelopes`, `PATCH`, `send`, `cancel` |
-| `contracts:read` | `GET /contracts`, `GET /contracts/{contract}`, `GET /contracts/{contract}/instruments/{instrument}/document` |
-| `contracts:write` | `POST /contracts/{contract}/instruments/{instrument}/terms`, `POST /contracts/import`, `POST /contracts/import/manifests`, `POST /contracts/import/uploads` |
+| `contracts:read` | `GET /contracts`, `GET /contracts/{contract}`, `GET /contracts/{contract}/history`, `GET /contracts/{contract}/instruments/{instrument}/document` |
+| `contracts:write` | `POST /contracts/{contract}/instruments/{instrument}/terms`, `POST /contracts/{contract}/notices`, `POST /contracts/{contract}/instruments/{instrument}/move`, `POST /contracts/import`, `POST /contracts/import/manifests`, `POST /contracts/import/uploads`; and, with `envelopes:write`, a `contract` on `POST /envelopes` or `PATCH /envelopes/{envelope}` |
 | `webhooks:manage` | everything under `/webhooks/endpoints` |
 | *(none)* | `GET /me`, `GET /openapi.json` |
 
@@ -224,7 +224,7 @@ returned whole and still carry `meta.next_cursor: null`, so one paging loop work
 | `GET` | `/envelopes` | `envelopes:read` | Paginated, newest first. `?state=` (comma-separated) and `?q=` (title or party). |
 | `POST` | `/envelopes` | `envelopes:write` | From a template version, **or** a document (`document_id`) or document set (`document_ids`) + field schema. |
 | `GET` | `/envelopes/{envelope}` | `envelopes:read` | The polling endpoint. |
-| `PATCH` | `/envelopes/{envelope}` | `envelopes:write` | Drafts only: prefills and contact corrections. |
+| `PATCH` | `/envelopes/{envelope}` | `envelopes:write` | Drafts only: prefills, contact corrections, and the contract it is sent against. |
 | `POST` | `/envelopes/{envelope}/send` | `envelopes:write` | Issues the invitations. |
 | `POST` | `/envelopes/{envelope}/cancel` | `envelopes:write` | Withdraws it, with a reason. |
 | `GET` | `/envelopes/{envelope}/recipients` | `envelopes:read` | In signing order. |
@@ -236,7 +236,10 @@ returned whole and still carry `meta.next_cursor: null`, so one paging loop work
 | `GET` | `/contracts` | `contracts:read` | Paginated, newest first. `?status=`, `?reference=`, `?counterparty=`, `?expiring_before=`. |
 | `GET` | `/contracts/{contract}` | `contracts:read` | With its instruments, in order, its effective terms and their history. |
 | `POST` | `/contracts/{contract}/instruments/{instrument}/terms` | `contracts:write` | Records terms on one instrument, with a reason. Returns the contract. |
-| `GET` | `/contracts/{contract}/instruments/{instrument}/document` | `contracts:read` | An imported instrument's PDF, exactly as received. |
+| `GET` | `/contracts/{contract}/history` | `contracts:read` | Every change to the contract, oldest first, paginated. |
+| `POST` | `/contracts/{contract}/notices` | `contracts:write` | Records a termination, non-renewal or other notice given without a signature. Returns the contract and the instrument. |
+| `POST` | `/contracts/{contract}/instruments/{instrument}/move` | `contracts:write` | Moves an instrument to another contract in the workspace, with a reason. Returns both contracts. |
+| `GET` | `/contracts/{contract}/instruments/{instrument}/document` | `contracts:read` | An imported instrument's PDF, or a recorded notice's letter, exactly as received. |
 | `POST` | `/contracts/import` | `contracts:write` | Imports one agreement executed elsewhere. Idempotent on its source id. |
 | `POST` | `/contracts/import/manifests` | `contracts:write` | Up to 200 uploaded documents, JSON or CSV; one outcome per line. |
 | `POST` | `/contracts/import/uploads` | `contracts:write` | Upload-first: returns a `document_id` and a signed URL. |
@@ -307,6 +310,40 @@ An envelope **copies** its source. A template edited tomorrow cannot change an a
 is already out for signature.
 
 Creation does not send. The envelope is a draft until you call `send`.
+
+#### Sending against a contract
+
+By default a completed envelope starts a contract of its own. To make it an amendment,
+renewal, termination, notice or other document of a contract that already exists, name the
+contract and the kind:
+
+```http
+POST /api/v1/envelopes
+
+{
+  "template_version_id": "01JC…",
+  "recipients": [ … ],
+  "contract": { "id": "01JD…", "kind": "amendment", "restates": false, "effective_date": "2026-07-01" }
+}
+```
+
+- `contract.id` or `contract.reference` (exactly one) names a contract in the credential's
+  workspace; anything else is `422` on that field. `kind` is `amendment`, `renewal`,
+  `termination`, `non_renewal_notice`, `notice` or `other` — never `original`. `restates` is for
+  an amendment only. `effective_date` is optional.
+- It needs `contracts:write` as well as `envelopes:write`: without it the request is
+  `403 insufficient_scope` and nothing is created.
+- `PATCH /envelopes/{id}` sets or replaces it with an object, and clears it with
+  `"contract": null`, while the envelope is a draft; once sent it is `409` with
+  `details.reason: envelope_not_draft`. Leaving `contract` out of a patch leaves it alone.
+- Every envelope resource carries `contract`: `null`, or the contract, kind, restates and
+  effective date, plus `instrument_id` and `instrument_contract_id` once it has completed and
+  been attached.
+- When it completes, the envelope is attached to the contract in date order. A `termination`
+  sent with an `effective_date` also records the contract's `termination_effective_date`, so
+  its status follows at once. If the contract were no longer in the workspace by then, the
+  envelope starts a contract of its own, flagged, and the history says why. See
+  [docs/contracts/README.md](../contracts/README.md#sending-against-a-contract).
 
 ### Sending
 
@@ -438,7 +475,21 @@ recorded, oldest first, and each instrument's own `terms`. The rules are in
 
 `flags` lists what about a contract's history needs a person's attention, with the reason, and
 `legal_hold` says whether a hold covers the contract and every document in it. Treat a status,
-kind or flag you do not recognise as informational: the vocabulary grows as the history does.
+kind, source or flag you do not recognise as informational: the vocabulary grows as the history
+does.
+
+An instrument's `source` is `envelope` (signed here), `imported` or `recorded` (a notice given
+without a signature), and `source_label` is the label to show for it: "Signed here",
+"Imported — not executed here" or "Recorded — not signed". `note` carries the reason given for
+a recorded notice.
+
+`GET /contracts/{id}/history` lists every change to the contract, oldest first and
+cursor-paginated: `contract_created`, `instrument_attached` (signed here),
+`instrument_imported`, `notice_recorded`, `envelope_linked` and `envelope_unlinked` (an
+agreement prepared against it), `envelope_link_fell_back`, `terms_changed`,
+`terms_not_applied`, `status_changed`, `flags_changed`, `instrument_moved_out`,
+`instrument_moved_in`, `legal_hold_placed` and `legal_hold_released`. Each entry has `type`,
+`at`, `actor` (`type` and `label`), a one-line `summary`, and `details`. New types may appear.
 
 ### Recording contract terms
 
@@ -469,6 +520,48 @@ recomputed: the change and the new status commit together. A value that is malfo
 that would not make sense together (a term end before the effective date, auto-renew without a
 renewal term or a term end), are `422 validation_failed` with `errors` keyed `terms.<field>`. A
 contract or instrument outside the credential's workspace is `404`.
+
+### Recording a notice
+
+```http
+POST /api/v1/contracts/01J.../notices
+Content-Type: application/json
+
+{
+  "kind": "termination",
+  "effective_date": "2026-09-30",
+  "given_date": "2026-06-30",
+  "reason": "Termination for convenience, letter of 30 June",
+  "document": "JVBERi0xLjcK...",
+  "file_name": "termination-letter.pdf"
+}
+```
+
+For a notice given by letter or email rather than signed here. `kind` is `termination`,
+`non_renewal_notice` or `notice`; `effective_date` and `reason` are required; `given_date`
+defaults to today and places it in the history; the letter is optional (base64, at most 4.5 MB),
+stored byte for byte and read back from the document endpoint. A termination's date becomes
+the `termination_effective_date` term, so `terminates_on` and the status change at once; a date
+the contract's terms make impossible is `422` and nothing is written. A non-renewal notice stops
+an auto-renewing contract at the end of its current term. `201` with `{contract, instrument}`.
+
+### Moving an instrument
+
+```http
+POST /api/v1/contracts/01J.../instruments/01J.../move
+Content-Type: application/json
+
+{ "to_contract_reference": "MSA-2024-17", "reason": "Filed under the wrong customer" }
+```
+
+`to_contract_id` or `to_contract_reference`, exactly one, names a contract in the same
+workspace (`422` otherwise), and `reason` is required. The instrument takes the terms it set
+with it; both contracts are renumbered in date order and their terms, status and flags worked
+out again. `409` with `details.reason` `legal_hold` while either contract is under legal hold
+(`details.contract_id` names it), or `same_contract`. A contract left with no documents is kept
+and flagged `no_documents`. The answer is `{move, from, to}`: the move (id, sequences before and
+after, reason, time) and both contracts as `GET /contracts/{id}` returns them. A move is never
+undone in place; moving it back is another move, and both stay in the history.
 
 ### Importing contracts
 
@@ -543,8 +636,8 @@ PDF and the stored copy no longer matches its digest, the import or the PUT is `
 with `details.reason: "stored_document_mismatch"`; the stored copy is left for an operator to
 restore.
 
-`GET /contracts/{contract}/instruments/{instrument}/document` streams an imported PDF back
-with `X-Document-Sha256`. An instrument signed here is `404` there: its PDF is an artifact of
+`GET /contracts/{contract}/instruments/{instrument}/document` streams an imported PDF, or a
+recorded notice's letter, back with `X-Document-Sha256`. An instrument signed here is `404` there: its PDF is an artifact of
 its envelope. So is one whose bytes retention removed after its contract ended; its record
 stays.
 

@@ -503,7 +503,7 @@
             }
           },
           "403": {
-            "description": "The credential is valid but was not granted the scope this endpoint requires. `error.code` is `insufficient_scope`.",
+            "description": "The credential is valid but was not granted the scope this endpoint requires, or the body names a `contract` and the credential lacks `contracts:write`. `error.code` is `insufficient_scope`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -657,7 +657,7 @@
             }
           },
           "409": {
-            "description": "The envelope is not a draft.",
+            "description": "The envelope is not a draft. Setting or clearing `contract` on a sent envelope is `conflict` with `details.reason` `envelope_not_draft`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -687,7 +687,7 @@
             }
           },
           "403": {
-            "description": "The credential is valid but was not granted the scope this endpoint requires. `error.code` is `insufficient_scope`.",
+            "description": "The credential is valid but was not granted the scope this endpoint requires, or the body names a `contract` and the credential lacks `contracts:write`. `error.code` is `insufficient_scope`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2836,6 +2836,350 @@
           }
         }
       }
+    },
+    "/contracts/{contract}/history": {
+      "get": {
+        "tags": [
+          "Contracts"
+        ],
+        "operationId": "getContractHistory",
+        "summary": "A contract's history, oldest first.",
+        "description": "Requires `contracts:read`. Every change to the contract in the order it happened: the contract started, each document attached (signed here, imported, or recorded as a notice), agreements prepared against it, terms set, status changes, flags raised and cleared, documents moved in and out, and legal holds placed and released. Read from the audit trail, so it is complete and append-only. A document that was moved keeps its arrival in the history it arrived in; both contracts show the move. Paged by cursor like every list.",
+        "parameters": [
+          {
+            "name": "contract",
+            "in": "path",
+            "required": true,
+            "description": "The contract's public id (ULID).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Opaque cursor from a previous response's `meta.next_cursor`. Omit for the first page. A value this API did not issue is `422 invalid_cursor`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size. Clamped to 100 rather than rejected, because a client asking for more wants as many as it can have.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 25
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of history entries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ContractHistoryEntry"
+                      }
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/PageMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No contract with that id in this credential's workspace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid_cursor`: a cursor this API did not issue.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that is unknown, revoked, or expired. `error.code` is `invalid_credential`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential is valid but was not granted the scope this endpoint requires. `error.code` is `insufficient_scope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An unexpected failure. The body carries no stack trace, no file path, and no SQL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/contracts/{contract}/notices": {
+      "post": {
+        "tags": [
+          "Contracts"
+        ],
+        "operationId": "recordContractNotice",
+        "summary": "Record a notice that was given but not signed here.",
+        "description": "Requires `contracts:write`. Adds a `termination`, `non_renewal_notice` or `notice` instrument with `source: recorded`, labelled \"Recorded — not signed\", placed in the history by the day it was given. A termination's effective date is recorded as the `termination_effective_date` term, so status and `terminates_on` follow at once; a non-renewal notice stops an auto-renewing contract at the end of its current term. The optional letter is stored like an imported document. Flags are worked out again. A legal hold does not prevent recording a notice.",
+        "parameters": [
+          {
+            "name": "contract",
+            "in": "path",
+            "required": true,
+            "description": "The contract's public id (ULID).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Replay protection. Retrying with the same key and the same request replays the first response byte for byte, with `Idempotency-Replayed: true`. The same key with a different request is `422 idempotency_key_reused`. Keys expire 24 hours after their first use.",
+            "schema": {
+              "type": "string",
+              "maxLength": 255
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordContractNotice"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The contract as the notice leaves it, and the instrument recorded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractNoticeRecorded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No contract with that id in this credential's workspace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `details.fields` names each problem (`kind`, `effective_date`, `given_date`, `reason`, `document`), including a termination date the contract's terms make impossible (`termination_effective_date`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that is unknown, revoked, or expired. `error.code` is `invalid_credential`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential is valid but was not granted the scope this endpoint requires. `error.code` is `insufficient_scope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An unexpected failure. The body carries no stack trace, no file path, and no SQL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/contracts/{contract}/instruments/{instrument}/move": {
+      "post": {
+        "tags": [
+          "Contracts"
+        ],
+        "operationId": "moveContractInstrument",
+        "summary": "Move an instrument to another contract.",
+        "description": "Requires `contracts:write`. Moves one document, with the terms it set, to another contract in the same workspace, placed there in date order; both histories are renumbered from 1. The move is recorded in an append-only table and in both contracts' histories with its reason; nothing is deleted. Terms, status and flags are worked out again for both contracts. A contract left with no documents is kept and flagged `no_documents`. Refused while either contract is under legal hold.",
+        "parameters": [
+          {
+            "name": "contract",
+            "in": "path",
+            "required": true,
+            "description": "The contract's public id (ULID).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "instrument",
+            "in": "path",
+            "required": true,
+            "description": "The instrument's public id (ULID), one of this contract's.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Replay protection. Retrying with the same key and the same request replays the first response byte for byte, with `Idempotency-Replayed: true`. The same key with a different request is `422 idempotency_key_reused`. Keys expire 24 hours after their first use.",
+            "schema": {
+              "type": "string",
+              "maxLength": 255
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveContractInstrument"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The move, and both contracts as it leaves them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractInstrumentMoveResult"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No contract with that id in this credential's workspace, or no instrument with that id in this contract.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict` with `details.reason`: `legal_hold` (either contract is under legal hold; `details.contract_id` names it) or `same_contract`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `to_contract_id` or `to_contract_reference` names no contract in this workspace, both or neither are given, or `reason` is missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that is unknown, revoked, or expired. `error.code` is `invalid_credential`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential is valid but was not granted the scope this endpoint requires. `error.code` is `insufficient_scope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An unexpected failure. The body carries no stack trace, no file path, and no SQL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3216,6 +3560,17 @@
             "type": "object",
             "additionalProperties": true,
             "description": "Sender prefills, schema field id to value. A signature is never the sender's to supply."
+          },
+          "contract": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ContractLink"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional: send this envelope against an existing contract (an amendment, renewal, termination, notice or other instrument of it) instead of starting a new contract when it completes. Needs `contracts:write`; without it the request is `403 insufficient_scope`. A contract outside the workspace is `422` on `contract.id` or `contract.reference`."
           }
         }
       },
@@ -3258,6 +3613,17 @@
               "$ref": "#/components/schemas/RecipientContact"
             },
             "description": "Contact corrections. Drafts only."
+          },
+          "contract": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ContractLink"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Drafts only. An object sets or replaces the contract the envelope is sent against; `null` clears it; omitted leaves it alone. Needs `contracts:write`. On an envelope that has been sent, `409` with `details.reason` `envelope_not_draft`."
           }
         }
       },
@@ -3375,6 +3741,17 @@
               "additionalProperties": true
             },
             "description": "Fields left off the sent agreement because their optional anchor (`anchor.required: false`) was not in the document. Each entry names `field_id`, `recipient_id`, `type`, `page`, `anchor_text` and `reason`. Empty when nothing was omitted, including every envelope not yet sent."
+          },
+          "contract": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EnvelopeContract"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null for an envelope sent against no contract."
           },
           "expires_in_hours": {
             "type": [
@@ -4027,7 +4404,7 @@
           },
           "flags": {
             "type": "array",
-            "description": "What about the history needs a person's attention. Empty for a contract signed here.",
+            "description": "What about the history needs a person's attention. Flags are raised and cleared whenever the history or its terms change; nothing is ever refused for being messy.",
             "items": {
               "type": "object",
               "required": [
@@ -4037,9 +4414,11 @@
                 "flag": {
                   "type": "string",
                   "enum": [
+                    "no_documents",
                     "original_not_on_file",
                     "history_needs_review"
-                  ]
+                  ],
+                  "description": "`no_documents`: every document was moved to another contract; the contract and its history are kept. `original_not_on_file`: no instrument is an original. `history_needs_review`: an ordering that cannot have happened."
                 },
                 "reason": {
                   "type": [
@@ -4153,7 +4532,7 @@
               },
               "term_history": {
                 "type": "array",
-                "description": "Every term entry, oldest first.",
+                "description": "Every term entry set on an instrument this contract now holds, oldest first. Terms belong to the instrument that set them: when an instrument is moved, its terms go with it.",
                 "items": {
                   "$ref": "#/components/schemas/ContractTermEntry"
                 }
@@ -4173,7 +4552,7 @@
           "attached_at",
           "attached_by"
         ],
-        "description": "One executed document in a contract's history, and where it came from.",
+        "description": "One document in a contract's history, and where it came from.",
         "properties": {
           "id": {
             "type": "string"
@@ -4203,24 +4582,26 @@
             "type": "string",
             "enum": [
               "envelope",
-              "imported"
+              "imported",
+              "recorded"
             ],
-            "description": "`envelope`: signed here. `imported`: executed elsewhere and added to the history."
+            "description": "`envelope`: signed here. `imported`: executed elsewhere and added to the history. `recorded`: a notice that was given but never signed (`POST /contracts/{contract}/notices`)."
           },
           "envelope_id": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The envelope that executed it, when `source` is `envelope`. Exactly one of `envelope_id` and `imported_record` is set."
+            "description": "The envelope that executed it, when `source` is `envelope`. Null otherwise."
           },
           "source_label": {
             "type": "string",
             "enum": [
               "Signed here",
-              "Imported — not executed here"
+              "Imported — not executed here",
+              "Recorded — not signed"
             ],
-            "description": "How to label it for people. An imported instrument is always shown as imported, never as signed here."
+            "description": "How to label it for people. An imported instrument is always shown as imported, and a recorded notice as not signed; neither is ever shown as signed here."
           },
           "imported_record": {
             "oneOf": [
@@ -4231,7 +4612,7 @@
                 "type": "null"
               }
             ],
-            "description": "When `source` is `imported`: what was received. Null for an instrument signed here."
+            "description": "When `source` is `imported`: what was received. When `source` is `recorded`: the letter, if one was attached. Null otherwise."
           },
           "executed_at": {
             "type": [
@@ -4246,6 +4627,14 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 1000,
+            "description": "Free text about this instrument: the reason given for a recorded notice, or why an envelope sent against a contract had to start one of its own."
           },
           "attached_at": {
             "type": "string",
@@ -5314,6 +5703,327 @@
             "type": "string",
             "format": "date-time",
             "description": "Name it in an import by then."
+          }
+        }
+      },
+      "ContractLink": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "description": "Send the envelope against an existing contract in the workspace. Requires `contracts:write` as well as `envelopes:write`. Set, changed or cleared only while the envelope is a draft.",
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The contract's public id. Exactly one of `id` and `reference`."
+          },
+          "reference": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 191,
+            "description": "The workspace's own reference for the contract, matched exactly."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "amendment",
+              "renewal",
+              "termination",
+              "non_renewal_notice",
+              "notice",
+              "other"
+            ],
+            "description": "What the envelope becomes in the contract's history when it completes. Never `original`: an original starts a contract of its own, which is what an envelope sent against nothing does."
+          },
+          "restates": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "An amendment that restates the whole agreement. Only with `kind: amendment`."
+          },
+          "effective_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "`YYYY-MM-DD`: the day it takes effect, stored on the instrument. For a `termination`, also recorded as the contract's `termination_effective_date` term when the envelope completes; if the contract's terms make that date impossible then, the document is still attached, the term is not, and the history says so."
+          }
+        }
+      },
+      "EnvelopeContract": {
+        "type": "object",
+        "required": [
+          "contract_id",
+          "kind",
+          "restates",
+          "effective_date",
+          "instrument_id",
+          "instrument_contract_id"
+        ],
+        "description": "The contract this envelope was sent against, and once it completes, the instrument it became and the contract that instrument is in now (which differs when the instrument was later moved, or when the contract named was no longer in the workspace at completion).",
+        "properties": {
+          "contract_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "amendment",
+              "renewal",
+              "termination",
+              "non_renewal_notice",
+              "notice",
+              "other"
+            ],
+            "description": "What it is attached as."
+          },
+          "restates": {
+            "type": "boolean"
+          },
+          "effective_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "instrument_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null until the envelope completes and is recorded."
+          },
+          "instrument_contract_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "RecordContractNotice": {
+        "type": "object",
+        "required": [
+          "kind",
+          "effective_date",
+          "reason"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "termination",
+              "non_renewal_notice",
+              "notice"
+            ]
+          },
+          "effective_date": {
+            "type": "string",
+            "format": "date",
+            "description": "`YYYY-MM-DD`: the day the notice takes effect. For a `termination`, recorded as the contract's `termination_effective_date` term, so the contract ends that day; for a `non_renewal_notice`, the contract stops renewing at the end of the term it falls in."
+          },
+          "given_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "`YYYY-MM-DD`: the day the notice was given, which places it in the history. Defaults to today in the contracts timezone."
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 1000,
+            "description": "Why the notice was given. Kept on the instrument as `note` and shown in the history."
+          },
+          "document": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "contentEncoding": "base64",
+            "description": "Optional: the letter, a PDF, base64-encoded, at most 4.5 MB. Stored byte for byte and read back from `GET /contracts/{contract}/instruments/{instrument}/document`."
+          },
+          "file_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 255
+          }
+        }
+      },
+      "MoveContractInstrument": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "description": "Exactly one of `to_contract_id` and `to_contract_reference`.",
+        "properties": {
+          "to_contract_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to_contract_reference": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 191
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 1000,
+            "description": "Why it is being moved. Kept in the move record and in both contracts' histories."
+          }
+        }
+      },
+      "ContractInstrumentMoveResult": {
+        "type": "object",
+        "required": [
+          "move",
+          "from",
+          "to"
+        ],
+        "properties": {
+          "move": {
+            "type": "object",
+            "required": [
+              "id",
+              "instrument_id",
+              "from_contract_id",
+              "from_sequence",
+              "to_contract_id",
+              "to_sequence",
+              "reason",
+              "moved_at"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "instrument_id": {
+                "type": "string"
+              },
+              "from_contract_id": {
+                "type": "string"
+              },
+              "from_sequence": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "to_contract_id": {
+                "type": "string"
+              },
+              "to_sequence": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "reason": {
+                "type": "string"
+              },
+              "moved_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          },
+          "from": {
+            "$ref": "#/components/schemas/ContractDetail"
+          },
+          "to": {
+            "$ref": "#/components/schemas/ContractDetail"
+          }
+        }
+      },
+      "ContractNoticeRecorded": {
+        "type": "object",
+        "required": [
+          "contract",
+          "instrument"
+        ],
+        "properties": {
+          "contract": {
+            "$ref": "#/components/schemas/ContractDetail"
+          },
+          "instrument": {
+            "$ref": "#/components/schemas/ContractInstrument"
+          }
+        }
+      },
+      "ContractHistoryEntry": {
+        "type": "object",
+        "required": [
+          "type",
+          "at",
+          "actor",
+          "summary",
+          "details"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "contract_created",
+              "instrument_attached",
+              "instrument_imported",
+              "notice_recorded",
+              "envelope_linked",
+              "envelope_unlinked",
+              "envelope_link_fell_back",
+              "terms_changed",
+              "terms_not_applied",
+              "status_changed",
+              "flags_changed",
+              "legal_hold_placed",
+              "legal_hold_released",
+              "instrument_moved_out",
+              "instrument_moved_in"
+            ],
+            "description": "Read `summary` for people and `details` for machines. New types may be added; treat an unknown one as informational."
+          },
+          "at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "actor": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string"
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "description": "The kind of actor and a label for display. Never an internal user id."
+          },
+          "summary": {
+            "type": "string",
+            "description": "One sentence for people."
+          },
+          "details": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "What changed, by type: instrument ids, kinds, term changes (`changes.<field>.from`/`to`), status `from`/`to`, flags `raised`/`cleared`, a move's contracts, sequences and `reason`, a hold's `reason`."
           }
         }
       }

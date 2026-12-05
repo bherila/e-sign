@@ -62,7 +62,8 @@ export type InstrumentKind =
   | 'notice'
   | 'other';
 
-export type InstrumentSource = 'envelope' | 'imported';
+/** `envelope`: signed here. `imported`: executed elsewhere. `recorded`: a notice given without a signature. */
+export type InstrumentSource = 'envelope' | 'imported' | 'recorded' | (string & {});
 
 export interface Counterparty {
   name: string | null;
@@ -78,7 +79,7 @@ export interface ContractFlag {
 /** Whether the digest the source system gave matches the bytes received. */
 export type SourceVerification = 'matched' | 'mismatched' | 'unverifiable' | (string & {});
 
-/** What was received for an imported instrument (ImportedRecordResource). */
+/** What was received for an imported instrument, or a recorded notice's letter (ImportedRecordResource). */
 export interface ImportedRecord {
   id: string;
   /** Always "Imported — not executed here". */
@@ -104,11 +105,13 @@ export interface ContractInstrument {
   restates: boolean;
   source: InstrumentSource;
   envelope_id: string | null;
-  /** "Signed here" or "Imported — not executed here". */
+  /** "Signed here", "Imported — not executed here" or "Recorded — not signed". */
   source_label?: string;
   imported_record?: ImportedRecord | null;
   executed_at: string | null;
   effective_at: string | null;
+  /** The reason given for a recorded notice, or why a signed agreement started a contract of its own. */
+  note?: string | null;
   attached_at: string;
   attached_by: { type: string; label: string | null };
   /** On the detail: the terms this instrument carries (its latest entry per field). */
@@ -168,6 +171,7 @@ export function kindLabel(kind: string): string {
 }
 
 const FLAG_LABELS: Record<string, string> = {
+  no_documents: 'No documents',
   original_not_on_file: 'Original not on file',
   history_needs_review: 'History needs review',
 };
@@ -258,4 +262,52 @@ export function verificationLabel(verification: string): string {
 /** The calendar day of a `YYYY-MM-DD…` timestamp, without moving it into the viewer's zone. */
 export function calendarDayOf(value: string | null | undefined): string {
   return value ? formatCalendarDate(value.slice(0, 10)) : '';
+}
+
+/** Whether an instrument's dates are calendar days someone stated, rather than the instant it was signed here. */
+export function hasStatedDates(instrument: Pick<ContractInstrument, 'source'>): boolean {
+  return instrument.source !== 'envelope';
+}
+
+/** One entry of `GET …/contracts/{contract}/history` (ContractHistoryEntryResource). */
+export interface ContractHistoryEntry {
+  type: string;
+  at: string | null;
+  actor: { type: string; label: string | null };
+  summary: string;
+  details: Record<string, unknown>;
+}
+
+export interface ContractHistoryPage {
+  data: ContractHistoryEntry[];
+  meta: { next_cursor: string | null };
+}
+
+const HISTORY_LABELS: Record<string, string> = {
+  contract_created: 'Contract started',
+  instrument_attached: 'Signed here',
+  instrument_imported: 'Imported',
+  notice_recorded: 'Notice recorded',
+  envelope_linked: 'Agreement prepared',
+  envelope_unlinked: 'Agreement withdrawn',
+  envelope_link_fell_back: 'Started by a stray agreement',
+  terms_changed: 'Terms',
+  terms_not_applied: 'Term not applied',
+  status_changed: 'Status',
+  flags_changed: 'Flags',
+  legal_hold_placed: 'Legal hold placed',
+  legal_hold_released: 'Legal hold released',
+  instrument_moved_out: 'Moved out',
+  instrument_moved_in: 'Moved in',
+};
+
+/** A short label for a history entry's type; an unknown type is shown as it is. */
+export function historyLabel(type: string): string {
+  return HISTORY_LABELS[type] ?? type;
+}
+
+/** A kind offered by the server, with its label. */
+export interface KindOption {
+  value: InstrumentKind;
+  label: string;
 }

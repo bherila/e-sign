@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { navigate } from '@/lib/navigate';
 import type { FieldSchemaDocument } from '@/schema/fieldSchema';
 
-import ComposeAgreement, { type ComposePage } from './ComposeAgreement';
+import ComposeAgreement, { type ComposePage, contractPayload } from './ComposeAgreement';
 
 jest.mock('@/lib/navigate', () => ({ navigate: jest.fn() }));
 
@@ -245,5 +245,111 @@ describe('ComposeAgreement', () => {
 
     expect(await screen.findByText(/A saved value cannot be removed from a draft: Effective date/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save draft' })).toBeDisabled();
+  });
+
+  describe('sent against a contract', () => {
+    const againstPage: ComposePage = {
+      ...page,
+      contract: {
+        id: 'C1',
+        title: 'Synthetic supply agreement',
+        reference: 'SYN-1',
+        kinds: [
+          { value: 'amendment', label: 'Amendment' },
+          { value: 'renewal', label: 'Renewal' },
+          { value: 'termination', label: 'Termination' },
+        ],
+      },
+    };
+
+    function server(): jest.Mock {
+      return mockFetch((url, init) => {
+        if (url.startsWith('/w/templates?')) return { status: 200, body: { templates: [template] } };
+        if (url === '/w/templates/T1/versions/1') return { status: 200, body: version };
+        if (url === '/w/agreements' && init?.method === 'POST') return { status: 201, body: { url: '/w/agreements/E1' } };
+        return { status: 404, body: {} };
+      });
+    }
+
+    function postedBody(fetch: jest.Mock): Record<string, unknown> {
+      const post = fetch.mock.calls.find(([, init]) => (init as RequestInit | undefined)?.method === 'POST');
+      const sent = (post?.[1] as RequestInit | undefined)?.body;
+
+      return JSON.parse(typeof sent === 'string' ? sent : '{}') as Record<string, unknown>;
+    }
+
+    it('names the contract, asks what the agreement is in it, and sends that with the agreement', async () => {
+      const fetch = server();
+
+      render(<ComposeAgreement page={againstPage} />);
+      expect(screen.getByText('For the contract “Synthetic supply agreement” (ref. SYN-1).')).toBeInTheDocument();
+
+      fireEvent.click(await screen.findByRole('button', { name: /Synthetic NDA/ }));
+      await screen.findByText('Who is this agreement with?');
+      fillByLabel('Name', 'Dana Buyer', 0);
+      fillByLabel('Email', 'dana@buyer.example.test', 0);
+      fillByLabel('Name', 'Sam Seller', 1);
+      fillByLabel('Email', 'sam@seller.example.test', 1);
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+      await screen.findByText('Filled in by you');
+      fillByLabel(/Effective date/, '2026-12-01');
+      fireEvent.change(screen.getByLabelText('As'), { target: { value: 'termination' } });
+      expect(screen.getByText('Once signed, the contract ends on this date.')).toBeInTheDocument();
+      fillByLabel('Takes effect (optional)', '2027-03-31');
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+      await screen.findByRole('heading', { name: 'Review' });
+      expect(screen.getByText('Termination of “Synthetic supply agreement”, taking effect 2027-03-31')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Send for signature' }));
+      await waitFor(() => expect(navigate).toHaveBeenCalledWith('/w/agreements/E1'));
+
+      expect(postedBody(fetch).contract).toEqual({ id: 'C1', kind: 'termination', restates: false, effective_date: '2027-03-31' });
+    });
+
+    it('can start a contract of its own after all', async () => {
+      const fetch = server();
+
+      render(<ComposeAgreement page={againstPage} />);
+      fireEvent.click(await screen.findByRole('button', { name: /Synthetic NDA/ }));
+      await screen.findByText('Who is this agreement with?');
+      fillByLabel('Name', 'Dana Buyer', 0);
+      fillByLabel('Email', 'dana@buyer.example.test', 0);
+      fillByLabel('Name', 'Sam Seller', 1);
+      fillByLabel('Email', 'sam@seller.example.test', 1);
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+      await screen.findByText('Filled in by you');
+      fillByLabel(/Effective date/, '2026-12-01');
+      fireEvent.click(screen.getByLabelText('When signed, add it to “Synthetic supply agreement”'));
+      expect(screen.getByText('Once signed, it starts a contract of its own.')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+      await screen.findByRole('heading', { name: 'Review' });
+      expect(screen.getByText('Starts a contract of its own')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Save as draft' }));
+      await waitFor(() => expect(navigate).toHaveBeenCalled());
+
+      expect(postedBody(fetch)).not.toHaveProperty('contract');
+    });
+
+    it('builds the contract object only from what applies', () => {
+      const contract = againstPage.contract ?? null;
+
+      expect(contractPayload(contract, { attach: true, kind: 'amendment', restates: true, effectiveDate: '' })).toEqual({
+        id: 'C1',
+        kind: 'amendment',
+        restates: true,
+      });
+      expect(contractPayload(contract, { attach: true, kind: 'renewal', restates: true, effectiveDate: '2027-01-01' })).toEqual({
+        id: 'C1',
+        kind: 'renewal',
+        restates: false,
+        effective_date: '2027-01-01',
+      });
+      expect(contractPayload(contract, { attach: false, kind: 'renewal', restates: false, effectiveDate: '' })).toBeNull();
+      expect(contractPayload(null, { attach: true, kind: 'renewal', restates: false, effectiveDate: '' })).toBeNull();
+    });
   });
 });

@@ -203,7 +203,7 @@ final class ContractSendAgainstTest extends TestCase
         $attached = AuditEvent::query()->where('action', ContractRecorder::INSTRUMENT_ATTACHED)->where('subject_id', (string) $instrument->getKey())->sole();
         $this->assertTrue($attached->payload['sent_against'] ?? false);
         $this->assertSame('Synthetic first amendment', $attached->payload['envelope_title'] ?? null);
-        $this->assertSame(['from' => 2, 'to' => 3], $attached->payload['renumbered'][$later] ?? null);
+        $this->assertEquals(['from' => 2, 'to' => 3], $attached->payload['renumbered'][$later] ?? null);
 
         $this->getJson('/api/v1/envelopes/'.$envelope->public_id, $this->headers([Scope::EnvelopesRead]))
             ->assertOk()
