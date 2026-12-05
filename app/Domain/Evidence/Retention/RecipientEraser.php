@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Evidence\Retention;
 
+use App\Domain\Evidence\Contracts\RecipientContactCopies;
 use App\Domain\Evidence\Retention\Exceptions\LegalHoldActive;
 use App\Domain\Evidence\Retention\Exceptions\RetentionRefused;
 use App\Domain\Identity\Audit\AuditActor;
@@ -48,6 +49,7 @@ use Illuminate\Database\Query\Builder;
  * | `outbound_mails` | `context.recipient_name`, `context.actor_name` | tombstoned per message |
  * | `outbound_mails` | any occurrence of the address inside `context` | the tombstone address |
  * | `outbound_mail_events` | any occurrence of the address inside `payload` | the tombstone address |
+ * | copies kept by modules above this one | name and address | the same tombstones, through {@see RecipientContactCopies} |
  *
  * **Every kind of message, not only the ones addressed by recipient row.** `MailOutbox`
  * records an invitation, a reminder, and a one-time code against the recipient, but a
@@ -102,6 +104,7 @@ final readonly class RecipientEraser
         private ConnectionInterface $db,
         private AuditRecorder $audit,
         private LegalHold $legalHold,
+        private RecipientContactCopies $copies,
     ) {}
 
     /**
@@ -212,7 +215,7 @@ final readonly class RecipientEraser
         // need the address that is about to stop existing.
         $previousEmail = (string) $recipient->email;
 
-        $counts = $this->db->transaction(function () use ($recipient, $previousEmail, $tombstone, $erasedAt, $actor, $reason, $envelope, $columns): array {
+        $counts = $this->db->transaction(function () use ($recipient, $previousEmail, $tombstone, $erasedAt, $actor, $reason, $envelope, &$columns): array {
             $recipient->name = self::NAME_TOMBSTONE;
             $recipient->email = $tombstone;
             $recipient->identity_snapshot = [
@@ -222,6 +225,12 @@ final readonly class RecipientEraser
             $recipient->save();
 
             $counts = $this->eraseOutboundMail($recipient, $envelope, $previousEmail, $tombstone, $erasedAt);
+
+            // A copy kept above this module (a contract's counterparties) is the same
+            // personal data under another name, and an erasure that left it would be one in
+            // name only.
+            $copied = $this->copies->erase((int) $envelope->getKey(), $previousEmail, self::NAME_TOMBSTONE, $tombstone);
+            $columns = array_values(array_unique([...$columns, ...$copied]));
 
             $this->audit->record($actor, self::ERASED, $recipient, [
                 'recipient' => $recipient->public_id,

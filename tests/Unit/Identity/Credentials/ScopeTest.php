@@ -23,6 +23,7 @@ class ScopeTest extends TestCase
             'envelopes:write',
             'templates:read',
             'templates:write',
+            'contracts:read',
             'webhooks:manage',
             'compat:firma-v1',
         ], Scope::values());
@@ -78,7 +79,7 @@ class ScopeTest extends TestCase
     {
         $granted = [Scope::CompatFirmaV1];
 
-        foreach ([Scope::EnvelopesRead, Scope::EnvelopesWrite, Scope::TemplatesRead, Scope::TemplatesWrite, Scope::WebhooksManage] as $scope) {
+        foreach ([Scope::EnvelopesRead, Scope::EnvelopesWrite, Scope::TemplatesRead, Scope::TemplatesWrite, Scope::ContractsRead, Scope::WebhooksManage] as $scope) {
             $this->assertFalse(
                 $scope->satisfiedBy($granted),
                 "compat:firma-v1 must not grant {$scope->value}; the facade calls the same domain services as the native API.",

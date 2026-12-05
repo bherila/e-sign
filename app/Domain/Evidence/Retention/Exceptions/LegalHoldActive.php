@@ -29,4 +29,18 @@ final class LegalHoldActive extends RuntimeException
             $reason === null || $reason === '' ? '' : ' ('.$reason.')',
         ));
     }
+
+    /**
+     * Held through something the envelope belongs to, such as a contract. The hold is released
+     * there, not on the envelope.
+     */
+    public static function throughAnchor(string $publicId, string $description): self
+    {
+        return new self(sprintf(
+            'Envelope %s is under legal hold because %s. Release that hold before anything may be '
+            .'deleted or erased.',
+            $publicId,
+            $description,
+        ));
+    }
 }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Evidence\Retention;
 
+use App\Domain\Evidence\Contracts\RetentionAnchors;
 use App\Domain\Evidence\Retention\Exceptions\LegalHoldActive;
 use App\Domain\Evidence\Retention\Exceptions\RetentionRefused;
 use App\Domain\Identity\Audit\AuditActor;
@@ -39,6 +40,14 @@ use Carbon\CarbonImmutable;
  * The release is the interesting half. A hold with no recorded reason for its release is a
  * hold that looks like it expired on its own, and the next reader cannot tell an authorized
  * release from a mistake. Both commands require `--reason`.
+ *
+ * ## Holds placed on something the envelope belongs to
+ *
+ * A hold can also be placed on a contract, and it covers every instrument's envelope
+ * ({@see RetentionAnchors}). {@see isHeld()} — which every deletion path asks — answers yes for
+ * either kind. {@see place()} and {@see release()} manage only the envelope's own columns: a
+ * contract's hold is placed and released on the contract, and releasing an envelope's own hold
+ * never releases the contract's.
  */
 final readonly class LegalHold
 {
@@ -49,11 +58,21 @@ final readonly class LegalHold
     /** Matches `envelopes.legal_hold_reason`; the column, not the sentence, is the limit. */
     public const MAX_REASON_LENGTH = 500;
 
-    public function __construct(private AuditRecorder $audit) {}
+    public function __construct(
+        private AuditRecorder $audit,
+        private RetentionAnchors $anchors,
+    ) {}
 
+    /** True while any hold — the envelope's own, or one on a contract it belongs to — covers it. */
     public function isHeld(Envelope $envelope): bool
     {
-        return $envelope->legal_hold_at !== null;
+        return $this->hasOwnHold($envelope) || $this->anchorHold((int) $envelope->getKey()) !== null;
+    }
+
+    /** The hold on something this envelope belongs to (a contract), described, or null. */
+    public function anchorHold(int $envelopeId): ?string
+    {
+        return $this->anchors->holdReason($envelopeId);
     }
 
     /**
@@ -61,9 +80,20 @@ final readonly class LegalHold
      */
     public function assertNotHeld(Envelope $envelope): void
     {
-        if ($this->isHeld($envelope)) {
+        if ($this->hasOwnHold($envelope)) {
             throw LegalHoldActive::forEnvelope($envelope->public_id, $envelope->legal_hold_reason);
         }
+
+        $anchorHold = $this->anchorHold((int) $envelope->getKey());
+
+        if ($anchorHold !== null) {
+            throw LegalHoldActive::throughAnchor($envelope->public_id, $anchorHold);
+        }
+    }
+
+    private function hasOwnHold(Envelope $envelope): bool
+    {
+        return $envelope->legal_hold_at !== null;
     }
 
     /**
@@ -77,7 +107,7 @@ final readonly class LegalHold
     {
         $reason = $this->normalizeReason($reason);
 
-        if ($this->isHeld($envelope)) {
+        if ($this->hasOwnHold($envelope)) {
             throw new RetentionRefused(sprintf(
                 'Envelope %s has been under legal hold since %s (%s). Release it before placing a new '
                 .'hold; overwriting the existing one would destroy the record of when preservation '
@@ -114,11 +144,19 @@ final readonly class LegalHold
     {
         $reason = $this->normalizeReason($reason);
 
-        if (! $this->isHeld($envelope)) {
-            throw new RetentionRefused(sprintf(
-                'Envelope %s is not under legal hold, so there is nothing to release.',
-                $envelope->public_id,
-            ));
+        if (! $this->hasOwnHold($envelope)) {
+            $anchorHold = $this->anchorHold((int) $envelope->getKey());
+
+            // Saying "not under legal hold" to somebody looking at a held envelope would be
+            // read as "it is free", which it is not: the hold belongs to something else and
+            // is released there.
+            throw new RetentionRefused($anchorHold === null
+                ? sprintf('Envelope %s is not under legal hold, so there is nothing to release.', $envelope->public_id)
+                : sprintf(
+                    'Envelope %s has no hold of its own to release. It is held because %s; release that hold instead.',
+                    $envelope->public_id,
+                    $anchorHold,
+                ));
         }
 
         $heldSince = $envelope->legal_hold_at;

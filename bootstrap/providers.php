@@ -1,6 +1,7 @@
 <?php
 
 use App\Providers\AppServiceProvider;
+use App\Providers\ContractsServiceProvider;
 use App\Providers\DeliveryServiceProvider;
 use App\Providers\EvidenceServiceProvider;
 use App\Providers\HealthServiceProvider;
@@ -16,4 +17,6 @@ return [
     IntegrationServiceProvider::class,
     PreparationServiceProvider::class,
     SigningServiceProvider::class,
+    // Last: it extends the envelope event sink the Delivery and Evidence providers compose.
+    ContractsServiceProvider::class,
 ];

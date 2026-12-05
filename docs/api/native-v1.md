@@ -72,6 +72,7 @@ surface belongs at the edge, where the operator can see the traffic.
 | `templates:read` | `GET /templates`, `GET /templates/{template}` |
 | `envelopes:read` | `GET /envelopes/{envelope}` and everything under it |
 | `envelopes:write` | `POST /envelopes`, `PATCH`, `send`, `cancel` |
+| `contracts:read` | `GET /contracts`, `GET /contracts/{contract}` |
 | `webhooks:manage` | everything under `/webhooks/endpoints` |
 | *(none)* | `GET /me`, `GET /openapi.json` |
 
@@ -230,6 +231,8 @@ returned whole and still carry `meta.next_cursor: null`, so one paging loop work
 | `GET` | `/envelopes/{envelope}/artifacts` | `envelopes:read` | 409 until the envelope completes. |
 | `GET` | `/envelopes/{envelope}/artifacts/{artifact}/download` | `envelopes:read` | Streams the bytes. |
 | `GET` | `/envelopes/{envelope}/evidence-bundle` | `envelopes:read` | The whole evidence export as one zip. |
+| `GET` | `/contracts` | `contracts:read` | Paginated, newest first. `?status=`, `?reference=`, `?counterparty=`. |
+| `GET` | `/contracts/{contract}` | `contracts:read` | With its instruments, in order. |
 | `GET` | `/webhooks/endpoints` | `webhooks:manage` | Paginated. |
 | `POST` | `/webhooks/endpoints` | `webhooks:manage` | Returns the secret **once**. |
 | `PATCH` | `/webhooks/endpoints/{endpoint}` | `webhooks:manage` | Only the keys you send are applied. |
@@ -388,6 +391,30 @@ same order. `id` is the event id a receiver deduplicates on, and `payload` is th
 verbatim — never rebuilt from current state, because a payload rebuilt on read would describe
 the present rather than the event. The bodies are documented in
 [docs/delivery/envelope-events.md](../delivery/envelope-events.md).
+
+### Listing contracts
+
+```http
+GET /api/v1/contracts?status=active&counterparty=example.test&limit=50
+```
+
+A contract is the agreement a completed envelope executed, followed through the documents that
+come after it — amendments, renewals, notices. Every completed envelope becomes a contract
+with an `original` instrument shortly after completion; there is no endpoint that creates one,
+and the `contracts:read` scope is separate from `envelopes:read` because the two answer
+different questions. See [docs/contracts/README.md](../contracts/README.md) for the model.
+
+Newest first, cursor-paginated. Each row carries `instrument_count` in place of the history;
+`GET /contracts/{id}` adds `instruments`, ordered by `sequence`, each naming the envelope that
+executed it in `envelope_id` (`GET /envelopes/{id}` reads it). `status` takes one or more
+statuses, comma-separated — only `active` exists today, and an unknown one is
+`422 validation_failed` naming the alternatives. `reference` matches the workspace's own
+reference exactly. `counterparty` is a case-insensitive plain substring of any counterparty's
+name or address: `%` and `_` in it are literal.
+
+`flags` lists what about a contract's history needs a person's attention, with the reason, and
+`legal_hold` says whether a hold covers the contract and every document in it. Treat a status,
+kind or flag you do not recognise as informational: the vocabulary grows as the history does.
 
 ### Webhook endpoints
 

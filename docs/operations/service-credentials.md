@@ -22,6 +22,7 @@ Run every command as the application user, from the application root, with the d
 | `envelopes:write` | Create, send, patch, and cancel envelopes |
 | `templates:read` | Read templates and template versions |
 | `templates:write` | Create and version templates |
+| `contracts:read` | Read contracts and their instruments |
 | `webhooks:manage` | Administer webhook endpoints and inspect deliveries |
 | `compat:firma-v1` | Call the Firma-compatible facade under `/functions/v1/signing-request-api` |
 

@@ -1,0 +1,29 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Http\Controllers\Contracts\ContractController;
+use App\Http\Controllers\Contracts\ContractListController;
+use Illuminate\Support\Facades\Route;
+
+/*
+|--------------------------------------------------------------------------
+| A workspace's contracts (docs/contracts/README.md)
+|--------------------------------------------------------------------------
+|
+| Signed-in, read-only pages over the same catalog the native API uses
+| (App\Domain\Integration\Native\ContractCatalog). Authorization is each Form
+| Request's, as on the agreements pages: the workspace is resolved inside the
+| caller's memberships and the permission is checked, so an outsider gets 404.
+| Every role may read contracts, the auditor included.
+|
+*/
+
+Route::middleware(['web', 'auth', 'provider-session'])
+    ->prefix('workspaces/{workspace}/contracts')
+    ->whereUlid(['workspace', 'contract'])
+    ->name('contracts.')
+    ->group(function (): void {
+        Route::get('/', [ContractListController::class, 'index'])->name('index');
+        Route::get('/{contract}', [ContractController::class, 'show'])->name('show');
+    });

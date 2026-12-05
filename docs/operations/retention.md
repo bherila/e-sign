@@ -11,7 +11,9 @@ section 12 and [`docs/BLOB_STORAGE.md`](../BLOB_STORAGE.md). The code is
 Three policies, configured separately. Authentication logs and abandoned drafts have finite
 defaults and are swept by `esign:retention:run`. **Executed agreements are never deleted
 automatically** until an operator sets `ESIGN_RETENTION_EXECUTED_DOCUMENTS_DAYS` to a
-reviewed value. A legal hold on an envelope overrides every one of them. Deleting an
+reviewed value, and even then an agreement that belongs to a contract still in force is never
+a candidate: its window counts from the contract's end. A legal hold on an envelope, or on the
+contract it belongs to, overrides every one of them. Deleting an
 executed agreement is two passes with a grace period in between, so the decision stays
 reversible for thirty days. Erasing a person's contact details never touches their
 signature.
@@ -116,7 +118,7 @@ take that undo away.
 ### Executed agreements
 
 Only when the policy is set. For each completed envelope whose `completed_at` is older than
-the window and which is not under legal hold:
+the window, which is not under legal hold, and whose contract (if it has one) allows it:
 
 1. A `retention.executed_envelope.deleted` audit event is written, naming **every artifact
    digest** scheduled for destruction.
@@ -130,6 +132,37 @@ The `artifacts` rows are never touched — the model refuses updates and deletes
 purge, the row still records the kind, the digest, the byte length, the seal key id, the
 seal certificate digest, and the validation report of an agreement whose bytes are gone.
 Retention destroys the document, not the evidence that there was one.
+
+### Agreements that belong to a contract
+
+Every completed envelope becomes a contract with an `original` instrument
+([`docs/contracts/README.md`](../contracts/README.md)). An executed agreement is evidence of a
+relationship that may still be running, so for an envelope that is an instrument of a
+contract:
+
+- **A contract that has not ended keeps every instrument.** While `contracts.ended_at` is
+  null the envelope is never a candidate, however old it is. Nothing ends a contract yet —
+  expiry and termination arrive with the contract terms — so today every agreement that
+  belongs to a contract is kept, whatever the policy says.
+- **The window counts from the contract's end**, not from the envelope's completion. An
+  envelope is a candidate only when its own `completed_at` *and* its contract's `ended_at` are
+  both older than the window.
+- **A legal hold on the contract protects every instrument's envelope**, in the sweep, the
+  blob purge and a privacy erasure alike (below).
+
+An envelope that belongs to no contract behaves exactly as before. A sweep reports how many
+envelopes it kept because their contract is still in force, separately from held ones.
+
+The Evidence module asks through a port, `App\Domain\Evidence\Contracts\RetentionAnchors`,
+which the Contracts module implements; Evidence never reads a contracts table. The port has
+no default binding on purpose: a deployment that lost it would fail loudly instead of
+sweeping as though no contract existed.
+
+**Run the contracts backfill before the first sweep after upgrading.** Until
+`esign:contracts:backfill` has run, an envelope completed before the upgrade belongs to no
+contract and is judged by its completion date alone. The command is scheduled hourly, but an
+operator about to run `esign:retention:run` should run it by hand first; see
+[`docs/contracts/README.md`](../contracts/README.md#deploying).
 
 ### The second pass
 
@@ -161,7 +194,14 @@ operation and should leave a trace in whatever you use to run SQL.
 
 ```bash
 php artisan esign:hold:place 01J... --reason="Preservation notice 2026-14"
+php artisan esign:contracts:hold place 01J... --reason="Preservation notice 2026-14"
 ```
+
+The first holds one envelope. The second holds a contract, and through it the envelope of
+every instrument the contract has or later gains; it is stored on `contracts` (same three
+columns) and released with `esign:contracts:hold release <contract> --reason=...`. An
+envelope held through its contract cannot be released with `esign:hold:release` — the
+refusal names the contract — because the hold is the contract's, not the envelope's.
 
 `legal_hold_at`, `legal_hold_reason`, and `legal_hold_by` on `envelopes`. Every deletion
 path in the Evidence module consults them, every placement and release writes an audit
@@ -207,6 +247,7 @@ php artisan esign:privacy:erase-recipient 01J... --reason="Article 17 request 20
 | `outbound_mails` | `context.recipient_name`, `context.actor_name` | `Erased recipient` |
 | `outbound_mails` | the address anywhere else in `context` | the tombstone address |
 | `outbound_mail_events` | the address anywhere in `payload` | the tombstone address |
+| `contracts` | the matching entry in `counterparties` (and the derived `counterparty_search`), on contracts with an instrument from this envelope | the same name and address tombstones |
 
 The address uses the reserved `.invalid` TLD (RFC 2606), so it is unroutable by
 construction, and it embeds the recipient's own ULID so two erasures on one envelope cannot
@@ -228,6 +269,12 @@ mailbox. `MailErrorRedactor` already strips addresses from provider payloads on 
 this is the belt to that brace. `outbound_mail_events` is append-only everywhere else, and
 this is its one exception — the source, the event, the Message-ID, and the timestamps are
 untouched, so the claim the row records survives and only the mailbox goes.
+
+**Contract counterparties.** A contract copies its counterparties from the signers of the
+envelope that created it ([`docs/contracts/README.md`](../contracts/README.md)), so the copy is
+erased in the same transaction, through the `RecipientContactCopies` port the Contracts module
+implements, and named in the audit event's `erased_columns`. Only the entry with the erased
+address, and only on contracts with an instrument from this envelope, is rewritten.
 
 The message rows themselves stay, with their states and timestamps. That a message was sent
 is not personal data, and destroying the record of the contact is not what an erasure
@@ -320,7 +367,8 @@ The `artifact_integrity` readiness probe reads the last recorded run; see
 - **Deleting an executed agreement.** Not until an operator sets a reviewed policy, and even
   then only through `esign:retention:run`, which never runs itself.
 - **Removing the bytes of a soft-deleted envelope.** A second command, after a grace period.
-- **Clearing a legal hold.** Only `esign:hold:release`, with a reason.
+- **Clearing a legal hold.** Only `esign:hold:release` or `esign:contracts:hold release`,
+  with a reason.
 - **Erasing a recipient.** One recipient at a time, by public id, with a reason.
 - **Deleting `artifacts` rows, `document_revisions` rows through their model, or
   `esign_audit_events`.** All three refuse.
@@ -350,6 +398,8 @@ understands them.
 |---|---|
 | `retention.legal_hold.placed` | `esign:hold:place` |
 | `retention.legal_hold.released` | `esign:hold:release` |
+| `contracts.legal_hold.placed` | `esign:contracts:hold place` |
+| `contracts.legal_hold.released` | `esign:contracts:hold release` |
 | `retention.auth_logs.deleted` | `esign:retention:run` |
 | `retention.abandoned_drafts.deleted` | `esign:retention:run` |
 | `retention.executed_envelope.deleted` | `esign:retention:run`, with every artifact digest |
@@ -362,6 +412,7 @@ user INSERT and SELECT on that table and nothing else.
 
 ## Related
 
+- [`docs/contracts/README.md`](../contracts/README.md) — contracts, instruments, and the backfill.
 - [`backups.md`](backups.md) — what to back up, and the restore drill.
 - [`health.md`](health.md) — the `artifact_integrity` probe.
 - [`docs/evidence/finalization.md`](../evidence/finalization.md) — artifact publication and

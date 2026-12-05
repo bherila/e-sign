@@ -28,9 +28,69 @@ final class ModuleDirectionTest extends TestCase
     /** @return iterable<string, array{string}> */
     public static function domainModules(): iterable
     {
+        foreach (['Identity', 'Preparation', 'Signing', 'Evidence', 'Delivery', 'Contracts'] as $module) {
+            yield $module => [$module];
+        }
+    }
+
+    /**
+     * The modules the Contracts module builds on.
+     *
+     * Contracts reads Signing's completed envelopes and uses Evidence for retention and legal
+     * hold; none of these may know contracts exist. Where one needs an answer only Contracts
+     * has — retention asking whether a contract still keeps an envelope — it asks through a
+     * port it owns (`Evidence\Contracts\RetentionAnchors`) that Contracts implements.
+     *
+     * @return iterable<string, array{string}>
+     */
+    public static function modulesBelowContracts(): iterable
+    {
         foreach (['Identity', 'Preparation', 'Signing', 'Evidence', 'Delivery'] as $module) {
             yield $module => [$module];
         }
+    }
+
+    #[DataProvider('modulesBelowContracts')]
+    public function test_no_module_below_contracts_refers_to_it(string $module): void
+    {
+        $offenders = [];
+
+        foreach ($this->sources($module) as $path => $source) {
+            // Any reference, not only a `use`: a fully qualified name in code or a docblock is
+            // the same dependency spelled differently. `Evidence\Contracts` and
+            // `Signing\Contracts` are those modules' own port namespaces and do not match.
+            if (preg_match('/App\\\\Domain\\\\Contracts\\\\/', $source) === 1) {
+                $offenders[] = $path;
+            }
+        }
+
+        $this->assertSame(
+            [],
+            $offenders,
+            $module.' must not refer to App\Domain\Contracts. Put a port in '.$module.' and implement it '
+                .'in the Contracts module instead.',
+        );
+    }
+
+    /**
+     * @return array<string, string> Repository-relative path to file contents.
+     */
+    private function sources(string $module): array
+    {
+        $root = dirname(__DIR__, 3).'/app/Domain/'.$module;
+
+        $this->assertDirectoryExists($root);
+
+        $sources = [];
+
+        /** @var SplFileInfo $file */
+        foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root)) as $file) {
+            if ($file->isFile() && $file->getExtension() === 'php') {
+                $sources[substr($file->getPathname(), strlen(dirname(__DIR__, 3)) + 1)] = (string) file_get_contents($file->getPathname());
+            }
+        }
+
+        return $sources;
     }
 
     #[DataProvider('domainModules')]
