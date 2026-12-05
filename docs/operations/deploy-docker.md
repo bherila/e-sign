@@ -16,6 +16,9 @@ Release) deploy, the same way it already refreshes its other service images:
    `docker buildx imagetools inspect ghcr.io/bherila/e-sign:<tag>`) and set `ESIGN_IMAGE` to
    `ghcr.io/bherila/e-sign@sha256:...`. Never deploy a mutable tag (`:main`, `:latest`) directly;
    resolve it to a digest once and record that digest as the release artifact.
+   Before deploying it, verify that this repository's publish workflow built it:
+   `gh attestation verify oci://ghcr.io/bherila/e-sign@sha256:... -R bherila/e-sign`
+   (DOCKER.md, "Provenance and SBOM"). A digest that fails is not deployed.
 2. **Pull.** `docker compose -f docker-compose.prod.example.yml pull` (or the pipeline's
    equivalent) fetches the new digest for all four service definitions before anything restarts.
 3. **Migrate.** Run the one-shot release job to completion before touching the long-running

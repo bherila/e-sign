@@ -41,6 +41,8 @@ gating the rest by touched path:
 deployment action for guarded rsync, migrations, cron and generic health checks. It follows that
 with `esign:doctor` and the authenticated document-isolation readiness probe.
 `publish-image.yml` and `release-bundle.yml` publish artifacts and attach an SBOM.
+`publish-image.yml` also attests build provenance and the SBOM to the published manifest
+digest, verifiable with `gh attestation verify` (DOCKER.md, "Provenance and SBOM").
 
 Local gate, from `TESTING.AGENTS.md`: `./vendor/bin/pint --parallel --test && composer test`, and
 for frontend changes `pnpm run type-check && pnpm run lint && pnpm run test && pnpm run build`.

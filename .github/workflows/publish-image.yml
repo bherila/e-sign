@@ -8,6 +8,11 @@
 # job assembles the multi-arch manifest. The image is public (free storage and bandwidth on GHCR
 # for public packages). No secrets can be in it by construction: .dockerignore excludes .env and
 # key material.
+#
+# The multi-arch manifest digest gets two signed attestations in GitHub's attestation store: build
+# provenance, and the CycloneDX SBOM. Verify both with `gh attestation verify` (DOCKER.md,
+# "Provenance and SBOM"). They are not pushed to the registry, so the published manifest is
+# exactly what `imagetools create` assembles.
 name: Publish image
 
 on:
@@ -70,6 +75,8 @@ jobs:
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,scope=${{ matrix.arch }},mode=max
+          # Per-arch provenance would not survive the manifest merge below; the merged digest is
+          # attested in the `manifest` job instead.
           provenance: false
           # Applied to the image config at build time (takes precedence over the Dockerfile's
           # own static LABEL fallback, which only fires for a local `docker build`). Revision and
@@ -94,6 +101,14 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+      # Signing the provenance with this run's OIDC identity, and recording it.
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.digest.outputs.digest }}
     steps:
       - uses: docker/setup-buildx-action@v4
 
@@ -129,12 +144,30 @@ jobs:
             "${IMAGE}@${{ needs.build.outputs.digest-arm64 }}" \
             "${IMAGE}@${{ needs.build.outputs.digest-amd64 }}"
 
+      # The digest a deployment pins, read back from the registry rather than computed.
+      - name: Resolve the manifest digest
+        id: digest
+        run: |
+          set -eu
+          first=$(printf '%s\n' "${{ steps.meta.outputs.tags }}" | head -1)
+          digest=$(docker buildx imagetools inspect "$first" --format '{{json .Manifest}}' | jq -r .digest)
+          printf '%s' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Attest build provenance
+        uses: actions/attest@v4
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          push-to-registry: false
+
       - name: Report
         run: |
           first=$(printf '%s\n' "${{ steps.meta.outputs.tags }}" | head -1)
           docker buildx imagetools inspect "$first" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "Pin deployments to the manifest digest above, not to a tag." >> "$GITHUB_STEP_SUMMARY"
+          echo "Verify it: \`gh attestation verify oci://${IMAGE}@${{ steps.digest.outputs.digest }} -R ${{ github.repository }}\`" >> "$GITHUB_STEP_SUMMARY"
 
       # Free does not mean tidy: keep semver-tagged versions and the newest builds only.
       - name: Prune old untagged and sha- versions
@@ -147,18 +180,20 @@ jobs:
           ignore-versions: '^(latest|main|v?\d+\.\d+(\.\d+)?)$'
 
   sbom:
-    # No embedded SBOM attestation: the per-arch native build + push-by-digest + `imagetools
-    # create` manifest assembly above does not cleanly carry attestation manifests through the
-    # merge (see DOCKER.md "SBOM"). Instead, this regenerates the same CycloneDX inventory the
-    # CI `licenses` job produces, for the exact commit this run publishes, and attaches it where
-    # a consumer of this image can find it: the GitHub Release on a release, and a workflow
-    # artifact on every push. This *is* the image's SBOM.
+    # No SBOM embedded in the manifest: the per-arch native build + push-by-digest + `imagetools
+    # create` manifest assembly above does not carry attestation manifests through the merge (see
+    # DOCKER.md "Provenance and SBOM"). Instead, this regenerates the same CycloneDX inventory the
+    # CI `licenses` job produces, for the exact commit this run publishes, attests it to the
+    # manifest digest, and attaches it where a consumer of this image can find it: the GitHub
+    # Release on a release, and a workflow artifact on every push. This *is* the image's SBOM.
     name: License inventory and SBOM
     needs: manifest
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v7
 
@@ -198,6 +233,14 @@ jobs:
             --composer=build/licenses/composer-licenses.json \
             --pnpm=build/licenses/pnpm-licenses.json \
             --sbom=build/licenses/sbom.cdx.json
+
+      - name: Attest the SBOM to the published manifest
+        uses: actions/attest@v4
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ needs.manifest.outputs.digest }}
+          sbom-path: build/licenses/sbom.cdx.json
+          push-to-registry: false
 
       - name: Upload the SBOM as a workflow artifact
         uses: actions/upload-artifact@v7
