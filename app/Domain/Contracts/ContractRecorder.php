@@ -131,7 +131,13 @@ final readonly class ContractRecorder
 
     private function record(Envelope $envelope, AuditActor $actor): ContractInstrument
     {
-        $link = ContractEnvelopeLink::query()->where('envelope_id', $envelope->getKey())->first();
+        // A locking read, like the contract's below. On MySQL and MariaDB under REPEATABLE READ
+        // the first plain read fixes the snapshot every later plain read in the transaction sees;
+        // taken here, before waiting for the contract, placement, flags and the status refresh
+        // would read the instruments and terms as they were before a change that committed
+        // while this waited, and could write an old status and `ended_at` back over it. Locking
+        // reads establish no snapshot, so the first plain read comes after the contract lock.
+        $link = ContractEnvelopeLink::query()->where('envelope_id', $envelope->getKey())->lockForUpdate()->first();
 
         if ($link === null) {
             return $this->create($envelope, $actor);
