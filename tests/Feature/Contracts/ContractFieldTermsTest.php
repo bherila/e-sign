@@ -5,15 +5,18 @@ declare(strict_types=1);
 namespace Tests\Feature\Contracts;
 
 use App\Domain\Contracts\ContractRecorder;
+use App\Domain\Contracts\Enums\ContractEvent;
 use App\Domain\Contracts\Enums\ContractStatus;
 use App\Domain\Contracts\Enums\InstrumentKind;
 use App\Domain\Contracts\Lifecycle\EnvelopeContractLinks;
 use App\Domain\Contracts\Lifecycle\EnvelopeLinkRequest;
 use App\Domain\Contracts\Models\Contract;
 use App\Domain\Contracts\Models\ContractInstrument;
+use App\Domain\Contracts\Models\ContractNotification;
 use App\Domain\Contracts\Models\ContractTerm;
 use App\Domain\Contracts\Terms\FieldValueTerms;
 use App\Domain\Contracts\Terms\TermsRecorder;
+use App\Domain\Delivery\Webhooks\Models\OutboxEvent;
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditEvent;
 use App\Domain\Identity\Credentials\Scope;
@@ -254,6 +257,62 @@ final class ContractFieldTermsTest extends TestCase
         $this->assertSame('2026-06-30', $contract->terminates_on);
         $this->assertSame(ContractStatus::Expiring, $contract->status);
         $this->assertNull($this->notApplied($termination));
+    }
+
+    public function test_the_status_is_published_once_after_the_explicit_date_and_the_field_values_are_all_recorded(): void
+    {
+        // Signed in January, so the termination signed now comes after it in the history.
+        $this->travelTo(CarbonImmutable::parse('2026-01-05 12:00:00', 'UTC'));
+        $contract = $this->record($this->completed(
+            sender: ['start_date' => '2026-01-01', 'end_date' => '2026-12-31'],
+            signer: [],
+        ))->contract()->sole();
+        $this->travelTo(CarbonImmutable::parse('2026-06-15 12:00:00', 'UTC'));
+
+        // The termination date the sender gave alone would make it terminated; the term end its
+        // field carries ends it earlier still, so it is expired. Only the final status is sent.
+        $this->record($this->completed(
+            sender: ['end_date' => '2026-05-30'],
+            signer: [],
+            roles: ['end_date' => 'term_end'],
+            link: ['id' => $contract->public_id, 'kind' => 'termination', 'effective_date' => '2026-06-01'],
+        ));
+
+        $this->assertSame(ContractStatus::Expired, $contract->refresh()->status);
+        $this->assertSame(
+            [ContractEvent::Expired->value],
+            ContractNotification::query()->where('contract_id', $contract->getKey())->pluck('event')->all(),
+        );
+        $this->assertSame(0, OutboxEvent::query()->where('event_name', ContractEvent::Terminated->value)->count());
+    }
+
+    public function test_a_value_that_conflicts_with_an_earlier_term_drops_only_itself(): void
+    {
+        $contract = $this->record($this->completed(
+            sender: ['start_date' => '2026-01-01', 'end_date' => '2026-12-31'],
+            signer: [],
+        ))->contract()->sole();
+
+        // The amendment's effective date falls after the end the original recorded; the refusal
+        // names the end, which the amendment did not carry. Its notice period is unrelated.
+        $amendment = $this->record($this->completed(
+            sender: ['start_date' => '2027-02-01'],
+            signer: ['notice_days' => '45'],
+            roles: ['start_date' => 'effective_date', 'notice_days' => 'notice_period_days'],
+            link: ['id' => $contract->public_id, 'kind' => 'amendment'],
+        ));
+
+        $this->contractJson($contract)
+            ->assertJsonPath('terms.effective_date.value', '2026-01-01')
+            ->assertJsonPath('terms.notice_period_days.value', 45)
+            ->assertJsonPath('terms.notice_period_days.instrument_id', $amendment->public_id);
+
+        $skipped = $this->notApplied($amendment);
+        $this->assertNotNull($skipped);
+        $this->assertEquals(
+            ['effective_date' => FieldValueTerms::REFUSED],
+            array_column($skipped->payload['skipped'], 'reason', 'term'),
+        );
     }
 
     public function test_the_backfill_applies_roles_where_an_envelope_has_them_and_changes_nothing_where_it_has_none(): void

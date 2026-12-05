@@ -222,11 +222,14 @@ final readonly class ContractRecorder
 
         if ($instrument->kind === InstrumentKind::Termination && $effective !== null) {
             try {
+                // Not refreshed here: the field values below may change the terms again, and the
+                // status is refreshed once, after both, so no status in between is published.
                 $this->terms->set(
                     $instrument,
                     [TermField::TerminationEffectiveDate->value => $effective->value],
                     'The effective date the termination was sent with.',
                     $actor,
+                    refresh: false,
                 );
             } catch (InvalidContractTerms $refused) {
                 $this->audit->record($actor, self::TERMS_NOT_APPLIED, $contract, [
@@ -299,10 +302,10 @@ final readonly class ContractRecorder
      * termination effective date; a field whose role says either is not recorded beside it
      * (skipped as `explicit_input`), so the two can never disagree.
      *
-     * A refusal names the fields at fault; those are dropped and the rest tried again, so an end
-     * before the effective date loses the end and keeps the effective date. A refusal that names
-     * only a term the fields did not carry (auto-renew without a renewal term) drops auto-renew,
-     * the term that needed it. Each round drops at least one term, so it ends.
+     * A refusal names the fields at fault; only those of them the fields carried are dropped and
+     * the rest tried again ({@see culprits()}), so an end before the effective date loses the end
+     * and keeps the effective date, and a notice period beside them is recorded either way. Each
+     * round drops at least one term, so it ends.
      */
     private function applyFieldTerms(
         Envelope $envelope,
@@ -338,18 +341,14 @@ final readonly class ContractRecorder
 
         while ($values !== []) {
             try {
-                $this->terms->set($instrument, $values, self::FIELD_VALUES_NOTE, $actor, null, $fields);
+                // The caller applies the flags and refreshes the status once, after this.
+                $this->terms->set($instrument, $values, self::FIELD_VALUES_NOTE, $actor, null, $fields, refresh: false);
 
                 break;
             } catch (InvalidContractTerms $refused) {
-                $culprits = array_values(array_intersect(array_keys($refused->errors), array_keys($values)));
+                $culprits = self::culprits($refused, array_keys($values));
 
-                if ($culprits === []) {
-                    $culprits = array_key_exists(TermField::AutoRenew->value, $values) ? [TermField::AutoRenew->value] : array_keys($values);
-                }
-
-                foreach ($culprits as $term) {
-                    $reasons = $refused->errors[$term] ?? array_merge(...array_values($refused->errors));
+                foreach ($culprits as $term => $reasons) {
                     $skipped[] = FieldValueTerms::skip($term, $fields[$term], FieldValueTerms::REFUSED, implode(' ', $reasons));
                     unset($values[$term], $fields[$term]);
                 }
@@ -377,6 +376,38 @@ final readonly class ContractRecorder
         }
 
         return true;
+    }
+
+    /**
+     * The submitted terms to drop for a refusal, each with the reasons it is dropped for.
+     *
+     * A reason keyed by a term the fields carried drops that term. A reason keyed by a term they
+     * did not carry — an effective date the fields give that falls after an end recorded earlier
+     * is reported against the end — drops the first of the terms the refusal names as its causes
+     * that the fields did carry: the effective date there, auto-renew for a renewal term or an end
+     * auto-renew needs. Nothing else is dropped. Should a reason name no cause among the submitted
+     * terms (none of the checks today does), everything is dropped, so the caller still ends.
+     *
+     * @param  list<string>  $submitted
+     * @return array<string, list<string>>
+     */
+    private static function culprits(InvalidContractTerms $refused, array $submitted): array
+    {
+        $culprits = [];
+
+        foreach ($refused->errors as $key => $reasons) {
+            $term = in_array($key, $submitted, true)
+                ? $key
+                : (array_values(array_intersect($refused->causes[$key] ?? [], $submitted))[0] ?? null);
+
+            if ($term === null) {
+                return array_fill_keys($submitted, array_merge(...array_values($refused->errors)));
+            }
+
+            $culprits[$term] = [...($culprits[$term] ?? []), ...$reasons];
+        }
+
+        return $culprits;
     }
 
     private function create(

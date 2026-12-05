@@ -305,7 +305,9 @@ attached — as an original, to the contract it was [sent against](#sending-agai
 to a contract of its own when the link fell back — the values are recorded on the new instrument
 through `TermsRecorder::set()`, as one change, with the note *From signed field values.* and the
 recorder's actor. Each row keeps `source = field_value` and the field it came from
-(`source_field_id`). Status and history flags are then refreshed as for any other terms. Because
+(`source_field_id`). Status and history flags are then refreshed once, after these and any date
+the sender gave are all recorded, so no status reached only in between is stored or sent as a
+webhook. Because
 they belong to the new instrument, a later instrument's values override earlier ones field by
 field, exactly like terms set by hand.
 
@@ -321,8 +323,10 @@ term with its field and reason:
 | `explicit_input` | The sender stated an effective date when sending against the contract (below). |
 | `refused` | `TermsRecorder` refused it, e.g. a term end before the effective date, or a termination date on anything but a termination. |
 
-When `TermsRecorder` refuses the set, the terms it names are dropped and the rest retried, so one
-bad value does not lose the others.
+When `TermsRecorder` refuses the set, only the values at fault are dropped and the rest retried,
+so one bad value does not lose the others. A refusal can name a term the fields did not carry — an
+effective date later than an end an earlier document recorded is reported against the end — and
+then the value of the fields' own that conflicts with it (the effective date) is the one dropped.
 
 **Explicit input wins.** The only term a sender can state when sending is the effective date on
 the link to a contract. When they did, a field with the `effective_date` or

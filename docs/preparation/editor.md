@@ -145,8 +145,10 @@ Before writing, the editor re-reads the version and compares `field_schema_sha25
 digest it opened. If it moved, somebody else saved in the meantime and the editor stops and
 offers two honest choices — reload theirs, or overwrite with a second, forced save. There is no
 `If-Match` on that endpoint, so this is a check-then-write with a narrow race remaining rather
-than a lock, and the wording on screen says so. The digest covers the field set only: a change
-to someone else's term roles alone does not trip the check.
+than a lock, and the wording on screen says so. The digest covers the field set only, and term
+roles are stored beside it, so the editor also compares the version's `term_roles` with the ones
+it last saved or opened: a change to someone else's roles alone stops the save the same way.
+Reloading theirs reloads their roles too.
 
 A published version answers `409 version_published`; the page is already read-only in that case,
 and the message is shown as sent.

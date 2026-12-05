@@ -355,6 +355,18 @@ function LoadedFieldEditor({ payload, initial, pages }: LoadedFieldEditorProps) 
 
           return;
         }
+
+        // Roles are stored beside the field set, not in it, so a change to them alone leaves the
+        // digest as it was: compare them too.
+        if (remote !== null && remote.termRoles !== null && !sameTermRoles(parseTermRoles(remote.termRoles), savedTermRoles)) {
+          setConflict(
+            "This version's contract term roles changed on the server since it was opened here. " +
+              "Saving now would overwrite that change.",
+          );
+          setSaving(false);
+
+          return;
+        }
       }
 
       const sent = serializeFieldSchema(state.document);
@@ -404,6 +416,7 @@ function LoadedFieldEditor({ payload, initial, pages }: LoadedFieldEditorProps) 
       payload.urls.schema,
       payload.csrf_token,
       savedSha,
+      savedTermRoles,
       state.document,
       pageSizes,
       effectiveRoles,
@@ -430,6 +443,16 @@ function LoadedFieldEditor({ payload, initial, pages }: LoadedFieldEditorProps) 
       dispatch({ type: "import_document", document });
       dispatch({ type: "mark_saved", document });
       setSavedSha(digest ?? "");
+
+      // The roles too, or a save after reloading would put this copy's roles back.
+      const remote = await readVersion(payload.urls.version);
+
+      if (remote !== null && remote.termRoles !== null) {
+        const roles = parseTermRoles(remote.termRoles);
+        setTermRoles(roles);
+        setSavedTermRoles(effectiveTermRoles(document, roles));
+      }
+
       setConflict(null);
       setServerMessage(null);
       setServerIssues([]);
@@ -438,7 +461,7 @@ function LoadedFieldEditor({ payload, initial, pages }: LoadedFieldEditorProps) 
         error instanceof Error ? error.message : "The saved field set could not be read.",
       );
     }
-  }, [payload.urls.schema, pageSizes]);
+  }, [payload.urls.schema, payload.urls.version, pageSizes]);
 
   // -------------------------------------------------------------------- keyboard shortcuts
 

@@ -166,6 +166,8 @@ final readonly class TermRoles
         $dropped = [];
 
         foreach ($this->roles as $fieldId => $role) {
+            // PHP turns a numeric string key ("123") into an integer.
+            $fieldId = (string) $fieldId;
             $field = $schema->field($fieldId);
 
             if ($field !== null && $role->accepts($field->type)) {

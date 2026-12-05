@@ -27,6 +27,8 @@ export interface ServerIssue {
 export interface VersionState {
   status: string;
   fieldSchemaSha256: string;
+  /** The version's contract term roles (issue #230), as sent; null when the response has none. */
+  termRoles: unknown;
 }
 
 export type SaveOutcome =
@@ -65,6 +67,7 @@ export async function readVersion(url: string): Promise<VersionState | null> {
     status: typeof body["status"] === "string" ? body["status"] : "",
     fieldSchemaSha256:
       typeof body["field_schema_sha256"] === "string" ? body["field_schema_sha256"] : "",
+    termRoles: body["term_roles"] ?? null,
   };
 }
 
@@ -108,6 +111,7 @@ export async function saveFieldSchema(
           isRecord(body) && typeof body["field_schema_sha256"] === "string"
             ? body["field_schema_sha256"]
             : "",
+        termRoles: isRecord(body) ? (body["term_roles"] ?? null) : null,
       },
     };
   }

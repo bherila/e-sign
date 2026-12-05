@@ -217,6 +217,24 @@ final class TemplateTermRolesTest extends TestCase
         $this->assertNull(TemplateVersion::query()->sole()->term_roles);
     }
 
+    public function test_a_role_on_a_numeric_field_id_survives_a_field_set_change(): void
+    {
+        // PHP stores a numeric string key ("123") as an integer: the roles must still be read
+        // as field ids when a changed field set is checked against them.
+        $schema = $this->rolesSchema();
+        $schema['fields'][1]['id'] = '123';
+
+        $template = $this->template();
+        app(TemplateService::class)->createDraftVersion($template, $this->sender, $this->document, $schema, termRoles: ['123' => 'effective_date']);
+
+        $schema['fields'] = array_values(array_filter($schema['fields'], static fn (array $field): bool => $field['id'] !== 'notice_days'));
+
+        $this->actingAs($this->sender)
+            ->patch($this->versionsUrl($template).'/1', ['field_schema' => $schema], self::JSON)
+            ->assertOk()
+            ->assertJsonPath('term_roles', ['123' => 'effective_date']);
+    }
+
     public function test_roles_are_part_of_the_published_version_and_cannot_change_after(): void
     {
         $template = $this->template();

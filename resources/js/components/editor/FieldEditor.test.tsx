@@ -412,6 +412,29 @@ describe("contract term roles", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: /Save/ })).toBeDisabled());
   });
 
+  it("refuses to save over a role change saved elsewhere, though the field set is unchanged", async () => {
+    // Someone else changed only a role: the digest is the same, the roles are not.
+    const fetch = jest.fn(async (_url: string, init?: RequestInit) => ({
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      json: async () =>
+        init?.method === "PATCH"
+          ? { status: "draft", field_schema_sha256: "1".repeat(64) }
+          : { status: "draft", field_schema_sha256: "0".repeat(64), term_roles: { agreement_effective_date: "term_end" } },
+    }));
+    globalThis.fetch = fetch as unknown as typeof globalThis.fetch;
+
+    render(<FieldEditor payload={payload({ term_roles: { agreement_effective_date: "effective_date" } })} />);
+
+    fireEvent.focus(screen.getByRole("button", { name: /Example Counterparty: agreement_date/ }));
+    fireEvent.change(screen.getByLabelText("Contract term"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save/ }));
+
+    expect(await screen.findByText(/contract term roles changed on the server/)).toBeInTheDocument();
+    expect(fetch.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(false);
+  });
+
   it("offers no contract term for a signature", () => {
     render(<FieldEditor payload={payload()} />);
 
