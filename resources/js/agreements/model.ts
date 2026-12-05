@@ -180,3 +180,54 @@ export function formatDate(iso: string | null | undefined, withTime = false): st
     ? date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
     : date.toLocaleDateString(undefined, { dateStyle: 'medium' });
 }
+
+export type MailDeliveryState =
+  | 'queued'
+  | 'sent_to_provider'
+  | 'accepted'
+  | 'delivered'
+  | 'bounced'
+  | 'complained'
+  | 'failed';
+
+/**
+ * What happened to the last signing message (invitation or reminder) a recipient was sent, as
+ * RecipientDeliveryReader reports it. `bounce.message` is a receiving mail server's own words:
+ * render it as text, never as markup.
+ */
+export interface RecipientDeliveryInfo {
+  kind: 'invitation' | 'reminder' | null;
+  state: MailDeliveryState | null;
+  at: string | null;
+  bounce: { type: 'hard' | 'soft'; sub_type: string | null; message: string | null } | null;
+  needs_attention: boolean;
+  /** Present when the viewer may resend an invitation to this recipient now. */
+  resend_url: string | null;
+}
+
+/** One line for a recipient's last signing message, or null when there is nothing to say. */
+export function deliveryLabel(delivery: Pick<RecipientDeliveryInfo, 'kind' | 'state' | 'bounce'>): string | null {
+  if (!delivery.state || !delivery.kind) return null;
+
+  const what = delivery.kind === 'reminder' ? 'Reminder' : 'Invitation';
+
+  switch (delivery.state) {
+    case 'queued':
+      return `${what} waiting to send`;
+    case 'sent_to_provider':
+    case 'accepted':
+      return `${what} sent`;
+    case 'delivered':
+      return `${what} delivered`;
+    case 'bounced':
+      return delivery.bounce?.type === 'hard'
+        ? `${what} bounced: the address does not accept mail`
+        : `${what} bounced`;
+    case 'complained':
+      return `${what} marked as spam by the recipient`;
+    case 'failed':
+      return `${what} could not be sent`;
+    default:
+      return null;
+  }
+}

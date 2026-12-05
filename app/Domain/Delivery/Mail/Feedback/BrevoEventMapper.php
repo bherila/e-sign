@@ -84,4 +84,31 @@ final class BrevoEventMapper
             default => null,
         };
     }
+
+    /**
+     * The bounce this event describes, or null when it is not one.
+     *
+     * Every event map() turns into `bounced` is a bounce here too, classified by what a
+     * sender should do about it. `hardBounce`, `invalid_email` and `blocked` are hard: the
+     * address itself is the problem (it does not exist, or Brevo will not send to it), and
+     * sending again unchanged will fail again. `softBounce` and `error` are soft: this message
+     * did not arrive, and the next one may. The Brevo event name is kept as the sub-type for
+     * the three that are not plain bounces, so a receiver can tell a suppressed address from
+     * a rejected one. Brevo's own `reason` is the message.
+     *
+     * @param  array<string, mixed>  $event
+     */
+    public function bounceReport(array $event): ?BounceReport
+    {
+        $name = is_string($event['event'] ?? null) ? strtolower(trim($event['event'])) : '';
+        $reason = is_string($event['reason'] ?? null) ? $event['reason'] : null;
+
+        return match ($name) {
+            'hardbounce', 'hard_bounce' => BounceReport::hard(null, $reason),
+            'invalid_email', 'blocked' => BounceReport::hard($name, $reason),
+            'softbounce', 'soft_bounce' => BounceReport::soft(null, $reason),
+            'error' => BounceReport::soft($name, $reason),
+            default => null,
+        };
+    }
 }

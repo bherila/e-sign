@@ -9,7 +9,7 @@ import {
   progressSummary,
 } from '@/agreements/model';
 import StateBadge from '@/components/agreements/StateBadge';
-import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { RequestError, requestJson } from '@/lib/requestJson';
@@ -21,6 +21,62 @@ export interface AgreementListPage {
   detailUrlTemplate: string | null;
   /** Null when the viewer may not create agreements, or this build cannot yet. */
   newUrl: string | null;
+  /**
+   * Invitations that did not reach the person being waited on, newest first. Only sent to a
+   * viewer who may act on them; empty otherwise.
+   */
+  attention?: UndeliveredInvitation[];
+}
+
+export interface UndeliveredInvitation {
+  envelopeId: string;
+  title: string;
+  recipientName: string | null;
+  recipientEmail: string | null;
+  state: 'bounced' | 'complained' | 'failed';
+  bounceType: 'hard' | 'soft' | null;
+  at: string | null;
+  url: string;
+}
+
+const UNDELIVERED_LABELS: Record<UndeliveredInvitation['state'], string> = {
+  bounced: 'bounced',
+  complained: 'was marked as spam',
+  failed: 'could not be sent',
+};
+
+function UndeliveredAlert({ rows }: { rows: UndeliveredInvitation[] }) {
+  return (
+    <Alert variant='destructive' data-testid='undelivered-alert'>
+      <AlertTitle>
+        {rows.length === 1 ? 'An invitation was not delivered' : `${rows.length} invitations were not delivered`}
+      </AlertTitle>
+      <AlertDescription>
+        <p>The people below cannot sign until a message reaches them. Open the agreement to resend the invitation.</p>
+        <ul className='mt-2 grid gap-1'>
+          {rows.map((row) => (
+            <li key={`${row.envelopeId}-${row.recipientEmail ?? ''}`}>
+              <a href={row.url} className='font-medium underline underline-offset-4'>
+                {row.title}
+              </a>
+              {' · '}
+              {row.recipientName?.trim() || row.recipientEmail || 'A recipient'}
+              {row.recipientName?.trim() && row.recipientEmail ? ` (${row.recipientEmail})` : ''}
+              {' · '}
+              {UNDELIVERED_LABELS[row.state] ?? row.state}
+              {row.state === 'bounced' && row.bounceType === 'hard' ? ': the address does not accept mail' : ''}
+              {row.at ? (
+                <>
+                  {' · '}
+                  <time dateTime={row.at}>{formatDate(row.at, true)}</time>
+                </>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      </AlertDescription>
+    </Alert>
+  );
 }
 
 interface AgreementListProps {
@@ -195,6 +251,8 @@ export default function AgreementList({ page }: AgreementListProps) {
           </Button>
         </form>
       </div>
+
+      {page.attention && page.attention.length > 0 ? <UndeliveredAlert rows={page.attention} /> : null}
 
       {error ? (
         <Alert variant='destructive'>

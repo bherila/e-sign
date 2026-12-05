@@ -19,8 +19,12 @@ use App\Domain\Signing\Contracts\AnchorResolution;
 use App\Domain\Signing\Envelopes\EnvelopeFactory;
 use App\Domain\Signing\Envelopes\EnvelopeStateMachine;
 use App\Domain\Signing\Models\Envelope;
+use App\Domain\Signing\Sessions\InvitationIssuer;
+use App\Domain\Signing\Sessions\SigningSessionManager;
+use App\Domain\Signing\Sessions\SigningVerification;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use RuntimeException;
@@ -104,6 +108,8 @@ class DeliveryEnvelopeEventSinkTest extends TestCase
         $this->assertNotNull($payload['signing_request']['timestamps']['sent_on']);
         $this->assertNull($payload['signing_request']['download']);
         $this->assertSame($this->scenario->workspace->public_id, $payload['workspace']['id']);
+        // The workspace's own name, never a placeholder (upstream v1.43.0 fixed theirs).
+        $this->assertSame($this->scenario->workspace->name, $payload['workspace']['name']);
 
         // The envelope-scoped event describes everybody; the sequential invitation does not.
         $this->assertCount(2, $payload['recipients']);
@@ -162,6 +168,12 @@ class DeliveryEnvelopeEventSinkTest extends TestCase
         $this->assertSame($buyer->public_id, $event->payload['recipients'][0]['id']);
         $this->assertNotNull($event->payload['recipients'][0]['finished_on']);
 
+        // Upstream's v1.42 shape as well: the one recipient, singular, with signed_at, and
+        // all_complete false while the seller has yet to sign.
+        $this->assertSame($event->payload['recipients'][0], $event->payload['recipient']);
+        $this->assertSame($event->payload['recipient']['finished_on'], $event->payload['recipient']['signed_at']);
+        $this->assertFalse($event->payload['all_complete']);
+
         // A signature is not an execution. docs/HANDOFF.md §11.
         $this->assertFalse($event->payload['signing_request']['status']['finished']);
         $this->assertNull($event->payload['signing_request']['timestamps']['finished_on']);
@@ -170,6 +182,44 @@ class DeliveryEnvelopeEventSinkTest extends TestCase
         // And it invites the next stage, and only the next stage.
         $this->assertSame(['seller@example.test'], $this->queuedTo(MailKind::Invitation));
         $this->assertSame([], $this->queuedTo(MailKind::Completed));
+    }
+
+    public function test_the_last_signature_says_all_complete_and_is_still_not_a_completion(): void
+    {
+        $envelope = $this->sentEnvelope();
+        $this->signAs($envelope, 'buyer');
+
+        $this->eventFloor = (int) OutboxEvent::query()->max('id');
+        $this->signAs($envelope, 'seller');
+
+        $event = $this->onlyEvent('signing_request.recipient.signed');
+        $this->assertTrue($event->payload['all_complete']);
+        $this->assertSame($this->scenario->recipient($envelope, 'seller')->public_id, $event->payload['recipient']['id']);
+        $this->assertFalse($event->payload['signing_request']['status']['finished']);
+    }
+
+    public function test_a_first_session_publishes_viewed_once_per_recipient_and_mails_nobody(): void
+    {
+        $envelope = $this->sentEnvelope();
+        $buyer = $this->scenario->recipient($envelope, 'buyer');
+        $issuer = $this->app->make(InvitationIssuer::class);
+        $sessions = $this->app->make(SigningSessionManager::class);
+
+        $sessions->start($issuer->issue($buyer)->invitation, Request::create('/sign'), SigningVerification::Link, $issuer);
+
+        $event = $this->onlyEvent('signing_request.viewed');
+        $this->assertCount(1, $event->payload['recipients']);
+        $this->assertSame($buyer->public_id, $event->payload['recipient']['id']);
+        $this->assertSame('Signer', $event->payload['recipient']['designation']);
+        $this->assertSame(1, $event->payload['recipient']['order']);
+        $this->assertArrayHasKey('name', $event->payload['recipient']);
+        $this->assertNotNull($buyer->fresh()?->viewed_at);
+        $this->assertSame([], $this->queuedTo(MailKind::Invitation));
+
+        // A second session (another link, another day) is not a first view.
+        $sessions->start($issuer->issue($buyer->refresh())->invitation, Request::create('/sign'), SigningVerification::Link, $issuer);
+
+        $this->assertSame(1, OutboxEvent::query()->where('event_name', 'signing_request.viewed')->count());
     }
 
     public function test_completion_is_recorded_once_the_artifact_reference_exists(): void
@@ -191,6 +241,12 @@ class DeliveryEnvelopeEventSinkTest extends TestCase
         $this->assertTrue($request['status']['finished']);
         $this->assertNotNull($request['timestamps']['finished_on']);
         $this->assertTrue($request['download']['available']);
+
+        // Every recipient, each with when they signed (upstream's v1.42 field).
+        $this->assertCount(2, $event->payload['recipients']);
+        foreach ($event->payload['recipients'] as $recipient) {
+            $this->assertNotNull($recipient['signed_at']);
+        }
 
         // Every party, and the sender.
         $this->assertEqualsCanonicalizing(

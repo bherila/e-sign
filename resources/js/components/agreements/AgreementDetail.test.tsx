@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import AgreementDetail, { type AgreementPayload } from './AgreementDetail';
 
@@ -107,5 +107,134 @@ describe('AgreementDetail', () => {
     expect(JSON.parse(String((fetch.mock.calls[0] as unknown[])[1] && ((fetch.mock.calls[0] as unknown[])[1] as RequestInit).body))).toEqual({
       reason: 'Superseded',
     });
+  });
+  it('shows a bounced invitation as an alert with the server\'s words as text, and resends it', async () => {
+    const bounced = payload({
+      deliveries: {
+        r2: {
+          kind: 'invitation',
+          state: 'bounced',
+          at: '2026-11-03T01:00:00Z',
+          bounce: { type: 'hard', sub_type: null, message: '<b>550</b> user unknown' },
+          needs_attention: true,
+          resend_url: '/w/agreements/E/recipients/r2/resend-invitation',
+        },
+        r1: {
+          kind: 'invitation',
+          state: 'delivered',
+          at: '2026-11-02T01:00:00Z',
+          bounce: null,
+          needs_attention: false,
+          resend_url: null,
+        },
+      },
+    });
+    const fetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () =>
+        JSON.stringify(
+          payload({
+            deliveries: {
+              r2: { kind: 'invitation', state: 'queued', at: null, bounce: null, needs_attention: false, resend_url: null },
+            },
+          }),
+        ),
+    }));
+    globalThis.fetch = fetch as unknown as typeof globalThis.fetch;
+
+    render(<AgreementDetail initial={bounced} />);
+
+    expect(screen.getByTestId('undelivered-alert')).toHaveTextContent('The invitation to Sam Seller was not delivered.');
+    expect(screen.getByText('Invitation bounced: the address does not accept mail', { exact: false })).toBeInTheDocument();
+    expect(screen.getByText('Invitation delivered', { exact: false })).toBeInTheDocument();
+    // Text, not markup.
+    expect(screen.getByText('<b>550</b> user unknown')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Resend invitation' }));
+
+    await waitFor(() =>
+      expect(screen.getByText('A new invitation is on its way. The previous link no longer works.')).toBeInTheDocument(),
+    );
+    expect((fetch.mock.calls[0] as unknown[])[0]).toBe('/w/agreements/E/recipients/r2/resend-invitation');
+    expect(screen.queryByTestId('undelivered-alert')).not.toBeInTheDocument();
+    expect(screen.getByText('Invitation waiting to send', { exact: false })).toBeInTheDocument();
+  });
+
+  it('shows no alert and no resend when nothing needs attention', () => {
+    render(<AgreementDetail initial={payload()} />);
+
+    expect(screen.queryByTestId('undelivered-alert')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Resend invitation' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Correct details' })).not.toBeInTheDocument();
+  });
+
+  it('corrects a recipient address with a PATCH and says what happens to the old link', async () => {
+    const fetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () =>
+        JSON.stringify(
+          payload({
+            envelope: {
+              ...payload().envelope,
+              recipients: [
+                recipient({ id: 'r1', state: 'signed', signed_at: '2026-11-03T00:00:00Z' }),
+                recipient({ id: 'r2', schema_recipient_id: 'seller', name: 'Sam Seller', email: 'sam@seller.example.test', state: 'active', order_index: 2 }),
+              ] as AgreementPayload['envelope']['recipients'],
+            },
+            contactCorrections: { r2: '/w/agreements/E/recipients/r2/contact' },
+          }),
+        ),
+    }));
+    globalThis.fetch = fetch as unknown as typeof globalThis.fetch;
+
+    render(<AgreementDetail initial={payload({ contactCorrections: { r2: '/w/agreements/E/recipients/r2/contact' } })} />);
+
+    // Only the recipient the server offers it for.
+    expect(screen.getAllByRole('button', { name: 'Correct details' })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Correct details' }));
+    fireEvent.change(await screen.findByLabelText('Email'), { target: { value: 'sam@seller.example.test' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save correction' }));
+
+    await waitFor(() =>
+      expect(screen.getByText('The link sent to the old address no longer works', { exact: false })).toBeInTheDocument(),
+    );
+    const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('/w/agreements/E/recipients/r2/contact');
+    expect(init.method).toBe('PATCH');
+    expect(JSON.parse(init.body as string)).toEqual({ name: 'Sam Seller', email: 'sam@seller.example.test' });
+    expect(screen.getByText('sam@seller.example.test')).toBeInTheDocument();
+  });
+  it('shows a refused correction inside the dialog and keeps it open', async () => {
+    const message = 'Sam Seller has already filled in fields, so their address cannot change.';
+    globalThis.fetch = jest.fn(async () => ({
+      ok: false,
+      status: 409,
+      text: async () => JSON.stringify({ error: { code: 'conflict', message, details: { reason: 'values_submitted' } } }),
+    })) as unknown as typeof globalThis.fetch;
+
+    render(
+      <AgreementDetail
+        initial={payload({
+          envelope: {
+            ...payload().envelope,
+            recipients: [
+              recipient({ id: 'r2', schema_recipient_id: 'seller', name: 'Sam Seller', email: 'sam@seller.example.test', state: 'active' }),
+            ] as AgreementPayload['envelope']['recipients'],
+          },
+          contactCorrections: { r2: '/w/agreements/E/recipients/r2/contact' },
+        })}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Correct details' }));
+    fireEvent.change(await screen.findByLabelText('Email'), { target: { value: 'sam.fixed@seller.example.test' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save correction' }));
+
+    const inDialog = await screen.findByTestId('correction-error');
+    expect(inDialog).toHaveTextContent(message);
+    expect(within(screen.getByRole('dialog')).getByTestId('correction-error')).toBe(inDialog);
+    expect(screen.getByRole('button', { name: 'Save correction' })).toBeInTheDocument();
   });
 });

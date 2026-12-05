@@ -153,6 +153,7 @@ final class SesFeedbackProcessor
             payload: $payload,
             occurredAt: $this->occurredAt($message),
             alternateMessageIds: $alternateMessageIds,
+            bounce: $this->mapper->bounceReport($type, $message),
         );
 
         return true;

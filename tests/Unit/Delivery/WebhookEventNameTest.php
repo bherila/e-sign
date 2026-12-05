@@ -11,9 +11,10 @@ use PHPUnit\Framework\TestCase;
 final class WebhookEventNameTest extends TestCase
 {
     /**
-     * The 26 events upstream sends, as its reference v1.40.4 enumerates them on
-     * `POST /webhooks` and `PUT /webhooks/{id}` (the list corrected in v1.40.2). Recorded
-     * here as interface facts so the catalog audit (issue #170) is a test, not a memory.
+     * The 27 events upstream sends: the 26 its reference v1.40.4 enumerates on
+     * `POST /webhooks` and `PUT /webhooks/{id}` (the list corrected in v1.40.2), plus
+     * `signing_request.recipient.email_bounced` (v1.42.0). Recorded here as interface facts
+     * so the catalog audit (issue #170) is a test, not a memory.
      */
     private const UPSTREAM_SENT = [
         'signing_request.created', 'signing_request.sent', 'signing_request.viewed',
@@ -25,7 +26,7 @@ final class WebhookEventNameTest extends TestCase
         'domain.verified', 'domain.verification.failed',
         'organization_seal.created', 'organization_seal.updated', 'organization_seal.deleted',
         'organization_seal.erased', 'signing_request.seal.applied', 'signing_request.seal.paused',
-        'signing_request.seal.swapped',
+        'signing_request.seal.swapped', 'signing_request.recipient.email_bounced',
     ];
 
     /** Names upstream's v1.40.2 correction says it refuses on subscription and never sends. */
@@ -34,9 +35,19 @@ final class WebhookEventNameTest extends TestCase
         'signing_request.resent', 'signing_request.credits.purchased',
     ];
 
+    /**
+     * Names upstream's v1.42.0 retires: never sent, and removed with a warning from a
+     * `POST /webhooks` or `PUT /webhooks/{id}` that still lists them.
+     */
+    private const UPSTREAM_RETIRED = [
+        'signing_request.field.filled', 'signing_request.document.updated',
+        'signing_request.recipient.added', 'signing_request.recipient.updated',
+        'template.created', 'template.deleted', 'template.field.added', 'workspace.deleted',
+    ];
+
     public function test_every_profile_name_is_one_upstream_sends(): void
     {
-        $this->assertCount(26, self::UPSTREAM_SENT);
+        $this->assertCount(27, self::UPSTREAM_SENT);
 
         foreach (WebhookEventName::PROFILE as $eventName) {
             $this->assertContains($eventName, self::UPSTREAM_SENT, $eventName.' is not in the upstream list');
@@ -46,6 +57,13 @@ final class WebhookEventNameTest extends TestCase
     public function test_every_name_upstream_refuses_is_refused_here(): void
     {
         foreach (self::UPSTREAM_REFUSED as $eventName) {
+            $this->assertFalse(WebhookEventName::isKnown($eventName), $eventName.' should be refused');
+        }
+    }
+
+    public function test_every_name_upstream_retired_is_refused_here(): void
+    {
+        foreach (self::UPSTREAM_RETIRED as $eventName) {
             $this->assertFalse(WebhookEventName::isKnown($eventName), $eventName.' should be refused');
         }
     }

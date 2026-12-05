@@ -14,6 +14,7 @@ use App\Domain\Preparation\Documents\DocumentBlobStore;
 use App\Domain\Preparation\Documents\DocumentIntake;
 use App\Domain\Preparation\Documents\ReviewNormalizer;
 use App\Domain\Preparation\Documents\RevisionBytes;
+use App\Domain\Preparation\Drafting\DraftSandbox;
 use App\Domain\Preparation\Isolation\DocumentIsolation;
 use App\Domain\Preparation\Isolation\IsolatedPdfAssembler;
 use App\Domain\Preparation\Isolation\IsolatedPdfPreflight;
@@ -57,6 +58,25 @@ class PreparationServiceProvider extends ServiceProvider
                 maxDecompressedBytes: (int) $config->get('esign.documents.max_decompressed_bytes'),
                 timeBudgetSeconds: (float) $config->get('esign.documents.preflight_time_budget_seconds'),
                 memoryBudgetBytes: (int) $config->get('esign.documents.preflight_memory_budget_bytes'),
+            );
+        });
+
+        // Drafting's sandbox (docs/preparation/drafting.md), built from `esign.drafting`.
+        $this->app->bind(DraftSandbox::class, function (Application $app): DraftSandbox {
+            /** @var Repository $config */
+            $config = $app->make('config');
+
+            return new DraftSandbox(
+                $app->make(ProcessFactory::class),
+                (string) $config->get('esign.drafting.work_path'),
+                (string) $config->get('esign.drafting.path', '/usr/local/bin:/usr/bin:/bin'),
+                [
+                    'env' => (string) $config->get('esign.drafting.binaries.env', '/usr/bin/env'),
+                    'prlimit' => (string) $config->get('esign.drafting.binaries.prlimit', ''),
+                ],
+                (int) $config->get('esign.drafting.timeout_seconds', 30),
+                (int) $config->get('esign.drafting.max_output_bytes', 20_971_520),
+                (int) $config->get('esign.drafting.max_file_bytes', 104_857_600),
             );
         });
 

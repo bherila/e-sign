@@ -144,6 +144,32 @@ final class FirmaFacadeScenario
     }
 
     /**
+     * Sent, then refused by its first signer.
+     */
+    public function declined(string $reason = 'Terms not agreed.'): Envelope
+    {
+        $envelope = $this->sent();
+
+        $this->signing->machine()->decline($this->signing->recipient($envelope, 'buyer'), $reason);
+
+        return $envelope->refresh();
+    }
+
+    /**
+     * Sent, then past its deadline with nobody finished, and swept.
+     */
+    public function expired(): Envelope
+    {
+        $envelope = $this->sent();
+        // Sent with a deadline in the future, as send requires; the deadline then passes.
+        Envelope::query()->whereKey($envelope->getKey())->update(['expires_at' => CarbonImmutable::now()->subMinute()]);
+
+        $this->signing->machine()->expire($envelope->refresh());
+
+        return $envelope->refresh();
+    }
+
+    /**
      * Two signers, finished, artifacts published: the `practice-nda` fixture's state.
      */
     public function completed(): Envelope

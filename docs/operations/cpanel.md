@@ -177,8 +177,11 @@ trip.
   fires it once a minute; it takes a database-backed lease (the `worker_leases` table) before
   doing anything, so a tick that fires while the previous one is still running refuses to start
   a second worker rather than racing it. Once it holds the lease it runs
-  `queue:work --stop-when-empty --max-time=<n> --max-jobs=<n>` on the `default`, mail, and
-  webhook queues, heartbeating the lease between jobs, and releases it on exit.
+  `queue:work --stop-when-empty --max-time=<n> --max-jobs=<n> --memory=<mb>` on the `default`,
+  mail, and webhook queues, heartbeating the lease between jobs, and releases it on exit.
+  `--memory` (`ESIGN_QUEUE_MEMORY`, default 128) stops the worker after its current job once
+  the process has used more than that many megabytes; the command then exits `12`, and the
+  next tick starts a fresh process.
 
 ### Queue-delay characteristics
 

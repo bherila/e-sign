@@ -492,6 +492,11 @@ return [
         'max_time' => (int) env('ESIGN_QUEUE_MAX_TIME', 50),
         'max_jobs' => (int) env('ESIGN_QUEUE_MAX_JOBS', 100),
 
+        // Megabytes. queue:work stops after the job it is running once the
+        // process has used more than this, exiting 12; the next cron tick
+        // starts a fresh process. Laravel's own default.
+        'memory' => (int) env('ESIGN_QUEUE_MEMORY', 128),
+
         // Seconds. Default 15 minutes: comfortably longer than max_time plus
         // the longest sealing job's own timeout, so a live worker's lease
         // never goes stale mid-job.
@@ -600,6 +605,63 @@ return [
             'ESIGN_CONSENT_POLICY_VERSION',
             '2026-12-01'
         ),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Drafting: Markdown and LaTeX rendered to PDF
+    |--------------------------------------------------------------------------
+    |
+    | A draft is a Markdown or LaTeX source with `{{ variable }}` placeholders,
+    | rendered to a PDF that then goes through the same intake as an upload
+    | (docs/preparation/drafting.md).
+    |
+    | Off unless switched on. Rendering runs a TeX engine over text a
+    | workspace member wrote, so a deployment opts in once the engines are
+    | installed and it has read what the sandbox does and does not confine.
+    |
+    | The binaries are absolute paths and are never looked up on PATH. A
+    | format whose engine is missing is refused by name, never rendered by
+    | something else. Only Pandoc and pdfTeX are offered; LuaLaTeX, XeLaTeX
+    | and Tectonic are left out on purpose (DraftEngine says why).
+    |
+    | `prlimit` (util-linux) caps the size of any file an engine writes.
+    | Empty to go without; the deadline then bounds it alone, and
+    | `php artisan esign:drafting:engines` says so.
+    |
+    */
+
+    'drafting' => [
+        'enabled' => (bool) env('ESIGN_DRAFTING_ENABLED', false),
+
+        'binaries' => [
+            'pandoc' => (string) env('ESIGN_DRAFTING_PANDOC', '/usr/bin/pandoc'),
+            'pdflatex' => (string) env('ESIGN_DRAFTING_PDFLATEX', '/usr/bin/pdflatex'),
+            'env' => (string) env('ESIGN_DRAFTING_ENV', '/usr/bin/env'),
+            'prlimit' => (string) env('ESIGN_DRAFTING_PRLIMIT', '/usr/bin/prlimit'),
+        ],
+
+        // PATH inside the sandbox: where pdfTeX finds its helpers (kpsewhich,
+        // mktexpk) and Pandoc finds nothing it needs.
+        'path' => (string) env('ESIGN_DRAFTING_PATH', '/usr/local/bin:/usr/bin:/bin'),
+
+        // Each render gets a fresh directory under this one, removed afterwards.
+        'work_path' => (string) env('ESIGN_DRAFTING_WORK_PATH', storage_path('app/drafting')),
+
+        // Wall-clock seconds for one engine run, after which it is killed.
+        'timeout_seconds' => (int) env('ESIGN_DRAFTING_TIMEOUT_SECONDS', 30),
+
+        // pdfTeX runs twice by default, so references and page totals resolve.
+        'latex_passes' => (int) env('ESIGN_DRAFTING_LATEX_PASSES', 2),
+
+        'max_source_bytes' => (int) env('ESIGN_DRAFTING_MAX_SOURCE_BYTES', 262_144),
+        'max_value_bytes' => (int) env('ESIGN_DRAFTING_MAX_VALUE_BYTES', 4_096),
+        // The source with every value filled in and escaped, checked before it is built.
+        'max_expanded_bytes' => (int) env('ESIGN_DRAFTING_MAX_EXPANDED_BYTES', 1_048_576),
+        'max_output_bytes' => (int) env('ESIGN_DRAFTING_MAX_OUTPUT_BYTES', 20_971_520),
+
+        // The prlimit ceiling on any one file the engine writes.
+        'max_file_bytes' => (int) env('ESIGN_DRAFTING_MAX_FILE_BYTES', 104_857_600),
     ],
 
     /*
@@ -742,6 +804,12 @@ return [
 
         // Minimum hours between two reminders to the same person.
         'reminder_interval_hours' => (int) env('ESIGN_SIGNING_REMINDER_INTERVAL_HOURS', 24),
+
+        // Minimum minutes between a sender's "Resend invitation" and the previous
+        // invitation or reminder to the same person. A button pressed twice must
+        // not mail somebody twice; ten minutes is long enough for that and short
+        // enough that a sender who has just fixed something is not kept waiting.
+        'resend_cooldown_minutes' => (int) env('ESIGN_SIGNING_RESEND_COOLDOWN_MINUTES', 10),
 
         // How long an invitation credential stays usable, from the moment it is
         // issued. Seven days by default: long enough to survive a weekend and an

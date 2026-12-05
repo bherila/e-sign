@@ -5,8 +5,9 @@ import { useEffect, useState } from 'react';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuGroupLabel,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
@@ -130,13 +131,15 @@ function WorkspaceSwitcher({ navigation }: NavbarProps) {
         <ChevronsUpDown className='h-4 w-4 shrink-0 opacity-60' aria-hidden='true' />
       </DropdownMenuTrigger>
       <DropdownMenuContent align='start' className='min-w-[14rem]'>
-        <DropdownMenuLabel>Workspaces</DropdownMenuLabel>
-        {workspaces.map((workspace) => (
-          <DropdownMenuItem key={workspace.publicId} onClick={() => window.location.assign(workspace.homeUrl)}>
-            <span className='flex-1 truncate'>{workspace.name}</span>
-            {current?.publicId === workspace.publicId ? <Check className='h-4 w-4' aria-label='current' /> : null}
-          </DropdownMenuItem>
-        ))}
+        <DropdownMenuGroup>
+          <DropdownMenuGroupLabel>Workspaces</DropdownMenuGroupLabel>
+          {workspaces.map((workspace) => (
+            <DropdownMenuItem key={workspace.publicId} onClick={() => window.location.assign(workspace.homeUrl)}>
+              <span className='flex-1 truncate'>{workspace.name}</span>
+              {current?.publicId === workspace.publicId ? <Check className='h-4 w-4' aria-label='current' /> : null}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={() => window.location.assign('/dashboard?all=1')}>All workspaces</DropdownMenuItem>
       </DropdownMenuContent>

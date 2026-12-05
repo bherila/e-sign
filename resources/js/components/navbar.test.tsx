@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 
 import Navbar, { type Navigation } from './navbar';
 
@@ -70,5 +70,18 @@ describe('Navbar', () => {
     expect(screen.getByRole('link', { name: 'Members' })).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Sign in' })).not.toBeInTheDocument();
+  });
+
+  // The switcher's heading crashed the menu on open (a Base UI group label outside its group),
+  // and the error unmounted the whole bar.
+  it('opens the workspace switcher without losing the bar', async () => {
+    render(<Navbar navigation={member} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Workspace: Example Workspace/ }));
+
+    expect(await screen.findByRole('group', { name: 'Workspaces' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: /Example Workspace/ })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'All workspaces' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Example eSign' })).toBeInTheDocument();
   });
 });

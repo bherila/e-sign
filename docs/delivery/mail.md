@@ -220,6 +220,98 @@ arrive after the `bounce` that superseded it. Ordering is decided by rank
 (`MailState::supersedes()`), not by arrival time, and a negative outcome always wins because
 that is the state an operator has to see.
 
+### A bounce on a signing invitation is also a webhook event
+
+When a bounce report arrives for an **invitation or reminder**, still addressed to the
+recipient's current address, `MailFeedbackRecorder` hands it to
+`App\Domain\Delivery\Events\RecipientBouncePublisher`, which publishes
+`signing_request.recipient.email_bounced` in the same transaction as the feedback row. The
+signing state machine is not touched: a bounce is information for the sender, so they can fix
+the address and send again before the request stalls. Shape and conditions:
+`docs/delivery/envelope-events.md`.
+
+Each provider's report is classified the same way, as a `BounceReport`:
+
+| Provider report | `type` | `sub_type` |
+|---|---|---|
+| Brevo `hardBounce` | `hard` | null |
+| Brevo `invalid_email`, `blocked` | `hard` | the Brevo event name |
+| Brevo `softBounce` | `soft` | null |
+| Brevo `error` | `soft` | `error` |
+| SES `Bounce` / `Permanent` | `hard` | SES `bounceSubType` |
+| SES `Bounce` / `Transient`, `Undetermined`, unclassified | `soft` | SES `bounceSubType` |
+| SES `Reject` | `hard` | `Reject` |
+| SES `Rendering Failure` | `soft` | `RenderingFailure` |
+
+`message` is Brevo's `reason`, or SES's first `diagnosticCode` (else the reject reason, else
+the rendering error). It is a receiving server's own words: control, format, line- and
+paragraph-separator and surrogate code points are removed, an empty result is null, and it is
+cut to 500 code points (`sub_type` to 64). Treat it as plain text; never render it as HTML.
+The classification is also stored on the mail's event row as `bounce_report`.
+
+One event per report, not per state change: an invitation can bounce soft, then hard, and a
+reminder can bounce again, and each is something a sender may act on. A provider retry of the
+same report (same message, same event name, same timestamp) is recorded on the mail's log and
+published once.
+
+### What the sender sees, and "Resend invitation"
+
+Provider feedback is also shown to the people who can act on it, in the application rather than
+by email: nobody is mailed about a bounce.
+
+- **On the agreement page**, each recipient shows what happened to the last signing message
+  they were sent (invitation or reminder, whichever is newer): waiting to send, sent, delivered,
+  bounced (hard bounces say the address does not accept mail), marked as spam, or could not be
+  sent. A bounce shows the receiving server's own words, as text. While that message is
+  undelivered and the recipient is still the one being waited on, at the address it went to, a
+  banner says so. Read by `App\Domain\Delivery\Mail\RecipientDeliveryReader`.
+- **On the agreements list**, members who may manage agreements see every such recipient in
+  the workspace (the last 30 days, at most 20 rows), each linking to its agreement. Members who
+  may only read see the status on the agreement page and no banner.
+- The alert clears by itself when it stops being true: a resend that is not undelivered, a
+  corrected address, the recipient acting anyway, or the agreement closing. There is nothing to
+  dismiss.
+
+**Resend invitation** (`POST /workspaces/{workspace}/agreements/{envelope}/recipients/{recipient}/resend-invitation`,
+`App\Domain\Delivery\Events\InvitationResender`) is offered for a recipient being waited on
+(`active`, already invited, not a copy recipient) while the agreement is out for signature. It
+mints a fresh signing link, which revokes the previous one, writes a new `invitation` message
+(the bounced one keeps its state), and audits `delivery.invitation.resent` against the sender.
+The signing state does not move. It is refused with `409` (`not_open`, `not_waiting`) or `429`
+(`too_soon`, within `ESIGN_SIGNING_RESEND_COOLDOWN_MINUTES`, default 10, of the last invitation
+or reminder to that recipient). Resending a hard bounce to the same address will bounce again;
+the fix for that is the correct address.
+
+### Correcting a recipient after send
+
+**Correct details** (`PATCH /workspaces/{workspace}/agreements/{envelope}/recipients/{recipient}/contact`,
+body `{name, email}`, `App\Domain\Delivery\Events\RecipientContactCorrector`) fixes a
+recipient's name or address on an agreement that is already out, without cancelling it and
+losing the signatures already given. It is the usual answer to a hard bounce.
+
+- **Who can be corrected.** A signer or approver who has not acted: `pending` (their stage has
+  not been reached) or `active`. Not a copy recipient, not anyone who has signed or declined, and
+  not on a closed agreement (`correct_contact` is legal from `sent` and `in_progress` only,
+  docs/signing/state-machine.md). An **address** cannot change once the recipient has submitted
+  field values: those came from whoever held the old link. Refusals are `409` with
+  `reason` `already_acted`, `copy_recipient` or `values_submitted`, or `illegal_transition`.
+- **What a changed address withdraws.** Every live signing link is revoked, every open signing
+  session is ended (`contact_corrected`), and every one-time code sent to the old address is
+  burned, including one already verified. Whoever holds the old mailbox can do nothing more.
+- **What it sends.** A recipient being waited on gets a fresh invitation at the new address at
+  once, with no cooldown (the previous message went to an address that is no longer theirs),
+  audited as `delivery.invitation.resent_after_correction`. A recipient whose stage has not been
+  reached is sent nothing now; their invitation goes to the corrected address when it is.
+- **A name-only correction** withdraws nothing and sends nothing.
+- **What is recorded.** The row and its identity snapshot are rewritten under the envelope lock,
+  and the envelope's version advances. The audit event `signing.recipient.contact_corrected`
+  names the sender and which of `name` and `email` changed, never the values: an audit row is
+  append-only, and the old address may be exactly what the person later asks to have erased.
+  The bounced message keeps its state as the record of what happened to it.
+
+The agreement page offers it per recipient (`contactCorrections` in the page payload) to members
+who may manage agreements. There is no native API or Firma-compatible endpoint for it yet.
+
 ### Brevo — `POST /webhooks/mail/brevo`
 
 **Brevo signs nothing.** No HMAC, no computed header, no published source-IP range. The

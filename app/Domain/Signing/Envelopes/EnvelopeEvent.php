@@ -32,6 +32,13 @@ enum EnvelopeEvent: string
     /** Invitations were issued and the first stage was activated. */
     case Sent = 'signing_request.sent';
 
+    /**
+     * A recipient opened the agreement for the first time: their first signing session started.
+     * Once per recipient (`envelope_recipients.viewed_at`). Not a transition, and nothing waits
+     * on it; published by the session manager, not by the state machine.
+     */
+    case Viewed = 'signing_request.viewed';
+
     /** One recipient attested. Does not imply the agreement is executed. */
     case RecipientSigned = 'signing_request.recipient.signed';
 

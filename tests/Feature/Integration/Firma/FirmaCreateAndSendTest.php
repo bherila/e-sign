@@ -671,6 +671,35 @@ class FirmaCreateAndSendTest extends TestCase
     }
 
     /**
+     * Upstream draws a frame around each placed signature when asked. This build never draws
+     * one, so asking for it is a 501 rather than a setting silently ignored, and saying no is
+     * simply true. The key is not echoed back: the recorded responses do not carry it.
+     */
+    public function test_a_signature_frame_is_not_implemented(): void
+    {
+        [, $issued] = $this->scenario();
+        $body = [
+            'name' => 'Synthetic framed agreement',
+            'document' => base64_encode(PdfFixtures::bytes('single-page-letter')),
+            'recipients' => [['first_name' => 'Dana', 'email' => 'dana@buyer.example.test', 'order' => 1]],
+            'fields' => [[
+                'type' => 'signature',
+                'page_number' => 1,
+                'position' => ['x' => 10.0, 'y' => 80.0, 'width' => 25.0, 'height' => 4.0],
+            ]],
+        ];
+
+        $this->postJson(self::BASE.'/create-and-send', $body + ['settings' => ['show_signature_frame' => true]], FirmaFacadeScenario::headers($issued))
+            ->assertStatus(501)
+            ->assertJsonPath('error', 'unsupported')
+            ->assertJsonPath('details.unsupported_option', 'settings.show_signature_frame');
+        $this->assertSame(0, Envelope::query()->count());
+
+        $this->postJson(self::BASE.'/create-and-send', $body + ['settings' => ['show_signature_frame' => false]], FirmaFacadeScenario::headers($issued))
+            ->assertSuccessful();
+    }
+
+    /**
      * `settings.require_otp_verification` is honoured, not refused.
      *
      * Mailbox OTP is per-envelope (`envelopes.require_otp`), so this one *can* be granted —

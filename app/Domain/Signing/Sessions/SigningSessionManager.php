@@ -6,6 +6,8 @@ namespace App\Domain\Signing\Sessions;
 
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditRecorder;
+use App\Domain\Signing\Contracts\EnvelopeEventSink;
+use App\Domain\Signing\Envelopes\EnvelopeEvent;
 use App\Domain\Signing\Envelopes\RecipientState;
 use App\Domain\Signing\Models\Envelope;
 use App\Domain\Signing\Models\EnvelopeRecipient;
@@ -51,6 +53,7 @@ final class SigningSessionManager
         private readonly KeyedDigest $digest,
         private readonly SigningCookie $cookies,
         private readonly AuditRecorder $audit,
+        private readonly EnvelopeEventSink $events,
     ) {}
 
     /**
@@ -85,7 +88,7 @@ final class SigningSessionManager
                 throw GuestAccessDenied::invitationNotLive('consumed');
             }
 
-            return SigningSession::query()->create([
+            $created = SigningSession::query()->create([
                 'recipient_id' => $invitation->recipient_id,
                 'envelope_id' => $invitation->envelope_id,
                 'invitation_id' => $invitation->getKey(),
@@ -99,6 +102,10 @@ final class SigningSessionManager
                 'last_seen_at' => $now,
                 'return_url' => $returnUrl,
             ]);
+
+            $this->publishFirstView($invitation, $now);
+
+            return $created;
         });
 
         $this->audit->record(
@@ -117,6 +124,38 @@ final class SigningSessionManager
         );
 
         return new StartedSigningSession($session, $this->cookies->issue($token));
+    }
+
+    /**
+     * `signing_request.viewed`, the first time this recipient opens the agreement and never
+     * again (docs/delivery/envelope-events.md, "Viewed").
+     *
+     * Claimed with a compare-and-swap on `viewed_at IS NULL`, in the session's own transaction:
+     * two first sessions at once (two tabs, a double submit) publish one event, and a session
+     * that rolls back publishes none. Opening the link is not enough; a session has to start,
+     * which is the first moment the person sees the agreement rather than a landing page.
+     */
+    private function publishFirstView(RecipientInvitation $invitation, CarbonImmutable $now): void
+    {
+        $claimed = EnvelopeRecipient::query()
+            ->whereKey($invitation->recipient_id)
+            ->whereNull('viewed_at')
+            ->update(['viewed_at' => $now]);
+
+        if ($claimed !== 1) {
+            return;
+        }
+
+        $recipient = EnvelopeRecipient::query()->with('envelope.workspace')->find($invitation->recipient_id);
+
+        if ($recipient === null || $recipient->envelope === null) {
+            return;
+        }
+
+        $this->events->record($recipient->envelope, EnvelopeEvent::Viewed, [
+            'recipient' => $recipient->public_id,
+            'viewed_at' => $now->toIso8601String(),
+        ]);
     }
 
     /**

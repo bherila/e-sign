@@ -19,6 +19,7 @@ use App\Domain\Signing\Contracts\AnchorResolution;
 use App\Domain\Signing\Contracts\AssurancePolicyCheck;
 use App\Domain\Signing\Contracts\EnvelopeEventSink;
 use App\Domain\Signing\Exceptions\ConsentMismatch;
+use App\Domain\Signing\Exceptions\ContactCorrectionRefused;
 use App\Domain\Signing\Exceptions\DeclineNotAllowed;
 use App\Domain\Signing\Exceptions\DocumentSetChangeRejected;
 use App\Domain\Signing\Exceptions\FieldSubmissionRejected;
@@ -104,6 +105,7 @@ final readonly class EnvelopeStateMachine
     public const TRANSITIONS = [
         'send' => ['draft'],
         'update' => ['draft'],
+        'correct_contact' => ['sent', 'in_progress'],
         'change_documents' => ['draft'],
         'submit_values' => ['sent', 'in_progress'],
         'set_sender_values' => ['draft', 'sent', 'in_progress'],
@@ -285,6 +287,8 @@ final readonly class EnvelopeStateMachine
                     throw RecipientNotEligible::notActive($lockedRecipient, 'submit values');
                 }
 
+                $this->assertContactUnchanged($lockedRecipient, $recipient, 'submit values');
+
                 $written = [];
 
                 foreach ($values as $fieldId => $value) {
@@ -349,8 +353,9 @@ final readonly class EnvelopeStateMachine
     /**
      * Correct the name or address of draft recipients (S-5).
      *
-     * A draft's parties may be corrected before anyone has been written to; after send, a
-     * correction is a new envelope, because the invitation has gone to the old address. The
+     * A draft's parties may be corrected before anyone has been written to; after send, the
+     * narrower correctRecipientContact() (`correct_contact`) handles one recipient who has not
+     * acted, and the delivery module withdraws what the old address was given. The
      * check that this is still a draft is made **under the envelope lock**, and each row is
      * written through the recipient compare-and-swap, so a correction racing a send either
      * lands before it (and the invitation goes to the corrected address) or is refused after
@@ -408,6 +413,95 @@ final readonly class EnvelopeStateMachine
                     $this->commitEnvelope($locked, []);
                     $this->syncBack($envelope, $locked);
                 }
+
+                return $changed;
+            },
+        );
+    }
+
+    /**
+     * Correct the name or address of one recipient after send, before they have acted.
+     *
+     * The draft path above is `update`; this is the narrower one for an agreement that is
+     * already out, which exists because the commonest reason an invitation bounces is a typo in
+     * the address, and "cancel and start again" throws away every signature already collected.
+     *
+     * Only a recipient who has not acted: `pending` (their stage has not been reached, so nothing
+     * has been sent to them) or `active` (invited, and not yet signed or declined). Never a cc
+     * recipient. An address may not change once the recipient has submitted field values: those
+     * came from whoever held the old link (ContactCorrectionRefused).
+     *
+     * This only rewrites the row, under the envelope lock and through the recipient
+     * compare-and-swap, exactly as `update` does. Withdrawing what the old address was given and
+     * writing to the new one is the caller's: App\Domain\Delivery\Events\RecipientContactCorrector.
+     *
+     * @return array{name: bool, email: bool} What actually changed.
+     *
+     * @throws IllegalTransition|StaleEnvelope|ContactCorrectionRefused
+     */
+    public function correctRecipientContact(
+        EnvelopeRecipient $recipient,
+        string $name,
+        string $email,
+        ?int $expectedVersion = null,
+    ): array {
+        $envelope = $recipient->envelope;
+
+        return $this->withLockedEnvelope(
+            $envelope,
+            $expectedVersion,
+            function (Envelope $locked) use ($envelope, $recipient, $name, $email): array {
+                $this->assertLegal('correct_contact', $locked);
+
+                $lockedRow = $this->lockRecipient($recipient);
+
+                if ($lockedRow->envelope_id !== $locked->getKey()) {
+                    throw (new ModelNotFoundException)->setModel(EnvelopeRecipient::class, [$recipient->getKey()]);
+                }
+
+                if ($lockedRow->designation === RecipientDesignation::Cc || $lockedRow->state === RecipientState::Copied) {
+                    throw ContactCorrectionRefused::copyRecipient();
+                }
+
+                if (! in_array($lockedRow->state, [RecipientState::Pending, RecipientState::Active], true)) {
+                    throw ContactCorrectionRefused::alreadyActed();
+                }
+
+                $changed = [
+                    'name' => $name !== $lockedRow->name,
+                    'email' => mb_strtolower($email) !== mb_strtolower((string) $lockedRow->email),
+                ];
+
+                // A change of case only is still written (the sender asked for it), but it is not
+                // a different mailbox, so it withdraws nothing and refuses nothing.
+                if (! $changed['name'] && ! $changed['email'] && $email === $lockedRow->email) {
+                    return $changed;
+                }
+
+                if ($changed['email'] && EnvelopeFieldValue::query()
+                    ->where('recipient_id', $lockedRow->getKey())
+                    ->where('set_by', ValueSource::Recipient->value)
+                    ->exists()) {
+                    throw ContactCorrectionRefused::valuesSubmitted();
+                }
+
+                $snapshot = array_replace($lockedRow->identity_snapshot ?? [], [
+                    'name' => $name,
+                    'email' => $email,
+                ]);
+
+                $this->commitRecipient($lockedRow, [
+                    'name' => $name,
+                    'email' => $email,
+                    'identity_snapshot' => json_encode($snapshot, JSON_THROW_ON_ERROR),
+                    // A view from the old mailbox was not this recipient's. Cleared, so the
+                    // corrected address's first session is published as their view.
+                    ...($changed['email'] ? ['viewed_at' => null] : []),
+                ]);
+
+                $this->commitEnvelope($locked, []);
+                $this->syncBack($envelope, $locked);
+                $this->syncBack($recipient, $lockedRow);
 
                 return $changed;
             },
@@ -617,6 +711,8 @@ final readonly class EnvelopeStateMachine
                 throw RecipientNotEligible::notActive($lockedRecipient, 'accept');
             }
 
+            $this->assertContactUnchanged($lockedRecipient, $recipient, 'accept');
+
             $this->assertRequiredFieldsComplete($locked, $lockedRecipient);
 
             $material = MaterialValues::forEnvelope($locked);
@@ -665,6 +761,9 @@ final readonly class EnvelopeStateMachine
                 'attestation' => $attestation->public_id,
                 'attestation_sha256' => $attestation->attestation_sha256,
                 'signed_at' => $now->toIso8601String(),
+                // Every signer and approver has now signed. Not "the agreement is executed":
+                // that is `signing_request.completed`, after the sealed PDF exists.
+                'all_complete' => $everyoneSigned,
             ]);
 
             $this->syncBack($envelope, $locked);
@@ -709,6 +808,8 @@ final readonly class EnvelopeStateMachine
                 if ($lockedRecipient->state !== RecipientState::Active) {
                     throw RecipientNotEligible::notActive($lockedRecipient, 'decline');
                 }
+
+                $this->assertContactUnchanged($lockedRecipient, $recipient, 'decline');
 
                 // Read under the lock, from the locked row, so a sender who turned declining
                 // off cannot be raced by a decline already in flight (issue #165).
@@ -1093,6 +1194,23 @@ final readonly class EnvelopeStateMachine
      * A fixed lock order is what stops two transitions on the same envelope from deadlocking
      * on MySQL and MariaDB when one starts from the envelope and the other from a recipient.
      */
+    /**
+     * Refuse a recipient's own move when the sender corrected their address after the request
+     * loaded them.
+     *
+     * Every guest request loads its recipient before taking any lock. If `correct_contact`
+     * commits in between, the request began under the old address's session, which the
+     * correction ended; nothing it does may land on the newly addressed recipient. Comparing the
+     * address the request loaded with the locked row's catches exactly that window. Acceptance
+     * is held by the envelope version as well, which a correction bumps.
+     */
+    private function assertContactUnchanged(EnvelopeRecipient $locked, EnvelopeRecipient $loaded, string $action): void
+    {
+        if ($locked->email !== $loaded->email) {
+            throw RecipientNotEligible::contactChanged($locked, $action);
+        }
+    }
+
     private function lockRecipient(EnvelopeRecipient $recipient): EnvelopeRecipient
     {
         $locked = EnvelopeRecipient::query()->whereKey($recipient->getKey())->lockForUpdate()->first();

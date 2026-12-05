@@ -51,7 +51,7 @@ the raw-key `Authorization` syntax, and the webhook envelope and signature schem
 **Out of profile:** everything else the upstream document declares — templates, workspaces,
 document *management* beyond the upload routes below, webhook administration, JWT and template tokens, custom fields, email templates,
 signer terms, domains, logos, the signing-request *list*, `PUT`/`DELETE` on a signing
-request, reminders, audit, resend, and the per-signer signature/initials/stamp/file routes.
+request, reminders, audit, and the per-signer signature/initials/stamp/file routes.
 Those answer **`501`** naming the path, never `404` and never a plausible empty success. The
 full list is in the matrix's "Out of profile" section.
 
@@ -177,11 +177,19 @@ appears only when there is something structured to say. This is **not** the nati
 | `page_count_mismatch` | 400 | A replacement with a different number of pages |
 | `dimension_mismatch` | 400 | A replacement with a page of a different size (`details.page`) |
 | `document_not_found` | 404 | No document with that id in this signing request |
-| `invalid_state` | 409 | The move is illegal from this state (`details.transition`, `details.from`) |
+| `invalid_state` | 409 | The move is illegal from this state (`details.transition`, `details.from`). A send or a cancel on a request that ended answers with how it ended instead: `declined`, `already_cancelled`, `expired` |
 | `document_set_locked` | 409 | A change to the documents of a request that is no longer a draft |
 | `document_set_version_conflict` | 409 | A `documents_layout_version` that is not the current one (`details.documents_layout_version`) |
 | `documents_layout_version_required` | 409 | A field write on a multi-document request without `documents_layout_version` |
 | `already_sent` | 409 | A send attempted on a request that has already been sent (`details.transition`, `details.from`) |
+| `declined` | 409 | A send or a cancel on a request a recipient declined (`details.transition`, `details.from`) |
+| `already_cancelled` | 409 | A send or a cancel on a request that was withdrawn (`details.transition`, `details.from`) |
+| `expired` | 409 | A send or a cancel on a request that passed its deadline unfinished (`details.transition`, `details.from`) |
+| `not_sent` | 409 | A resend on a request that is still a draft |
+| `already_finished` | 409 | A resend on a request everyone has signed |
+| `recipients_already_signed` | 409 | A resend naming a recipient who has signed (`details.invalid_recipients`, `details.current_order`) |
+| `invalid_signing_order` | 409 | A resend naming a recipient the request is not waiting on now: a later stage, a copy recipient, or anyone not yet invited (`details.invalid_recipients`, `details.current_order`) |
+| `too_soon` | 429 | A resend inside the cooldown after the last invitation or reminder to that recipient (`details.retry_after`, `details.recipient`, and a `Retry-After` header) |
 | `no_document_available` | 409 | Asked for a document before the request was sent |
 | `request_too_large` | 413 | The request body is over this surface's 6 MiB ceiling |
 | `document_set_too_large` | 413 | A set over 100 MB, or an upload's bytes over its declared `file_size` |
@@ -233,6 +241,7 @@ Refused options, and why each one:
 |---|---|
 | `settings.hand_drawn_only: true` | The template's `signature_appearance` records a *preference* and **nothing in the signing flow enforces it** — a typed signature is accepted whatever it says. Recording the option would promise an assurance nothing keeps. |
 | `settings.allow_editing_before_sending: true` | Upstream: "allow editing fields before sending". A draft's fields are one snapshot and are not edited here; its documents can change through the `/documents` routes, each field moving with its page, and a correction after send is a new request with renewed signatures. |
+| `settings.show_signature_frame: true` | The executed PDF draws each signature as the signer's image or typed name and nothing around it. There is no frame to show, so accepting `true` would promise a page this build does not produce. |
 | `settings.attach_pdf_on_finish: true` | The completion email carries an authorized link, not the bytes. |
 | `settings.identity_editable_fields` | Who signed is recorded in their attestation; an editable identity field would let that record change after the fact. |
 | `notify_signers: false` on cancel | Which parties a withdrawal notice reaches is decided by the service — everyone written to, nobody who was not. Accepting `false` and mailing anyway would make the response untrue. |
@@ -245,7 +254,7 @@ Refused options, and why each one:
 | `content_type` other than `application/pdf` on `POST /documents` | Upstream converts a Word document to PDF; this build does not. The sender makes the PDF every party reviews. |
 | `fields[].anchor` with `document_ids` of more than one document | Which document an anchor's text is in is not said per field; place fields by `page_number` across the set. |
 
-Sending `hand_drawn_only: false`, or `null`, is not a request for anything and passes.
+Sending `hand_drawn_only: false` or `show_signature_frame: false`, or `null`, is not a request for anything and passes.
 
 ---
 
@@ -707,6 +716,40 @@ legal transition in this state machine, and refusing something this service can 
 to reproduce a limitation of somebody else's implementation would leave you holding a draft
 you asked us to withdraw. A request already cancelled, finished, declined or expired is still
 `409` — that one is a genuine conflict.
+
+### `/resend`
+
+```json
+{ "recipient_ids": ["01J…"] }
+```
+
+A fresh invitation to each recipient named, by the `id` `/users` reports. It is the same action
+as the sender's "Resend invitation" button: a **new** signing link, the previous one revoked,
+and a new message. A link you stored from an earlier response or `/users` read keeps working
+only until the recipient's next invitation; the signer's mailbox always has the current one.
+
+All or nothing. Every refusal is decided before anything is written, so a request naming two
+recipients where one is refused writes to neither. In upstream's order:
+
+1. The request: `not_sent` (a draft), `already_cancelled`, `declined`, `expired` (including a
+   deadline that has passed before the expiry sweep ran), `already_finished`.
+2. The recipients: an id that is not a party to this request is `404 not_found`;
+   `recipients_already_signed`; then `invalid_signing_order` for anyone the request is not
+   waiting on now.
+3. `429 too_soon`, with `Retry-After`, inside the resend cooldown
+   (`ESIGN_SIGNING_RESEND_COOLDOWN_MINUTES`, ten minutes by default) after the last invitation
+   or reminder to a named recipient. Upstream has no cooldown; it is what keeps a retry loop
+   from mailing a signer every second.
+
+The conflicts carry upstream's `ResendConflictError` members: `error` and `code` (the same
+token), `details.current_order`, and `details.invalid_recipients` (`id`, `email`, `order`).
+`custom_message` is `501`: the invitation is sent in this service's words, and a message
+accepted and not delivered would be a silent no-op.
+
+Returns `{message, signing_request_id, recipients_notified, recipients_failed,
+recipients_suppressed, recipients}`. `recipients_failed` and `recipients_suppressed` are always
+`0`: messages are queued, so a delivery that fails later is reported as delivery outcomes are
+(`signing_request.recipient.email_bounced`), and there is no suppression list.
 
 ---
 

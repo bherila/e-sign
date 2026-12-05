@@ -64,7 +64,7 @@ final readonly class EnvelopeMailScheduler
             EnvelopeEvent::Cancelled => $this->reportCancellation($envelope),
             EnvelopeEvent::Expired => $this->reportExpiry($envelope),
             EnvelopeEvent::FinalizationFailed => $this->alertOwners($envelope),
-            EnvelopeEvent::Created, EnvelopeEvent::RecipientDeclined => null,
+            EnvelopeEvent::Created, EnvelopeEvent::RecipientDeclined, EnvelopeEvent::Viewed => null,
         };
     }
 
@@ -85,16 +85,23 @@ final readonly class EnvelopeMailScheduler
             return;
         }
 
-        foreach (EnvelopeAudience::uninvitedActive($envelope) as $recipient) {
-            // Minted before anything is claimed or written. The placeholder minter throws,
-            // and a throw here must leave the recipient exactly as uninvited as they were,
-            // so the job can be retried once guest access is bound.
-            $signingUrl = $this->signingUrls->signingUrlFor($recipient);
+        foreach (EnvelopeAudience::uninvitedActive($envelope) as $candidate) {
+            DB::transaction(function () use ($envelope, $candidate): void {
+                // Every path that rotates a recipient's link (this, a reminder, a sender's
+                // resend, an address correction) holds the recipient row while it mints and
+                // enqueues, so none can revoke the link another is about to send. Re-read
+                // under the lock, so the address is the one in force now.
+                /** @var EnvelopeRecipient|null $recipient */
+                $recipient = EnvelopeRecipient::query()->whereKey($candidate->getKey())->lockForUpdate()->first();
 
-            DB::transaction(function () use ($envelope, $recipient, $signingUrl): void {
-                if (! $this->claimInvitation($recipient)) {
+                if ($recipient === null || $recipient->state !== RecipientState::Active || ! $this->claimInvitation($recipient)) {
                     return;
                 }
+
+                // Minted after the claim and inside the transaction: the placeholder minter
+                // throws, and the rollback leaves the recipient exactly as uninvited as they
+                // were, so the job can be retried once guest access is bound.
+                $signingUrl = $this->signingUrls->signingUrlFor($recipient);
 
                 $this->outbox->enqueue(
                     kind: MailKind::Invitation,

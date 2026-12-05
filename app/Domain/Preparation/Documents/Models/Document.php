@@ -138,6 +138,25 @@ class Document extends Model
     }
 
     /**
+     * The preflight findings that refused this document, as a refused upload or render
+     * reports them to the person who sent it.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function rejectionFindings(): array
+    {
+        /** @var array<string, mixed> $report */
+        $report = $this->preflight_report ?? [];
+        /** @var array<int, array<string, mixed>> $findings */
+        $findings = $report['findings'] ?? [];
+
+        return array_values(array_filter(
+            $findings,
+            static fn (array $finding): bool => ($finding['severity'] ?? null) === 'reject',
+        ));
+    }
+
+    /**
      * The only supported way to look a document up on behalf of a person.
      *
      * Scoping on the workspace rather than filtering afterwards is what makes a

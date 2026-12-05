@@ -25,6 +25,7 @@ difference between them is the whole of this document:
 |---|---|---|---|
 | envelope created | `signing_request.created` | — | nobody: a draft has been shown to no one |
 | `send()` | `signing_request.sent` | `invitation` | every recipient the send released |
+| a recipient's first signing session starts | `signing_request.viewed` | — | nobody |
 | `accept()` | `signing_request.recipient.signed` | `invitation` | the recipients that acceptance released, and nobody else |
 | `decline()` | `signing_request.recipient.declined` **and** `esign.envelope.declined` | `declined` | the sender |
 | `cancel()` | `signing_request.cancelled` | `cancelled` | every invited recipient, and the sender |
@@ -32,8 +33,18 @@ difference between them is the whole of this document:
 | `markCompleted()` | `signing_request.completed` | `completed` | every recipient, and the sender |
 | `markFinalizationFailed()` | `esign.envelope.finalization.failed` | `admin_failure` | the workspace's owners |
 | `esign:signing:remind` | — | `reminder` | recipients still being waited on |
+| provider reports a bounced invitation or reminder | `signing_request.recipient.email_bounced` | — | nobody |
 
-Four of those rows are decisions rather than mechanics.
+Five of those rows are decisions rather than mechanics.
+
+**Viewed is a session, not a click.** `signing_request.viewed` is published the first time a
+recipient starts a signing session — the `POST` behind the landing page's Continue — and never
+again for them (`envelope_recipients.viewed_at`, claimed with a compare-and-swap in the
+session's own transaction). Fetching the link is not a view: mail scanners and link previews
+fetch every link they see, and `GET` must stay harmless (`AGENTS.md`). It schedules no mail and
+moves nothing; it is a fact for a receiver's dashboard, not a step in signing. Correcting a
+recipient's address clears the claim: a view from the old mailbox was not theirs, so the
+corrected address's first session is published again.
 
 **An acceptance is not a completion.** `signing_request.recipient.signed` releases the next
 stage and produces invitations. It produces nothing else — no "one down, one to go" notice,
@@ -83,7 +94,7 @@ webhooks cannot be told two different stories about the same envelope.
   "recipients": [
     {
       "id": "…", "name": "…", "email": "…", "designation": "Signer", "order": 1,
-      "finished_on": null, "declined_on": null, "decline_reason": null
+      "finished_on": null, "signed_at": null, "declined_on": null, "decline_reason": null
     }
   ],
   "workspace": { "id": "…", "name": "…" }
@@ -97,8 +108,15 @@ webhooks cannot be told two different stories about the same envelope.
 - **`timestamps` uses the `_on` suffix** of `SigningRequestDetail`, never the `_date` suffix
   of the create response. Both exist upstream and neither may be normalised into the other.
 - **`recipients[]` is scoped to the event.** Envelope-level events carry everybody;
-  `signing_request.recipient.*` carries the one party the event is about, so a receiver
-  handling "who just signed" does not have to diff two arrays to find out.
+  `signing_request.recipient.*` and `signing_request.viewed` carry the one party the event is
+  about, so a receiver handling "who just signed" does not have to diff two arrays to find out.
+  Those events also carry the same entry as `recipient`, singular, which is upstream's v1.42
+  shape.
+- **`signed_at` and `finished_on` on a recipient are the same instant**, under upstream's two
+  names: `finished_on` is what the polled `SigningRequestUser` says, `signed_at` what the v1.42
+  event bodies say.
+- **`all_complete`** is on `signing_request.recipient.signed` only: true when that signature was
+  the last one any signer or approver owed. It is not completion, which is the next point.
 - **`finished_on` on a recipient is their signature**; `timestamps.finished_on` on the
   request is completion. Those are genuinely different moments here, later apart than
   upstream, because completion waits for a validated retrievable PDF.
@@ -117,6 +135,42 @@ be a guess about a person's name, and `docs/HANDOFF.md` §2 does not guess ident
 **`designation` is the recipient's own**: `Signer`, `Approver` or `CC` (issue #169), the
 designation the state machine enforces. A CC recipient's `order` is its 1-based place among the
 envelope's CC recipients, since CC recipients take no part in the signing order.
+
+## A bounced invitation
+
+`signing_request.recipient.email_bounced` is the one event that is not a transition. A
+provider's bounce report arrives on the mail feedback endpoints (`docs/delivery/mail.md`,
+"Provider feedback"), and `App\Domain\Delivery\Events\RecipientBouncePublisher` records it
+in the same transaction as the feedback row. Nothing in the state machine moves: the envelope
+is still `sent` or `in_progress`, and the recipient is still the one being waited on.
+
+```json
+{
+  "signing_request": { "id": "…", "name": "…", "…": "the same object as every other event" },
+  "recipient": { "id": "…", "name": "…", "email": "…", "designation": "Signer", "order": 1, "…": "…" },
+  "recipients": [ { "…": "the same recipient" } ],
+  "bounce": { "type": "hard", "sub_type": null, "message": "550 5.1.1 user unknown", "will_retry": false },
+  "workspace": { "id": "…", "name": "…" }
+}
+```
+
+- **`recipient`** is upstream's name for the one party the event is about; **`recipients[]`**
+  carries the same object, as every recipient-scoped event here does. Both are
+  `SigningRequestPayload::recipient()`.
+- **`bounce.type`** is `hard` (the address will not take mail: correct it) or `soft` (this
+  message did not arrive; the next may). `sub_type` and `message` are the provider's, cleaned
+  and bounded; plain text, never HTML. The classification table is in `docs/delivery/mail.md`.
+- **`bounce.will_retry`** is always `false`: neither provider retries a message it has reported
+  bounced, and this application does not resend one on its own. A later reminder is a new
+  message with its own outcome, and can produce its own event.
+
+Published only for an **invitation or reminder** (the two messages that ask a recipient to
+act), written to an envelope recipient that still exists, at the address that recipient
+**still has**. A bounce for an address the sender has since corrected would tell a receiver
+the current address is bad. Every other bounce is recorded on the mail and published nowhere.
+
+There is no per-endpoint rate limit here, so this event never displaces another. A sender who
+sends in bulk can still give it an endpoint of its own with `--event`.
 
 ## Links in messages
 

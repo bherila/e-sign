@@ -72,12 +72,14 @@ final class SigningRequestPayload
     }
 
     /**
-     * The recipient-scoped payload for `signing_request.recipient.*`.
+     * The recipient-scoped payload for `signing_request.recipient.*` and `signing_request.viewed`.
      *
      * `recipients` carries the one recipient the event is about rather than the whole list.
-     * The matrix annotates those two events with `data.recipients[]` for exactly this
-     * reason: a receiver handling "who just signed" should not have to diff two arrays to
-     * find out.
+     * The matrix annotates those events with `data.recipients[]` for exactly this reason: a
+     * receiver handling "who just signed" should not have to diff two arrays to find out.
+     * `recipient` is the same entry again, singular: upstream's v1.42 shape for
+     * `recipient.signed` and `recipient.email_bounced`, and what a receiver written against it
+     * reads.
      *
      * @return array<string, mixed>
      */
@@ -85,6 +87,7 @@ final class SigningRequestPayload
     {
         return [
             'signing_request' => self::signingRequest($envelope),
+            'recipient' => self::recipient($recipient),
             'recipients' => [self::recipient($recipient)],
             'workspace' => self::workspace($envelope),
         ];
@@ -160,6 +163,10 @@ final class SigningRequestPayload
             'designation' => self::DESIGNATIONS[($recipient->designation ?? RecipientDesignation::Signer)->value],
             'order' => self::orderOf($recipient),
             'finished_on' => self::at($recipient->signed_at),
+            // Upstream's v1.42 name for the same moment, on `recipient.signed` and in
+            // `completed`'s recipients. Both are kept: `finished_on` is what the polled
+            // SigningRequestUser says, `signed_at` is what the event bodies say.
+            'signed_at' => self::at($recipient->signed_at),
             'declined_on' => self::at($recipient->declined_at),
             'decline_reason' => $recipient->decline_reason,
         ];

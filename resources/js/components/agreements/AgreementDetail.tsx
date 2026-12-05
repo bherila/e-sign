@@ -1,11 +1,13 @@
 import { useEffect, useId, useState } from 'react';
 
 import {
+  deliveryLabel,
   displayName,
   type EnvelopeState,
   formatDate,
   type Page,
   type Recipient,
+  type RecipientDeliveryInfo,
   type RecipientState,
 } from '@/agreements/model';
 import { describeEvent, type EnvelopeEvent } from '@/agreements/timeline';
@@ -20,6 +22,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { RequestError, requestJson } from '@/lib/requestJson';
@@ -70,6 +73,10 @@ export interface AgreementPayload {
     fromTemplate: boolean;
   };
   documents: AgreementDocument[];
+  /** Keyed by recipient id; a recipient never sent a signing message is absent. */
+  deliveries?: Record<string, RecipientDeliveryInfo>;
+  /** Where to correct a recipient's name or address after send, keyed by recipient id. */
+  contactCorrections?: Record<string, string>;
   artifacts: AgreementArtifact[];
   permissions: { manage: boolean; readAudit: boolean };
   actions: { send: boolean; cancel: boolean; edit: boolean };
@@ -156,7 +163,18 @@ function stagesOf(recipients: Recipient[]): { stages: [number, Recipient[]][]; c
   return { stages: [...stages.entries()].sort(([a], [b]) => a - b), copies };
 }
 
-function RecipientRow({ recipient }: { recipient: Recipient }) {
+interface RecipientRowProps {
+  recipient: Recipient;
+  delivery?: RecipientDeliveryInfo | undefined;
+  busy?: boolean;
+  onResend?: (url: string) => void;
+  correctUrl?: string | undefined;
+  onCorrect?: (recipient: Recipient, url: string) => void;
+}
+
+function RecipientRow({ recipient, delivery, busy = false, onResend, correctUrl, onCorrect }: RecipientRowProps) {
+  const delivered = delivery ? deliveryLabel(delivery) : null;
+
   const when =
     recipient.signed_at ?? recipient.declined_at ?? recipient.last_reminded_at ?? recipient.invited_at ?? null;
   const whenLabel = recipient.signed_at
@@ -180,6 +198,49 @@ function RecipientRow({ recipient }: { recipient: Recipient }) {
           <p className='mt-1 text-sm'>
             <span className='font-medium'>Reason given:</span> {recipient.decline_reason}
           </p>
+        ) : null}
+        {delivered && delivery ? (
+          <p
+            className={`mt-1 text-sm ${delivery.needs_attention ? 'font-medium text-red-700 dark:text-red-400' : 'text-muted-foreground'}`}
+            data-testid='recipient-delivery'
+          >
+            {delivered}
+            {delivery.at ? (
+              <>
+                {' · '}
+                <time dateTime={delivery.at}>{formatDate(delivery.at, true)}</time>
+              </>
+            ) : null}
+          </p>
+        ) : null}
+        {delivery?.needs_attention && delivery.bounce?.message ? (
+          <p className='text-muted-foreground mt-1 text-xs break-words'>
+            <span className='font-medium'>The receiving server said:</span> {delivery.bounce.message}
+          </p>
+        ) : null}
+        {delivery?.resend_url && onResend ? (
+          <Button
+            type='button'
+            size='sm'
+            variant={delivery.needs_attention ? 'default' : 'outline'}
+            className='mt-2'
+            disabled={busy}
+            onClick={() => onResend(delivery.resend_url as string)}
+          >
+            Resend invitation
+          </Button>
+        ) : null}
+        {correctUrl && onCorrect ? (
+          <Button
+            type='button'
+            size='sm'
+            variant='outline'
+            className={delivery?.resend_url && onResend ? 'mt-2 ml-2' : 'mt-2'}
+            disabled={busy}
+            onClick={() => onCorrect(recipient, correctUrl)}
+          >
+            Correct details
+          </Button>
         ) : null}
       </div>
       <div className='text-right text-sm'>
@@ -294,18 +355,38 @@ export default function AgreementDetail({ initial }: AgreementDetailProps) {
   const [reason, setReason] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
   const reasonId = useId();
+  const correctionNameId = useId();
+  const correctionEmailId = useId();
+  const [correcting, setCorrecting] = useState<{ recipient: Recipient; url: string } | null>(null);
+  const [correctionName, setCorrectionName] = useState('');
+  const [correctionEmail, setCorrectionEmail] = useState('');
 
   const { envelope, settings, urls, actions } = state;
   const { stages, copies } = stagesOf(envelope.recipients);
+  const deliveries = state.deliveries ?? {};
+  const undelivered = envelope.recipients.filter((recipient) => deliveries[recipient.id]?.needs_attention);
+  const resend = (url: string): void => {
+    void act(url, {}, 'A new invitation is on its way. The previous link no longer works.');
+  };
+  const contactCorrections = state.contactCorrections ?? {};
+  const startCorrecting = (recipient: Recipient, url: string): void => {
+    setError(null);
+    setCorrecting({ recipient, url });
+    setCorrectionName(recipient.name ?? '');
+    setCorrectionEmail(recipient.email ?? '');
+  };
+  const addressChanging =
+    correcting !== null &&
+    correctionEmail.trim().toLowerCase() !== (correcting.recipient.email ?? '').trim().toLowerCase();
 
-  async function act(url: string, body: unknown, done: string): Promise<boolean> {
+  async function act(url: string, body: unknown, done: string, method = 'POST'): Promise<boolean> {
     setBusy(true);
     setError(null);
     setProblems([]);
     setNotice(null);
 
     try {
-      setState(await requestJson<AgreementPayload>(url, 'POST', body));
+      setState(await requestJson<AgreementPayload>(url, method, body));
       setNotice(done);
       return true;
     } catch (failure) {
@@ -403,6 +484,20 @@ export default function AgreementDetail({ initial }: AgreementDetailProps) {
         </Alert>
       ) : null}
 
+      {undelivered.length > 0 ? (
+        <Alert variant='destructive' data-testid='undelivered-alert'>
+          <AlertTitle>
+            {undelivered.length === 1 && undelivered[0]
+              ? `The invitation to ${displayName(undelivered[0])} was not delivered.`
+              : `Invitations to ${undelivered.length} recipients were not delivered.`}
+          </AlertTitle>
+          <AlertDescription>
+            They cannot sign until a message reaches them. Check the address with them, then correct it or resend the
+            invitation{actions.cancel ? ', or cancel this agreement and send a new one' : ''}.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       {closedReason ? (
         <Alert>
           <AlertDescription>{closedReason}</AlertDescription>
@@ -425,7 +520,15 @@ export default function AgreementDetail({ initial }: AgreementDetailProps) {
                 ) : null}
                 <ul className='divide-y rounded-lg border'>
                   {recipients.map((recipient) => (
-                    <RecipientRow key={recipient.id} recipient={recipient} />
+                    <RecipientRow
+                      key={recipient.id}
+                      recipient={recipient}
+                      delivery={deliveries[recipient.id]}
+                      busy={busy}
+                      onResend={resend}
+                      correctUrl={contactCorrections[recipient.id]}
+                      onCorrect={startCorrecting}
+                    />
                   ))}
                 </ul>
               </div>
@@ -553,6 +656,73 @@ export default function AgreementDetail({ initial }: AgreementDetailProps) {
           </dl>
         </aside>
       </div>
+
+      <Dialog open={correcting !== null} onOpenChange={(open) => (open ? null : setCorrecting(null))}>
+        <DialogContent>
+          {correcting ? (
+            <form
+              className='grid gap-4'
+              onSubmit={(event) => {
+                event.preventDefault();
+                void act(
+                  correcting.url,
+                  { name: correctionName.trim(), email: correctionEmail.trim() },
+                  addressChanging
+                    ? 'Details corrected. The link sent to the old address no longer works; if they were waiting to sign, a new invitation is on its way.'
+                    : 'Details corrected.',
+                  'PATCH',
+                ).then((ok) => {
+                  if (ok) {
+                    setCorrecting(null);
+                  }
+                });
+              }}
+            >
+              <DialogHeader>
+                <DialogTitle>Correct {displayName(correcting.recipient)}&rsquo;s details</DialogTitle>
+                <DialogDescription>
+                  Fix a misspelled name or a wrong address without starting again. If you change the address, the link
+                  already sent stops working, and a new invitation goes to the new address once it is their turn.
+                </DialogDescription>
+              </DialogHeader>
+              {error ? (
+                <Alert variant='destructive' data-testid='correction-error'>
+                  <AlertTitle>{error}</AlertTitle>
+                </Alert>
+              ) : null}
+              <div className='grid gap-1.5'>
+                <Label htmlFor={correctionNameId}>Name</Label>
+                <Input
+                  id={correctionNameId}
+                  value={correctionName}
+                  maxLength={255}
+                  required
+                  onChange={(event) => setCorrectionName(event.target.value)}
+                />
+              </div>
+              <div className='grid gap-1.5'>
+                <Label htmlFor={correctionEmailId}>Email</Label>
+                <Input
+                  id={correctionEmailId}
+                  type='email'
+                  value={correctionEmail}
+                  maxLength={255}
+                  required
+                  onChange={(event) => setCorrectionEmail(event.target.value)}
+                />
+              </div>
+              <DialogFooter>
+                <Button type='button' variant='outline' onClick={() => setCorrecting(null)}>
+                  Keep as is
+                </Button>
+                <Button type='submit' disabled={busy}>
+                  Save correction
+                </Button>
+              </DialogFooter>
+            </form>
+          ) : null}
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={cancelOpen} onOpenChange={(open) => setCancelOpen(open)}>
         <DialogContent>

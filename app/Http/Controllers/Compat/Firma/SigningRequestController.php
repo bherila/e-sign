@@ -10,6 +10,7 @@ use App\Domain\Integration\Firma\SigningRequestCreation;
 use App\Domain\Integration\Firma\SigningRequestDownloads;
 use App\Domain\Integration\Firma\SigningRequestFields;
 use App\Domain\Integration\Firma\SigningRequestLocator;
+use App\Domain\Integration\Firma\SigningRequestResend;
 use App\Domain\Integration\Firma\SigningRequestSettings;
 use App\Domain\Integration\Firma\SigningRequestUsers;
 use App\Domain\Integration\Firma\UnsupportedOptions;
@@ -23,6 +24,7 @@ use App\Http\Requests\Compat\Firma\CancelSigningRequestRequest;
 use App\Http\Requests\Compat\Firma\CreateAndSendRequest;
 use App\Http\Requests\Compat\Firma\FirmaRequest;
 use App\Http\Requests\Compat\Firma\PatchSigningRequestRequest;
+use App\Http\Requests\Compat\Firma\ResendSigningRequestRequest;
 use App\Http\Requests\Compat\Firma\StoreSigningRequestRequest;
 use App\Http\Resources\Compat\Firma\CancelSigningRequestResource;
 use App\Http\Resources\Compat\Firma\CreateAndSendResource;
@@ -60,6 +62,7 @@ class SigningRequestController extends Controller
         private readonly SigningRequestUsers $users,
         private readonly SigningRequestDownloads $downloads,
         private readonly SigningRequestSettings $settings,
+        private readonly SigningRequestResend $resends,
     ) {}
 
     /** `POST /signing-requests` — a draft, from a template or from an inline document. */
@@ -156,6 +159,34 @@ class SigningRequestController extends Controller
         $envelope = $this->envelopes->cancel($request->signingRequest(), $request->reason());
 
         return response()->json((new CancelSigningRequestResource($envelope))->resolve($request));
+    }
+
+    /**
+     * `POST /signing-requests/{id}/resend`: a fresh invitation to each recipient named, all or
+     * nothing. See SigningRequestResend for the refusals and their order.
+     *
+     * `recipients_failed` and `recipients_suppressed` are always `0`. The messages are queued
+     * in the outbox, so a delivery that later fails is reported where every other delivery
+     * outcome is (the sender's page and `signing_request.recipient.email_bounced`), not here;
+     * and there is no suppression list to hold a message back.
+     */
+    public function resend(ResendSigningRequestRequest $request): JsonResponse
+    {
+        $envelope = $request->signingRequest();
+        $notified = $this->resends->resend($envelope, $request->recipientIds(), $request->customMessage(), $request->credential());
+
+        return response()->json([
+            'message' => 'Signing request resent.',
+            'signing_request_id' => $envelope->public_id,
+            'recipients_notified' => count($notified),
+            'recipients_failed' => 0,
+            'recipients_suppressed' => 0,
+            'recipients' => array_map(static fn (EnvelopeRecipient $recipient): array => [
+                'id' => $recipient->public_id,
+                'email' => $recipient->email,
+                'name' => $recipient->name,
+            ], $notified),
+        ]);
     }
 
     /* ---------------------------------------------------------------------- patch */

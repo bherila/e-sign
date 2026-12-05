@@ -92,7 +92,7 @@ class FirmaErrorBoundary
 
     private function render(FirmaException $exception): JsonResponse
     {
-        return response()->json($exception->toArray(), $exception->status());
+        return response()->json($exception->toArray(), $exception->status(), $exception->headers);
     }
 
     /**
