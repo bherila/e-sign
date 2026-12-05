@@ -53,6 +53,11 @@ export interface EditorPayload {
   field_schema: unknown;
   field_schema_sha256: string;
   /**
+   * Field id to contract term role (issue #230), saved beside the field set. Optional so an older
+   * payload still opens: absent means none.
+   */
+  term_roles?: unknown;
+  /**
    * The version's documents in order, each with its view URL and the pages it occupies
    * (issue #163). Optional so an older payload still opens: absent means the one document
    * at `urls.document_view`. Pages are absolute across the set, as `pages` and every field are.

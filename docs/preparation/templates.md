@@ -85,6 +85,7 @@ both directions are audited (`preparation.template_retired` / `..._restored`).
 | `recipients` | the roles/placeholders from the same schema, with each one's signing stage |
 | `consent_policy_version` | the consent notice version a signer will be shown, recorded from the release |
 | `render_settings` | the declared rendering settings below |
+| `term_roles` | field id to [contract term role](#contract-term-roles), or null for none |
 | `published_at` | null while a draft. Setting it is the last permitted write, and the same statement stores the anchor-resolved field set |
 
 `TemplateVersion::snapshotForEnvelope()` returns all of it in one array, and the Signing
@@ -207,6 +208,63 @@ anything else is a 422. Once published, the recorded version is fixed, and an ag
 created from a version whose notice the release no longer shows (`consent_policy_outdated`):
 publish a new version.
 
+### Contract term roles
+
+A field can say which contract term its value is (issue #230): when an agreement sent from the
+version is signed, the Contracts module records that field's value as the term
+([`docs/contracts/README.md`](../contracts/README.md#terms-from-signed-field-values)). The roles
+and the field type each needs (`App\Domain\Preparation\Templates\TermRole`):
+
+| Role | Field type |
+|---|---|
+| `effective_date`, `term_end`, `termination_effective_date` | `agreement_date` |
+| `auto_renew` | `checkbox` |
+| `renewal_term_months`, `notice_period_days` | `text` (read as a whole number) |
+
+`signing_date` and `approval_date` carry none: the service fills them from its clock and never
+stores them as values. A field carries at most one role, and a role is held by at most one field.
+
+They are stored **beside** the field schema, in `term_roles`, not in it. The field schema is a
+published, versioned, digest-bound contract mirrored by the editor's validator; a role is not
+part of where a field is or who fills it, and adding it there would have meant a schema version
+for something no signer sees. They are still part of the version: `term_roles` is sent with
+`field_schema` on create and PATCH, validated against the field set the version will have,
+frozen on publish, and copied into every envelope created from the version
+(`snapshotForEnvelope()['field_term_roles']`).
+
+On `PATCH`:
+
+- `term_roles` absent leaves the roles alone. If `field_schema` changes in the same request, a
+  role whose field is gone or can no longer carry it is dropped, and the audit event names it in
+  `term_roles_dropped`.
+- `term_roles: null` or `{}` clears them.
+- An object replaces them.
+
+A rejection is a 422 in the same two shapes as a field schema rejection, keyed
+`term_roles.<field id>`, with nothing saved:
+
+```json
+{
+  "message": "The term roles were rejected. Nothing was saved.",
+  "errors": { "term_roles.notes": ["..."] },
+  "term_role_errors": [
+    { "field_id": "notes", "code": "term_role_field_type", "message": "..." }
+  ]
+}
+```
+
+| Code | When |
+|---|---|
+| `invalid_term_roles` | `term_roles` is not an object of field id to role |
+| `unknown_field` | the field id is not in the field set |
+| `unknown_term_role` | the role is not one of the six above |
+| `term_role_field_type` | the field's type cannot carry the role |
+| `duplicate_term_role` | a second field carries a role another already has |
+
+The editor offers a *Contract term* select only on a field whose type can carry one, listing
+only those roles ([editor.md](editor.md)). The Firma-compatible facade neither shows nor accepts
+term roles.
+
 ## Aliases: imported-provider ids stay separate from native ids
 
 HANDOFF §6 requires native ids and imported-provider aliases to be separate fields, and §2
@@ -269,6 +327,7 @@ has to be *the bytes*, and a representation is allowed to grow a field.
 | Situation | Status |
 |---|---|
 | invalid field schema | 422, with `field_schema_errors` |
+| invalid term roles | 422, with `term_role_errors` |
 | an anchor that cannot be resolved, on publish | 422, in the same `field_schema_errors` shape |
 | the revision's bytes cannot be read, on publish | 503 `anchor_document_unavailable`, retryable |
 | anchor resolution contradicted its own request, on publish | 500 `anchor_resolution_defect` |
@@ -331,6 +390,8 @@ so the trail cannot disagree with the data:
 something. It lists the fields whose rectangle it wrote, and any whose optional anchor was absent,
 with `omissions_applied: false`: publishing reports an absence rather than acting on it
 ([anchors.md](anchors.md)).
+
+The drafted, updated and published events carry the version's `term_roles`.
 
 A no-op — a PATCH that changes nothing, retiring a template that is already retired — writes
 neither a row nor an event.

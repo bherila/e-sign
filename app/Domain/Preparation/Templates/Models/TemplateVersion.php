@@ -11,6 +11,7 @@ use App\Domain\Preparation\Schema\FieldSchemaDocument;
 use App\Domain\Preparation\Templates\PublishedVersionIsImmutableException;
 use App\Domain\Preparation\Templates\RenderSettings;
 use App\Domain\Preparation\Templates\TemplateStateException;
+use App\Domain\Preparation\Templates\TermRoles;
 use App\Models\User;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
@@ -55,6 +56,7 @@ use Illuminate\Support\Str;
  * @property list<array<string, mixed>> $recipients
  * @property string $consent_policy_version
  * @property array<string, mixed> $render_settings
+ * @property array<string, string>|null $term_roles Field id to term role (issue #230); null for none.
  * @property CarbonInterface|null $published_at
  * @property int|null $created_by
  */
@@ -72,6 +74,7 @@ class TemplateVersion extends Model
         'recipients',
         'consent_policy_version',
         'render_settings',
+        'term_roles',
         'published_at',
         'created_by',
     ];
@@ -83,6 +86,7 @@ class TemplateVersion extends Model
             'field_schema' => 'array',
             'recipients' => 'array',
             'render_settings' => 'array',
+            'term_roles' => 'array',
             'published_at' => 'datetime',
             'created_at' => 'datetime',
         ];
@@ -183,6 +187,12 @@ class TemplateVersion extends Model
         return RenderSettings::fromArray($this->render_settings);
     }
 
+    /** Which field's value is which contract term (issue #230). */
+    public function termRoles(): TermRoles
+    {
+        return TermRoles::fromStored($this->term_roles);
+    }
+
     /**
      * The members of a document set of two or more, in order (issue #163). Empty for a
      * single-document version, whose set is {@see DocumentRevision()} alone.
@@ -263,6 +273,7 @@ class TemplateVersion extends Model
      *     recipients: list<array<string, mixed>>,
      *     consent_policy_version: string,
      *     render_settings: array<string, mixed>,
+     *     field_term_roles: array<string, string>,
      *     published_at: string,
      * }
      *
@@ -309,6 +320,9 @@ class TemplateVersion extends Model
             'recipients' => $this->recipients,
             'consent_policy_version' => $this->consent_policy_version,
             'render_settings' => $this->renderSettings()->toArray(),
+            // Which field's value is which contract term (issue #230). Part of the version, so
+            // the envelope copies it like the field set it describes.
+            'field_term_roles' => $this->termRoles()->toArray(),
             'published_at' => (string) $this->published_at?->toIso8601String(),
         ];
     }

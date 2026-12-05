@@ -123,6 +123,10 @@ class ContractResource extends JsonResource
                 'field' => $entry->field,
                 'value' => $field?->present($entry->value) ?? $entry->value,
                 'note' => $entry->note,
+                // `field_value` when read from a signed agreement's field through its term role
+                // (issue #230), with the field it came from; null for a value somebody gave.
+                'source' => $entry->source,
+                'source_field_id' => $entry->source_field_id,
                 'set_at' => $entry->set_at->toIso8601String(),
                 'set_by' => ['type' => $entry->set_by_type, 'label' => $entry->set_by_label],
             ];

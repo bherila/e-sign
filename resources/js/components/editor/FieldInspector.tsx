@@ -15,6 +15,7 @@ import {
 import type { FieldPatch } from "./editorReducer";
 import { EditorSelect } from "./EditorSelect";
 import { NumberInput } from "./NumberInput";
+import { isTermRole, type TermRole, termRoleLabel, type TermRoles, termRolesFor } from "./termRoles";
 
 /**
  * Everything about the selected field, in native units.
@@ -38,6 +39,12 @@ export interface FieldInspectorProps {
   onPatch: (fieldId: string, patch: FieldPatch) => void;
   onDuplicate: (fieldId: string) => void;
   onDelete: (fieldId: string) => void;
+  /**
+   * Every field's contract term role (issue #230), by field id, as the editor holds them. Absent:
+   * the "Contract term" select is not shown at all.
+   */
+  termRoles?: TermRoles;
+  onTermRoleChange?: (fieldId: string, role: TermRole | null) => void;
 }
 
 export function FieldInspector({
@@ -49,6 +56,8 @@ export function FieldInspector({
   onPatch,
   onDuplicate,
   onDelete,
+  termRoles,
+  onTermRoleChange,
 }: FieldInspectorProps) {
   if (field === null) {
     return (
@@ -216,6 +225,16 @@ export function FieldInspector({
         </p>
       </div>
 
+      {termRoles !== undefined && onTermRoleChange !== undefined ? (
+        <ContractTermSelect
+          document={document}
+          field={field}
+          roles={termRoles}
+          readOnly={readOnly}
+          onChange={(role) => onTermRoleChange(field.id, role)}
+        />
+      ) : null}
+
       {field.anchor === undefined ? null : (
         <div className="rounded-md border p-2 text-xs">
           <p className="font-medium">Anchor placement</p>
@@ -284,4 +303,67 @@ function typeOptionsFor(
   const types = allowed.includes(field.type) ? allowed : [field.type, ...allowed];
 
   return types.map((type) => ({ value: type, label: fieldTypeLabel(type) }));
+}
+
+/**
+ * "Contract term": which contract term this field's value becomes once the agreement is signed
+ * (issue #230). Shown only for a type that can carry one — a date a party enters, a checkbox, or
+ * free text read as a whole number — and offering only the roles that type can carry. A role is
+ * held by one field at a time, so choosing one another field holds moves it here, and the option
+ * says so.
+ */
+function ContractTermSelect({
+  document,
+  field,
+  roles,
+  readOnly,
+  onChange,
+}: {
+  document: FieldSchemaDocument;
+  field: FieldDefinition;
+  roles: TermRoles;
+  readOnly: boolean;
+  onChange: (role: TermRole | null) => void;
+}) {
+  const available = termRolesFor(field.type);
+
+  if (available.length === 0) {
+    return null;
+  }
+
+  const current = roles[field.id];
+  const value = current !== undefined && available.includes(current) ? current : "";
+  const present = new Set(document.fields.map((candidate) => candidate.id));
+  const holders = new Map<TermRole, string>();
+
+  for (const [fieldId, role] of Object.entries(roles)) {
+    if (fieldId !== field.id && present.has(fieldId)) {
+      holders.set(role, fieldId);
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-1">
+      <EditorSelect
+        label="Contract term"
+        value={value}
+        options={[
+          { value: "", label: "None" },
+          ...available.map((role) => ({
+            value: role,
+            label: holders.has(role)
+              ? `${termRoleLabel(role)} (moves from ${holders.get(role)})`
+              : termRoleLabel(role),
+          })),
+        ]}
+        disabled={readOnly}
+        onValueChange={(next) => onChange(isTermRole(next) ? next : null)}
+      />
+      <p className="text-muted-foreground text-xs">
+        When an agreement sent from this template is signed, the value in this field is recorded as
+        this term of its contract. A value that cannot be read is skipped and noted in the
+        contract&apos;s history; it never holds up the agreement.
+      </p>
+    </div>
+  );
 }

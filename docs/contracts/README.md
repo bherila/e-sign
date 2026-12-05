@@ -158,7 +158,8 @@ Terms are set on one instrument at a time, with a reason:
   `contracts:write`, body `{"terms": {...}, "note": "..."}`. Only the fields sent change. See
   [`docs/api/native-v1.md`](../api/native-v1.md#recording-contract-terms).
 
-Both call `TermsRecorder`, which is also the seam import and the amendment flows will use. In one
+Both call `TermsRecorder`, which is also the seam import, the amendment flows and
+[terms from signed field values](#terms-from-signed-field-values) use. In one
 transaction, under the contract's row lock, it:
 
 1. validates each value (`TermField::normalise`), and refuses `termination_effective_date`
@@ -270,6 +271,69 @@ An envelope [sent against a contract](#sending-against-a-contract) is the except
 recorder attaches it to that contract instead of starting one.
 
 The safety net is the backfill.
+
+## Terms from signed field values
+
+A template can say which of its fields carry contract terms. Each field takes at most one **term
+role**, and each role is held by at most one field of a version:
+
+| Role | Field type | Read as |
+|---|---|---|
+| `effective_date` | `agreement_date` | The `YYYY-MM-DD` the party entered. |
+| `term_end` | `agreement_date` | The same. |
+| `termination_effective_date` | `agreement_date` | The same. Recorded only on a `termination` instrument. |
+| `auto_renew` | `checkbox` | Ticked or not, as submitted. |
+| `renewal_term_months` | `text` | A whole number, optionally followed by `month`/`months`: `12`, `12 months`. |
+| `notice_period_days` | `text` | A whole number, optionally followed by `day`/`days`: `30`, `30 days`. |
+
+`signing_date` and `approval_date` fields cannot carry a role: the service fills them from its
+own clock and never stores them as values. The schema has no number type, so the two counts are
+read from a text field. The role names are the term field names, so a role maps onto the term of
+the same name.
+
+**Where it is kept.** The roles are not part of the field schema document — that document is
+digest-bound, versioned and mirrored by the editor's own validator. A template version stores
+them beside it, as `term_roles` (field id to role); publishing freezes them with the rest of the
+version. An envelope created from the version copies them into its own `field_term_roles`,
+which never changes after, so editing the template later changes nothing about agreements already
+sent. Preparation owns the vocabulary (`TermRole`); Signing only carries the copy; neither knows
+contracts exist. See [`docs/preparation/templates.md`](../preparation/templates.md#contract-term-roles)
+for setting them and the errors.
+
+**When they are read.** In the recorder's transaction, right after the envelope's instrument is
+attached — as an original, to the contract it was [sent against](#sending-against-a-contract), or
+to a contract of its own when the link fell back — the values are recorded on the new instrument
+through `TermsRecorder::set()`, as one change, with the note *From signed field values.* and the
+recorder's actor. Each row keeps `source = field_value` and the field it came from
+(`source_field_id`). Status and history flags are then refreshed as for any other terms. Because
+they belong to the new instrument, a later instrument's values override earlier ones field by
+field, exactly like terms set by hand.
+
+**Never blocking.** A value that cannot be recorded never keeps the document out. It is skipped,
+the rest are recorded, and one `contracts.envelope_terms_not_applied` event lists each skipped
+term with its field and reason:
+
+| Reason | When |
+|---|---|
+| `no_value` | The field holds nothing: an optional field left empty, or a checkbox nobody submitted. |
+| `unreadable` | The value does not read as the term, e.g. `about a year` for a renewal term. |
+| `field_absent` | The envelope's field set has no such field of a type that can carry the role. |
+| `explicit_input` | The sender stated an effective date when sending against the contract (below). |
+| `refused` | `TermsRecorder` refused it, e.g. a term end before the effective date, or a termination date on anything but a termination. |
+
+When `TermsRecorder` refuses the set, the terms it names are dropped and the rest retried, so one
+bad value does not lose the others.
+
+**Explicit input wins.** The only term a sender can state when sending is the effective date on
+the link to a contract. When they did, a field with the `effective_date` or
+`termination_effective_date` role is skipped as `explicit_input`, and the sender's date is what
+is recorded (as the instrument's effective date and, on a termination, its
+`termination_effective_date`). A termination sent without a date takes its date from the field.
+Terms recorded by hand afterwards are later rows and win as always.
+
+**The backfill** records through the same recorder, so an envelope that carries roles gets its
+terms when the backfill attaches it. Envelopes created before roles existed carry none, and for
+them nothing changes.
 
 ## The backfill
 
@@ -461,6 +525,10 @@ of its own.
   the contract's terms make that date impossible by then (before the contract took effect),
   the document is still attached, the term is not, and `contracts.envelope_terms_not_applied`
   says so in the history; record the date by hand.
+- **Terms from its fields.** An envelope sent from a template with term roles records them on
+  the new instrument, overriding the contract's earlier terms field by field; an effective date
+  given when sending wins over the fields. See
+  [Terms from signed field values](#terms-from-signed-field-values).
 - **Legal hold** does not keep a signed document out: holding a contract preserves it, and the
   new instrument is preserved with it.
 - **If the contract is gone.** Contracts are never deleted and never change workspace, but the
@@ -520,7 +588,7 @@ contract page for every role: every change, oldest first, paged by cursor like e
 
 It is read from the audit trail, not kept a second time: contract created; each document
 signed here, imported or recorded; agreements prepared against the contract and withdrawn;
-terms set; a termination date that could not be applied; status changed; flags raised and
+terms set, by hand or from signed field values; terms that could not be applied; status changed; flags raised and
 cleared; documents moved out and in; legal hold placed and released. Each entry has a `type`,
 `at`, the actor's kind and label, a one-line `summary` and the machine-readable `details`.
 
@@ -569,15 +637,16 @@ existed.
 ## Where to see them
 
 - **Web:** *Contracts* in the workspace navigation, for every role (the auditor included):
-  `/workspaces/{workspace}/contracts` lists them, newest first, with status chips, an
-  *Expiring soon* chip, and counterparty and reference search; each row shows the next date
-  that matters. The detail page shows the status, the effective terms and which document set
-  each, what happens next (the term end, notice deadline or termination), the counterparties,
-  each document with a link to the agreement that executed it — or, for an imported one, its
-  label, verification state and a download of the PDF as received; for a recorded notice, its
-  label, reason and letter — the term history, and the contract's history. Someone who may
-  write contracts also sees *Send an agreement against this contract*, *Record a notice*, and
-  *Move* beside each document.
+  `/workspaces/{workspace}/contracts` lists them, newest first, with status chips, an *Expiring
+  soon* chip, and counterparty and reference search; each row shows the next date that matters.
+  The detail page shows the status, the effective terms and which document set each (and, for a
+  term read from the agreement's fields, *from signed field values*), what happens next (the
+  term end, notice deadline or termination), the counterparties, each document with a link to
+  the agreement that executed it — or, for an imported one, its label, verification state and a
+  download of the PDF as received; for a recorded notice, its label, reason and letter — the
+  term history (naming the field a value came from), and the contract's history. Someone who
+  may write contracts also sees *Send an agreement against this contract*, *Record a notice*,
+  and *Move* beside each document.
 - **API:** `GET /api/v1/contracts` (with `?expiring_before=YYYY-MM-DD`),
   `GET /api/v1/contracts/{contract}`, `GET /api/v1/contracts/{contract}/history` and
   `GET /api/v1/contracts/{contract}/instruments/{instrument}/document`, scope `contracts:read`;
@@ -587,17 +656,12 @@ existed.
 `expiring_before=D` lists contracts not yet ended whose `ends_on` is on or before D, or whose
 notice deadline falls between today and D: everything that needs a decision by then.
 
-## What comes next
-
-The record, terms, import and changes are four of five pieces. The seam the last builds on:
-
-| Piece | Builds on |
-|---|---|
-| Template field term roles | Reads values from the completed envelope when the recorder attaches it — as an original, or to the contract it was sent against — and records them through `TermsRecorder::set()`. |
-
-Not yet done: pruning upload-first uploads that were never used, covering imported documents
-in `esign:artifacts:verify`, and a status of its own for a contract left with no documents.
-
 Writing a contract is for owners, admins and senders (`manageContracts` on the web,
 `contracts:write` on the API); the auditor stays read-only. Recording terms, importing,
 sending against a contract, recording a notice and moving a document are such writes.
+
+## Not yet done
+
+- Pruning upload-first uploads that were never used.
+- Covering imported documents in `esign:artifacts:verify`.
+- A status of its own for a contract left with no documents.

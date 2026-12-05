@@ -24,6 +24,8 @@ interface TemplateDetailProps {
 interface VersionDetail extends TemplateVersionSummary {
   field_schema: FieldSchemaDocument;
   documents?: { position: number; document_id: string | null; title: string; page_count: number }[];
+  /** Field id to contract term role (issue #230); `{}` when none. */
+  term_roles?: Record<string, string>;
 }
 
 const DESIGNATION_WORDS: Record<string, string> = { signer: 'acts', approver: 'approves', cc: 'gets a copy' };
@@ -154,6 +156,8 @@ export default function TemplateDetail({ page }: TemplateDetailProps) {
         document_id: first,
         ...(rest.length > 0 ? { additional_document_ids: rest } : {}),
         field_schema: detail.field_schema,
+        // The next version starts with the roles this one has, like its fields.
+        term_roles: detail.term_roles ?? {},
       }),
     );
 

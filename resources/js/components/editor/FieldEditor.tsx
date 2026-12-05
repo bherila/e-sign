@@ -31,6 +31,7 @@ import { type PageGeometry, pageSizesOf, PageTransform, parsePageGeometry } from
 import type { LoadedPdf } from "./pdfjs";
 import { recipientColors } from "./recipientColors";
 import { RecipientLegend } from "./RecipientLegend";
+import { effectiveTermRoles, parseTermRoles, sameTermRoles, type TermRoles, withTermRole } from "./termRoles";
 import type { EditorPayload } from "./types";
 import { useDevicePixelRatio } from "./useDevicePixelRatio";
 import { ValidationPanel } from "./ValidationPanel";
@@ -129,6 +130,13 @@ function LoadedFieldEditor({ payload, initial, pages }: LoadedFieldEditorProps) 
   const [serverMessage, setServerMessage] = useState<string | null>(null);
   const [serverIssues, setServerIssues] = useState<ServerIssue[]>([]);
   const [conflict, setConflict] = useState<string | null>(null);
+  // Contract term roles (issue #230): kept beside the reducer's document rather than in it, as the
+  // server keeps them beside the field schema. A role whose field is deleted stays here, so undo
+  // brings it back; only the roles of fields that can still carry them are saved.
+  const [termRoles, setTermRoles] = useState<TermRoles>(() => parseTermRoles(payload.term_roles));
+  const [savedTermRoles, setSavedTermRoles] = useState<TermRoles>(() =>
+    effectiveTermRoles(initial, parseTermRoles(payload.term_roles)),
+  );
   const [preferredNewFieldType, setNewFieldType] = useState<FieldType>("signature");
   const [newFieldRecipient, setNewFieldRecipient] = useState(
     () => fieldOwners(initial)[0]?.id ?? "",
@@ -155,7 +163,11 @@ function LoadedFieldEditor({ payload, initial, pages }: LoadedFieldEditorProps) 
   const readOnly = payload.read_only;
   const pageSizes = useMemo<PageSize[]>(() => pageSizesOf(pages), [pages]);
   const pageCount = pages.length;
-  const dirty = useMemo(() => isDirty(state), [state]);
+  const effectiveRoles = useMemo(() => effectiveTermRoles(state.document, termRoles), [state.document, termRoles]);
+  const dirty = useMemo(
+    () => isDirty(state) || !sameTermRoles(effectiveRoles, savedTermRoles),
+    [state, effectiveRoles, savedTermRoles],
+  );
 
   const colors = useMemo(
     () => recipientColors(state.document.recipients.map((recipient) => recipient.id)),
@@ -346,7 +358,8 @@ function LoadedFieldEditor({ payload, initial, pages }: LoadedFieldEditorProps) 
       }
 
       const sent = serializeFieldSchema(state.document);
-      const outcome = await saveFieldSchema(payload.urls.save, payload.csrf_token, state.document);
+      const sentRoles = effectiveRoles;
+      const outcome = await saveFieldSchema(payload.urls.save, payload.csrf_token, state.document, sentRoles);
 
       if (outcome.status !== "saved") {
         setSaving(false);
@@ -355,6 +368,7 @@ function LoadedFieldEditor({ payload, initial, pages }: LoadedFieldEditorProps) 
       switch (outcome.status) {
         case "saved": {
           setSavedSha(outcome.version.fieldSchemaSha256);
+          setSavedTermRoles(sentRoles);
 
           // What the server stored is what was sent, unless the document carried a 1.0 value the
           // server rounds (#105): then it is read back. Either way the reducer replaces the
@@ -384,7 +398,16 @@ function LoadedFieldEditor({ payload, initial, pages }: LoadedFieldEditorProps) 
           break;
       }
     },
-    [payload.urls.version, payload.urls.save, payload.urls.schema, payload.csrf_token, savedSha, state.document, pageSizes],
+    [
+      payload.urls.version,
+      payload.urls.save,
+      payload.urls.schema,
+      payload.csrf_token,
+      savedSha,
+      state.document,
+      pageSizes,
+      effectiveRoles,
+    ],
   );
 
   const reloadFromServer = useCallback(async () => {
@@ -666,6 +689,8 @@ function LoadedFieldEditor({ payload, initial, pages }: LoadedFieldEditorProps) 
             onPatch={(fieldId, patch) => dispatch({ type: "update_field", id: fieldId, patch })}
             onDuplicate={(fieldId) => dispatch({ type: "duplicate_field", id: fieldId })}
             onDelete={(fieldId) => dispatch({ type: "delete_field", id: fieldId })}
+            termRoles={termRoles}
+            onTermRoleChange={(fieldId, role) => setTermRoles((current) => withTermRole(current, fieldId, role))}
           />
 
           <RecipientLegend

@@ -111,6 +111,7 @@ final readonly class EnvelopeFactory
                 'state' => EnvelopeState::Draft,
                 'version' => 1,
                 'expiration_hours' => $snapshot->expirationHours,
+                'field_term_roles' => $snapshot->fieldTermRoles->toStored(),
                 'created_by' => $createdBy?->getKey(),
             ]);
 

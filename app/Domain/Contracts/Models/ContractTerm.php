@@ -27,6 +27,8 @@ use RuntimeException;
  * @property string $field
  * @property string|null $value
  * @property string|null $note
+ * @property string|null $source {@see self::SOURCE_FIELD_VALUE}, or null for a value given by a person or an import.
+ * @property string|null $source_field_id The envelope field the value was read from.
  * @property string $set_by_type
  * @property string|null $set_by_id
  * @property string|null $set_by_label
@@ -37,6 +39,9 @@ class ContractTerm extends Model
 {
     public const UPDATED_AT = null;
 
+    /** Read from a signed envelope's field through the field's term role (issue #230). */
+    public const SOURCE_FIELD_VALUE = 'field_value';
+
     protected $fillable = [
         'contract_id',
         'instrument_id',
@@ -44,6 +49,8 @@ class ContractTerm extends Model
         'field',
         'value',
         'note',
+        'source',
+        'source_field_id',
         'set_by_type',
         'set_by_id',
         'set_by_label',

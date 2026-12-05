@@ -250,6 +250,18 @@ returned whole and still carry `meta.next_cursor: null`, so one paging loop work
 | `DELETE` | `/webhooks/endpoints/{endpoint}` | `webhooks:manage` | Retires it; the row is kept. |
 | `POST` | `/webhooks/endpoints/{endpoint}/rotate-secret` | `webhooks:manage` | Returns the new secret **once**. |
 
+### Templates
+
+`GET /templates` and `GET /templates/{template}` show published versions only, each with its
+`id`, `version`, `published_at`, the `document` it copies, `field_schema_sha256`,
+`consent_policy_version`, the `recipients` to address, and `term_roles`: field id to the
+contract term that field's value becomes when an envelope sent from the version completes
+(`effective_date`, `term_end`, `auto_renew`, `renewal_term_months`, `notice_period_days`,
+`termination_effective_date`), `{}` when none. Roles are set on a draft in the workspace (the
+template editor, or `term_roles` on the template version endpoint) and frozen when it is
+published; this API does not write templates. See
+[docs/contracts/README.md](../contracts/README.md#terms-from-signed-field-values).
+
 ### Listing envelopes
 
 ```http
@@ -307,7 +319,9 @@ service refuses a decline as well as hiding the button; only the sender can then
 agreement, by cancelling it.
 
 An envelope **copies** its source. A template edited tomorrow cannot change an agreement that
-is already out for signature.
+is already out for signature. That includes the version's `term_roles`: an envelope from a
+template records those fields' values as contract terms when it completes. An envelope from a
+document has none.
 
 Creation does not send. The envelope is a draft until you call `send`.
 
@@ -342,7 +356,10 @@ POST /api/v1/envelopes
 - When it completes, the envelope is attached to the contract in date order. A `termination`
   sent with an `effective_date` also records the contract's `termination_effective_date`, so
   its status follows at once. If the contract were no longer in the workspace by then, the
-  envelope starts a contract of its own, flagged, and the history says why. See
+  envelope starts a contract of its own, flagged, and the history says why.
+- An envelope from a template with `term_roles` records those values on its new instrument,
+  overriding the contract's earlier terms field by field. An `effective_date` given here wins:
+  fields with the `effective_date` or `termination_effective_date` role are then skipped. See
   [docs/contracts/README.md](../contracts/README.md#sending-against-a-contract).
 
 ### Sending
@@ -473,6 +490,9 @@ effective value and the `instrument_id` that set it — `term_history`, every en
 recorded, oldest first, and each instrument's own `terms`. The rules are in
 [docs/contracts/README.md](../contracts/README.md#how-status-is-derived).
 
+A `term_history` entry read from a signed agreement's fields has `source: "field_value"` and
+the `source_field_id` it came from; `source` is null for a term recorded any other way.
+
 `flags` lists what about a contract's history needs a person's attention, with the reason, and
 `legal_hold` says whether a hold covers the contract and every document in it. Treat a status,
 kind, source or flag you do not recognise as informational: the vocabulary grows as the history
@@ -490,6 +510,11 @@ agreement prepared against it), `envelope_link_fell_back`, `terms_changed`,
 `terms_not_applied`, `status_changed`, `flags_changed`, `instrument_moved_out`,
 `instrument_moved_in`, `legal_hold_placed` and `legal_hold_released`. Each entry has `type`,
 `at`, `actor` (`type` and `label`), a one-line `summary`, and `details`. New types may appear.
+
+A `terms_not_applied` entry from signed field values has `details.source: "field_values"` and
+`details.skipped`: each term not recorded, with its `term`, `field_id`, a `reason` (`no_value`,
+`unreadable`, `field_absent`, `explicit_input` or `refused`) and a `message`. The agreement is
+attached all the same.
 
 ### Recording contract terms
 

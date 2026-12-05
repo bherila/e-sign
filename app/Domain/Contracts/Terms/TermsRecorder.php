@@ -59,6 +59,10 @@ final readonly class TermsRecorder
 
     /**
      * @param  array<string, mixed>  $changes  Keyed by {@see TermField} value; null is a value.
+     * @param  array<string, string>  $fromFields  For values read from a signed envelope's fields
+     *                                             (issue #230): the field each came from, keyed by
+     *                                             {@see TermField} value. Those entries are stored
+     *                                             with source {@see ContractTerm::SOURCE_FIELD_VALUE}.
      *
      * @throws InvalidContractTerms
      * @throws ContractChangeRefused `instrument_moved` when the instrument left the contract it was found in.
@@ -69,11 +73,12 @@ final readonly class TermsRecorder
         ?string $note,
         AuditActor $actor,
         ?TermDate $today = null,
+        array $fromFields = [],
     ): TermsChange {
         $normalised = $this->normalise($instrument, $changes);
         $note = self::cleanNote($note);
 
-        return $this->db->transaction(function () use ($instrument, $normalised, $note, $actor, $today): TermsChange {
+        return $this->db->transaction(function () use ($instrument, $normalised, $note, $actor, $today, $fromFields): TermsChange {
             // The contract first, then the instrument: the order every writer of a contract's
             // instruments takes them in ({@see \App\Domain\Contracts\Lifecycle\InstrumentMover}
             // locks both contracts, then the instrument). A move in progress holds the contract,
@@ -136,6 +141,8 @@ final readonly class TermsRecorder
                     'field' => $field,
                     'value' => $change['to'],
                     'note' => $note,
+                    'source' => isset($fromFields[$field]) ? ContractTerm::SOURCE_FIELD_VALUE : null,
+                    'source_field_id' => $fromFields[$field] ?? null,
                     'set_by_type' => $actor->type,
                     'set_by_id' => $actor->id,
                     'set_by_label' => $actor->label,
@@ -154,6 +161,10 @@ final readonly class TermsRecorder
                     'to' => $change['to'],
                 ], $applied),
                 'note' => $note,
+                ...(array_intersect_key($fromFields, $applied) !== [] ? [
+                    'source' => ContractTerm::SOURCE_FIELD_VALUE,
+                    'fields' => array_intersect_key($fromFields, $applied),
+                ] : []),
             ]);
 
             // A term can make a history impossible (a termination's date moving before an

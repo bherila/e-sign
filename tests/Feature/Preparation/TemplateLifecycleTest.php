@@ -285,6 +285,7 @@ class TemplateLifecycleTest extends TestCase
             'recipients',
             'consent_policy_version',
             'render_settings',
+            'field_term_roles',
             'published_at',
         ], array_keys($snapshot), 'The snapshot shape is what the Signing module copies; adding a key is a deliberate change.');
 
@@ -298,6 +299,7 @@ class TemplateLifecycleTest extends TestCase
         $this->assertSame(ConsentPolicy::VERSION, $snapshot['consent_policy_version']);
         $this->assertSame('us', $snapshot['render_settings']['date_format']);
         $this->assertSame('America/New_York', $snapshot['render_settings']['timezone']);
+        $this->assertSame([], $snapshot['field_term_roles'], 'A version without term roles copies none.');
         $this->assertNotNull($snapshot['published_at']);
 
         // The field set is the canonical document with its anchors resolved, and the digest is the

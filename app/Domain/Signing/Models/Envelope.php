@@ -10,6 +10,7 @@ use App\Domain\Identity\Models\Workspace;
 use App\Domain\Preparation\Documents\DocumentSet;
 use App\Domain\Preparation\Documents\Models\DocumentRevision;
 use App\Domain\Preparation\Schema\FieldSchemaDocument;
+use App\Domain\Preparation\Templates\TermRoles;
 use App\Domain\Signing\Envelopes\EnvelopeState;
 use App\Domain\Signing\Envelopes\EnvelopeStateMachine;
 use App\Domain\Signing\Envelopes\SigningMode;
@@ -62,6 +63,7 @@ use RuntimeException;
  * @property string $field_schema_sha256
  * @property list<array<string, mixed>>|null $omitted_anchor_fields
  * @property array<string, mixed> $render_settings
+ * @property array<string, string>|null $field_term_roles Copied from the template version (issue #230).
  * @property string $consent_policy_version
  * @property bool|null $require_otp
  * @property bool|null $allow_decline
@@ -119,6 +121,7 @@ class Envelope extends Model
         'render_settings',
         'consent_policy_version',
         'source_template_version_id',
+        'field_term_roles',
     ];
 
     protected $fillable = [
@@ -132,6 +135,7 @@ class Envelope extends Model
         'omitted_anchor_fields',
         'render_settings',
         'consent_policy_version',
+        'field_term_roles',
         // Nullable, and null means "inherit the workspace, then the deployment default"
         // rather than false. Deliberately not a snapshot column: how a guest was let in is
         // not part of what they agreed to, and the check actually applied is recorded on the
@@ -164,6 +168,7 @@ class Envelope extends Model
             'field_schema' => 'array',
             'omitted_anchor_fields' => 'array',
             'render_settings' => 'array',
+            'field_term_roles' => 'array',
             'assurance_level' => AssuranceLevel::class,
             'signing_mode' => SigningMode::class,
             'state' => EnvelopeState::class,
@@ -309,6 +314,16 @@ class Envelope extends Model
     public function fieldSchema(): FieldSchemaDocument
     {
         return $this->decodedSchema ??= FieldSchemaDocument::fromArray($this->field_schema);
+    }
+
+    /**
+     * Which field's value is which contract term, as copied from the template version the
+     * envelope was created from (issue #230). Empty for an envelope with none, which is every
+     * envelope not created from a version that has roles.
+     */
+    public function fieldTermRoles(): TermRoles
+    {
+        return TermRoles::fromStored($this->field_term_roles);
     }
 
     /**

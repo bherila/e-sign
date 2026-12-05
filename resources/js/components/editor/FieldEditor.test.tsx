@@ -368,3 +368,55 @@ describe("a payload that cannot be opened", () => {
     expect(screen.getByText(/\/Rotate must be a multiple of 90/)).toBeInTheDocument();
   });
 });
+
+describe("contract term roles", () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it("shows the version's roles, and saves a changed role with the field set", async () => {
+    const fetch = jest.fn(async (_url: string, init?: RequestInit) => ({
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      json: async () =>
+        init?.method === "PATCH"
+          ? { status: "draft", field_schema_sha256: "1".repeat(64) }
+          : { status: "draft", field_schema_sha256: "0".repeat(64) },
+    }));
+    globalThis.fetch = fetch as unknown as typeof globalThis.fetch;
+
+    render(
+      <FieldEditor
+        payload={payload({ term_roles: { counterparty_notes: "notice_period_days", agreement_effective_date: "term_end" } })}
+      />,
+    );
+
+    fireEvent.focus(screen.getByRole("button", { name: /Example Counterparty: agreement_date/ }));
+
+    const select = screen.getByLabelText("Contract term");
+    expect(select).toHaveValue("term_end");
+    expect(screen.getByRole("button", { name: /Save/ })).toBeDisabled();
+
+    fireEvent.change(select, { target: { value: "effective_date" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save/ }));
+
+    await waitFor(() => expect(fetch.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(true));
+
+    const [, init] = fetch.mock.calls.find(([, call]) => call?.method === "PATCH")!;
+    const body = JSON.parse(init?.body as string) as { term_roles: unknown };
+
+    expect(body.term_roles).toEqual({ counterparty_notes: "notice_period_days", agreement_effective_date: "effective_date" });
+    await waitFor(() => expect(screen.getByRole("button", { name: /Save/ })).toBeDisabled());
+  });
+
+  it("offers no contract term for a signature", () => {
+    render(<FieldEditor payload={payload()} />);
+
+    fireEvent.focus(screen.getByRole("button", { name: /Example Buyer: signature, Buyer signature/ }));
+
+    expect(screen.queryByLabelText("Contract term")).toBeNull();
+  });
+});

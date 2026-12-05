@@ -99,6 +99,44 @@ describe('ContractDetail', () => {
     expect(within(history).getByText('Notice period: 60 days')).toBeInTheDocument();
   });
 
+  it('says which terms were read from signed field values, and from which field', () => {
+    render(
+      <ContractDetail
+        payload={withTerms({
+          term_history: [
+            {
+              id: 'T1',
+              change_id: 'CH1',
+              instrument_id: 'I1',
+              instrument_kind: 'original',
+              instrument_sequence: 1,
+              field: 'notice_period_days',
+              value: 60,
+              note: 'From signed field values.',
+              set_at: '2026-11-04T10:00:00Z',
+              set_by: { type: 'system', label: 'contracts.completion' },
+              source: 'field_value',
+              source_field_id: 'notice_days',
+            },
+          ],
+        })}
+      />,
+    );
+
+    const terms = screen.getByRole('region', { name: 'Terms' });
+    expect(within(terms).getAllByText(/, from signed field values/)).toHaveLength(1);
+
+    const history = screen.getByRole('region', { name: 'Term history' });
+    expect(within(history).getByText(/\(from field notice_days\)/)).toBeInTheDocument();
+  });
+
+  it('does not credit signed field values with a term entered by hand', () => {
+    render(<ContractDetail payload={withTerms()} />);
+
+    expect(screen.queryByText(/from signed field values/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/\(from field /)).not.toBeInTheDocument();
+  });
+
   it('does not say a terminated contract renews', () => {
     render(<ContractDetail payload={withTerms({ status: 'terminated', terminates_on: '2027-03-01', ends_on: '2027-03-01' })} />);
 

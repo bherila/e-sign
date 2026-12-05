@@ -122,6 +122,8 @@ class TemplateVersionResource extends JsonResource
             'recipients' => $version->recipients,
             'consent_policy_version' => $version->consent_policy_version,
             'render_settings' => $version->render_settings,
+            // Field id to contract term role (issue #230); `{}` when none.
+            'term_roles' => $version->termRoles()->toJson(),
             'created_by' => $version->creator === null ? null : ['name' => $version->creator->name],
             'created_at' => $version->created_at?->toIso8601String(),
         ];

@@ -15,6 +15,7 @@ use App\Domain\Contracts\Models\ContractEnvelopeLink;
 use App\Domain\Contracts\Models\ContractInstrument;
 use App\Domain\Contracts\Status\ContractStatusRefresher;
 use App\Domain\Contracts\Terms\ContractClock;
+use App\Domain\Contracts\Terms\FieldValueTerms;
 use App\Domain\Contracts\Terms\InvalidContractTerms;
 use App\Domain\Contracts\Terms\TermDate;
 use App\Domain\Contracts\Terms\TermsRecorder;
@@ -69,6 +70,16 @@ use Illuminate\Database\UniqueConstraintViolationException;
  * from its end as before; this envelope's own completion is recent, so it is kept at least as
  * long as the window.
  *
+ * ## Terms from signed field values
+ *
+ * An envelope created from a template whose fields carry term roles (issue #230) knows which
+ * field's value is which term. In the same transaction as the attachment — as an original, sent
+ * against a contract, or fallen back — those values are recorded as a term entry credited to the
+ * new instrument ({@see applyFieldTerms()}), so a later instrument's values override earlier ones
+ * field by field like any other terms. Nothing about them can stop the attachment: what cannot be
+ * recorded is skipped and audited. The backfill records through here too, and envelopes completed
+ * before roles existed carry none, so for them nothing changes.
+ *
  * If the contract is no longer in the envelope's workspace when it completes, the agreement is
  * still recorded — never dropped — as a contract of its own, with the kind it was sent as, a note
  * saying why, and a `contracts.envelope_link_fell_back` audit event; having no original, the new
@@ -84,6 +95,9 @@ final readonly class ContractRecorder
 
     public const TERMS_NOT_APPLIED = 'contracts.envelope_terms_not_applied';
 
+    /** The note on every term entry read from an envelope's fields. */
+    public const FIELD_VALUES_NOTE = 'From signed field values.';
+
     public function __construct(
         private ConnectionInterface $db,
         private AuditRecorder $audit,
@@ -92,6 +106,7 @@ final readonly class ContractRecorder
         private ContractStatusRefresher $refresher,
         private TermsRecorder $terms,
         private ContractClock $clock,
+        private FieldValueTerms $fieldTerms,
     ) {}
 
     /**
@@ -140,7 +155,17 @@ final readonly class ContractRecorder
         $link = ContractEnvelopeLink::query()->where('envelope_id', $envelope->getKey())->lockForUpdate()->first();
 
         if ($link === null) {
-            return $this->create($envelope, $actor);
+            $instrument = $this->create($envelope, $actor);
+            /** @var Contract $contract */
+            $contract = $instrument->contract;
+
+            if ($this->applyFieldTerms($envelope, $contract, $instrument, $actor, null)) {
+                $this->flags->apply($contract, $actor);
+                $this->refresher->refresh($contract, null, $actor);
+                $instrument->setRelation('contract', $contract->refresh());
+            }
+
+            return $instrument;
         }
 
         $contract = Contract::query()
@@ -214,6 +239,8 @@ final readonly class ContractRecorder
             }
         }
 
+        $this->applyFieldTerms($envelope, $contract, $instrument, $actor, $effective);
+
         $this->flags->apply($contract, $actor);
         $this->refresher->refresh($contract, null, $actor);
 
@@ -250,10 +277,106 @@ final readonly class ContractRecorder
             'reason' => 'contract_unavailable',
         ]);
 
+        $this->applyFieldTerms($envelope, $contract, $instrument, $actor, TermDate::tryParse($link->effectiveDate()));
+
         $this->flags->apply($contract, $actor);
         $this->refresher->refresh($contract, null, $actor);
 
         return $instrument->setRelation('contract', $contract->refresh());
+    }
+
+    /**
+     * Record the terms the envelope's fields carry through their term roles (issue #230), credited
+     * to the instrument the envelope just became. Returns whether the envelope had any roles.
+     *
+     * Never stops the attachment. A field left empty, a value that does not read as its term, and
+     * a combination {@see TermsRecorder} refuses are each skipped, the rest recorded, and one
+     * `contracts.envelope_terms_not_applied` event (with `source: field_values`) lists every term
+     * skipped, the field it came from, and why.
+     *
+     * **Explicit input wins.** When the sender gave an effective date while sending against a
+     * contract, that date is the instrument's effective date and, for a termination, its
+     * termination effective date; a field whose role says either is not recorded beside it
+     * (skipped as `explicit_input`), so the two can never disagree.
+     *
+     * A refusal names the fields at fault; those are dropped and the rest tried again, so an end
+     * before the effective date loses the end and keeps the effective date. A refusal that names
+     * only a term the fields did not carry (auto-renew without a renewal term) drops auto-renew,
+     * the term that needed it. Each round drops at least one term, so it ends.
+     */
+    private function applyFieldTerms(
+        Envelope $envelope,
+        Contract $contract,
+        ContractInstrument $instrument,
+        AuditActor $actor,
+        ?TermDate $explicitEffective,
+    ): bool {
+        $reading = $this->fieldTerms->read($envelope);
+
+        if ($reading->isEmpty()) {
+            return false;
+        }
+
+        $values = $reading->values;
+        $fields = $reading->fields;
+        $skipped = $reading->skipped;
+
+        if ($explicitEffective !== null) {
+            foreach ([TermField::EffectiveDate, TermField::TerminationEffectiveDate] as $governed) {
+                if (! array_key_exists($governed->value, $values)) {
+                    continue;
+                }
+
+                $skipped[] = FieldValueTerms::skip($governed, $fields[$governed->value], FieldValueTerms::EXPLICIT_INPUT, sprintf(
+                    'The agreement was sent with an effective date of %s, which wins over field "%s".',
+                    $explicitEffective->value,
+                    $fields[$governed->value],
+                ));
+                unset($values[$governed->value], $fields[$governed->value]);
+            }
+        }
+
+        while ($values !== []) {
+            try {
+                $this->terms->set($instrument, $values, self::FIELD_VALUES_NOTE, $actor, null, $fields);
+
+                break;
+            } catch (InvalidContractTerms $refused) {
+                $culprits = array_values(array_intersect(array_keys($refused->errors), array_keys($values)));
+
+                if ($culprits === []) {
+                    $culprits = array_key_exists(TermField::AutoRenew->value, $values) ? [TermField::AutoRenew->value] : array_keys($values);
+                }
+
+                foreach ($culprits as $term) {
+                    $reasons = $refused->errors[$term] ?? array_merge(...array_values($refused->errors));
+                    $skipped[] = FieldValueTerms::skip($term, $fields[$term], FieldValueTerms::REFUSED, implode(' ', $reasons));
+                    unset($values[$term], $fields[$term]);
+                }
+            }
+        }
+
+        if ($skipped !== []) {
+            $terms = [];
+            $errors = [];
+
+            foreach ($skipped as $skip) {
+                $terms[$skip['term']] = $skip['field_id'];
+                $errors[$skip['term']][] = $skip['message'];
+            }
+
+            $this->audit->record($actor, self::TERMS_NOT_APPLIED, $contract, [
+                'contract' => $contract->public_id,
+                'instrument' => $instrument->public_id,
+                'envelope' => $envelope->public_id,
+                'source' => 'field_values',
+                'terms' => $terms,
+                'errors' => $errors,
+                'skipped' => $skipped,
+            ]);
+        }
+
+        return true;
     }
 
     private function create(

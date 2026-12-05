@@ -110,6 +110,8 @@ class FieldEditorController extends Controller
                 'read_only_reason' => $this->readOnlyReason($request, $version),
                 'field_schema' => $version->fieldSchemaDocument()->toArray(),
                 'field_schema_sha256' => (string) $version->field_schema_sha256,
+                // Field id to contract term role (issue #230); saved beside the field set.
+                'term_roles' => $version->termRoles()->toJson(),
                 // A document set's members in order, each with its view URL and the pages it
                 // occupies (issue #163); one entry for a single document. Pages are absolute
                 // across the set, as `pages` and every field are.

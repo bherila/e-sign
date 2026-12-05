@@ -20,6 +20,10 @@ use Illuminate\Http\Resources\Json\JsonResource;
  * `recipients` is what a caller maps its own people onto when it creates an envelope: the
  * `id` here is the `recipients[].id` that `POST /envelopes` expects.
  *
+ * `term_roles` maps a field id to the contract term its value becomes when an envelope sent
+ * from this version completes (issue #230, docs/contracts/README.md); `{}` when none. It names
+ * fields by id and carries no geometry, for the reason above.
+ *
  * No disk name and no object path, for the reason
  * App\Http\Resources\Documents\DocumentRevisionResource gives.
  *
@@ -50,6 +54,7 @@ class TemplateVersionSummaryResource extends JsonResource
             'field_schema_sha256' => $version->field_schema_sha256,
             'consent_policy_version' => $version->consent_policy_version,
             'recipients' => $version->recipients,
+            'term_roles' => $version->termRoles()->toJson(),
         ];
     }
 }
