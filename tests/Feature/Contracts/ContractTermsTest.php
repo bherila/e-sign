@@ -72,7 +72,10 @@ final class ContractTermsTest extends TestCase
         $audit = AuditEvent::query()->where('action', TermsRecorder::TERMS_SET)->sole();
         $this->assertSame($this->contract->public_id, $audit->payload['contract']);
         $this->assertSame($this->original->public_id, $audit->payload['instrument']);
-        $this->assertSame(['from' => null, 'was_set' => false, 'to' => '2027-12-31'], $audit->payload['changes']['term_end']);
+        // MySQL's JSON type reorders object keys, so compare in key order.
+        $termEnd = $audit->payload['changes']['term_end'];
+        ksort($termEnd);
+        $this->assertSame(['from' => null, 'to' => '2027-12-31', 'was_set' => false], $termEnd);
         $this->assertSame('0', $audit->payload['changes']['auto_renew']['to']);
 
         $statusChange = AuditEvent::query()->where('action', ContractStatusRefresher::STATUS_CHANGED)->sole();
