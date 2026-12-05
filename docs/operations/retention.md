@@ -141,9 +141,11 @@ relationship that may still be running, so for an envelope that is an instrument
 contract:
 
 - **A contract that has not ended keeps every instrument.** While `contracts.ended_at` is
-  null the envelope is never a candidate, however old it is. Nothing ends a contract yet —
-  expiry and termination arrive with the contract terms — so today every agreement that
-  belongs to a contract is kept, whatever the policy says.
+  null the envelope is never a candidate, however old it is. Only the contract's terms end it:
+  the status refresh sets `ended_at` when it expires or is terminated, and clears it again if a
+  correction puts it back in force. **A contract with no terms recorded, or with no fixed end
+  (evergreen), never ends, so its agreements are kept indefinitely**, whatever the policy says
+  ([`docs/contracts/README.md`](../contracts/README.md#terms)).
 - **The window counts from the contract's end**, not from the envelope's completion. An
   envelope is a candidate only when its own `completed_at` *and* its contract's `ended_at` are
   both older than the window.

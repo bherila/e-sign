@@ -5,6 +5,10 @@ declare(strict_types=1);
 namespace Tests\Feature\Contracts;
 
 use App\Domain\Contracts\Models\Contract;
+use App\Domain\Contracts\Models\ContractTerm;
+use App\Domain\Contracts\Terms\TermsRecorder;
+use App\Domain\Identity\Audit\AuditActor;
+use App\Domain\Identity\Audit\AuditEvent;
 use App\Domain\Identity\Enums\WorkspaceRole;
 use App\Domain\Identity\Models\Workspace;
 use App\Models\User;
@@ -108,6 +112,71 @@ final class ContractPagesTest extends TestCase
 
         $this->actingAs(User::factory()->create())->get($this->detailUrl($workspace, $contract))->assertNotFound();
         $this->actingAs($this->auditor)->get($this->detailUrl($workspace, $theirs))->assertNotFound();
+    }
+
+    public function test_owners_admins_and_senders_record_terms_and_the_auditor_cannot(): void
+    {
+        $contract = $this->contract();
+        $instrument = $contract->instruments()->sole();
+        $workspace = $this->scenario->workspace;
+        $url = $this->detailUrl($workspace, $contract).'/instruments/'.$instrument->public_id.'/terms';
+
+        $this->actingAs($this->auditor)
+            ->getJson($this->detailUrl($workspace, $contract))
+            ->assertOk()
+            ->assertJsonPath('termsUrlTemplate', null);
+
+        $this->actingAs($this->auditor)
+            ->postJson($url, ['terms' => ['term_end' => '2030-12-31'], 'note' => 'Synthetic'])
+            ->assertForbidden();
+        $this->assertSame(0, ContractTerm::query()->count());
+
+        foreach ([WorkspaceRole::Owner, WorkspaceRole::Admin, WorkspaceRole::Sender] as $index => $role) {
+            $member = DocumentWorkspace::memberOf($workspace, $role);
+
+            $this->actingAs($member)
+                ->getJson($this->detailUrl($workspace, $contract))
+                ->assertOk()
+                ->assertJsonPath('termsUrlTemplate', str_replace($instrument->public_id, '__INSTRUMENT__', url($url)));
+
+            $this->actingAs($member)
+                ->postJson($url, ['terms' => ['notice_period_days' => 30 + $index], 'note' => 'Synthetic by '.$role->value])
+                ->assertOk()
+                ->assertJsonPath('contract.terms.notice_period_days.value', 30 + $index)
+                ->assertJsonPath('contract.term_history.'.$index.'.set_by.type', 'user');
+        }
+
+        $this->assertSame(3, AuditEvent::query()->where('action', TermsRecorder::TERMS_SET)->where('actor_type', 'user')->count());
+
+        $sender = DocumentWorkspace::memberOf($workspace, WorkspaceRole::Sender);
+        $this->actingAs($sender)
+            ->postJson($url, ['terms' => ['auto_renew' => true], 'note' => 'Synthetic'])
+            ->assertUnprocessable()
+            ->assertJsonPath('error.code', 'validation_failed')
+            ->assertJsonStructure(['error' => ['details' => ['fields' => ['terms.renewal_term_months']]]]);
+    }
+
+    public function test_the_list_filters_on_expiring_before_like_the_api(): void
+    {
+        $soon = $this->contract();
+        $this->contract();
+        app(TermsRecorder::class)->set(
+            $soon->instruments()->sole(),
+            ['term_end' => now()->addDays(10)->toDateString()],
+            'Synthetic',
+            AuditActor::system('tests'),
+        );
+
+        $this->actingAs($this->auditor)
+            ->getJson($this->listUrl($this->scenario->workspace).'?expiring_before='.now()->addDays(30)->toDateString())
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $soon->public_id)
+            ->assertJsonPath('data.0.status', 'expiring');
+
+        $this->actingAs($this->auditor)
+            ->getJson($this->listUrl($this->scenario->workspace).'?expiring_before=soon')
+            ->assertUnprocessable();
     }
 
     public function test_the_navigation_offers_contracts_to_every_role(): void

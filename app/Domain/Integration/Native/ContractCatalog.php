@@ -6,7 +6,10 @@ namespace App\Domain\Integration\Native;
 
 use App\Domain\Contracts\Enums\ContractStatus;
 use App\Domain\Contracts\Models\Contract;
+use App\Domain\Contracts\Terms\ContractClock;
+use App\Domain\Contracts\Terms\TermDate;
 use App\Domain\Identity\Models\Workspace;
+use Illuminate\Database\Eloquent\Builder;
 
 /**
  * A workspace's contracts, newest first, for the native API and the contracts page alike — the
@@ -22,10 +25,16 @@ use App\Domain\Identity\Models\Workspace;
  * - `counterparty`: a case-insensitive substring of any counterparty's name or address, matched
  *   against `contracts.counterparty_search` and escaped for `LIKE` with `ESCAPE '!'` so `%` and
  *   `_` mean themselves.
+ * - `expiring_before`: a date (`Y-m-d`, inclusive). Contracts that have not ended and either will
+ *   stop on or before it (`ends_on`: a term end that will not renew, or a termination), or have a
+ *   notice deadline between today and it. Read from the columns the status refresh derives, so it
+ *   is as current as the last refresh — which runs on every term change and daily.
  */
 final readonly class ContractCatalog
 {
     public const MAX_SEARCH_LENGTH = 100;
+
+    public function __construct(private ContractClock $clock) {}
 
     /**
      * @param  list<ContractStatus>  $statuses  Empty means every status.
@@ -37,6 +46,7 @@ final readonly class ContractCatalog
         ?string $counterparty,
         ?string $cursor,
         int $limit,
+        ?TermDate $expiringBefore = null,
     ): Page {
         $query = Contract::query()
             ->where('workspace_id', $workspace->getKey())
@@ -59,7 +69,46 @@ final readonly class ContractCatalog
             $query->whereRaw("contracts.counterparty_search LIKE ? ESCAPE '!'", [$pattern]);
         }
 
+        if ($expiringBefore !== null) {
+            $this->whereExpiringBefore($query, $expiringBefore);
+        }
+
         return Page::keyset($query, $cursor, $limit, newestFirst: true);
+    }
+
+    /**
+     * @param  Builder<Contract>  $query
+     */
+    private function whereExpiringBefore(Builder $query, TermDate $before): void
+    {
+        $today = $this->clock->today()->value;
+
+        $query->whereNotIn('status', [ContractStatus::Expired->value, ContractStatus::Terminated->value, ContractStatus::Superseded->value])
+            ->where(static fn (Builder $dates) => $dates
+                ->where(static fn (Builder $ends) => $ends->whereNotNull('ends_on')->where('ends_on', '<=', $before->value))
+                ->orWhere(static fn (Builder $notice) => $notice->whereNotNull('notice_deadline')
+                    ->where('notice_deadline', '>=', $today)
+                    ->where('notice_deadline', '<=', $before->value)));
+    }
+
+    /**
+     * Parse an `expiring_before` filter.
+     *
+     * @throws ApiException `validation_failed` for anything but a real `Y-m-d` date.
+     */
+    public static function parseDate(?string $value): ?TermDate
+    {
+        $value = trim((string) $value);
+
+        if ($value === '') {
+            return null;
+        }
+
+        return TermDate::tryParse($value) ?? throw ApiException::of(
+            ErrorCode::ValidationFailed,
+            'expiring_before must be a date written as YYYY-MM-DD.',
+            ['fields' => ['expiring_before' => ['Use a date written as YYYY-MM-DD.']]],
+        );
     }
 
     /**
@@ -72,7 +121,7 @@ final readonly class ContractCatalog
         $contract = Contract::query()
             ->where('workspace_id', $workspace->getKey())
             ->where('public_id', $publicId)
-            ->with('instruments.envelope')
+            ->with(['instruments.envelope', 'terms.instrument'])
             ->first();
 
         if (! $contract instanceof Contract) {

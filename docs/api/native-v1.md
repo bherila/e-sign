@@ -73,6 +73,7 @@ surface belongs at the edge, where the operator can see the traffic.
 | `envelopes:read` | `GET /envelopes/{envelope}` and everything under it |
 | `envelopes:write` | `POST /envelopes`, `PATCH`, `send`, `cancel` |
 | `contracts:read` | `GET /contracts`, `GET /contracts/{contract}` |
+| `contracts:write` | `POST /contracts/{contract}/instruments/{instrument}/terms` |
 | `webhooks:manage` | everything under `/webhooks/endpoints` |
 | *(none)* | `GET /me`, `GET /openapi.json` |
 
@@ -231,8 +232,9 @@ returned whole and still carry `meta.next_cursor: null`, so one paging loop work
 | `GET` | `/envelopes/{envelope}/artifacts` | `envelopes:read` | 409 until the envelope completes. |
 | `GET` | `/envelopes/{envelope}/artifacts/{artifact}/download` | `envelopes:read` | Streams the bytes. |
 | `GET` | `/envelopes/{envelope}/evidence-bundle` | `envelopes:read` | The whole evidence export as one zip. |
-| `GET` | `/contracts` | `contracts:read` | Paginated, newest first. `?status=`, `?reference=`, `?counterparty=`. |
-| `GET` | `/contracts/{contract}` | `contracts:read` | With its instruments, in order. |
+| `GET` | `/contracts` | `contracts:read` | Paginated, newest first. `?status=`, `?reference=`, `?counterparty=`, `?expiring_before=`. |
+| `GET` | `/contracts/{contract}` | `contracts:read` | With its instruments, in order, its effective terms and their history. |
+| `POST` | `/contracts/{contract}/instruments/{instrument}/terms` | `contracts:write` | Records terms on one instrument, with a reason. Returns the contract. |
 | `GET` | `/webhooks/endpoints` | `webhooks:manage` | Paginated. |
 | `POST` | `/webhooks/endpoints` | `webhooks:manage` | Returns the secret **once**. |
 | `PATCH` | `/webhooks/endpoints/{endpoint}` | `webhooks:manage` | Only the keys you send are applied. |
@@ -407,14 +409,67 @@ different questions. See [docs/contracts/README.md](../contracts/README.md) for 
 Newest first, cursor-paginated. Each row carries `instrument_count` in place of the history;
 `GET /contracts/{id}` adds `instruments`, ordered by `sequence`, each naming the envelope that
 executed it in `envelope_id` (`GET /envelopes/{id}` reads it). `status` takes one or more
-statuses, comma-separated — only `active` exists today, and an unknown one is
-`422 validation_failed` naming the alternatives. `reference` matches the workspace's own
-reference exactly. `counterparty` is a case-insensitive plain substring of any counterparty's
-name or address: `%` and `_` in it are literal.
+statuses, comma-separated — `pending`, `active`, `expiring`, `expired`, `terminated` (and
+`superseded`, reserved) — and an unknown one is `422 validation_failed` naming the
+alternatives. `reference` matches the workspace's own reference exactly. `counterparty` is a
+case-insensitive plain substring of any counterparty's name or address: `%` and `_` in it are
+literal.
+
+`expiring_before=YYYY-MM-DD` lists the contracts that need a decision by that date: not yet
+ended, and either stopping on or before it (`ends_on`) or with a notice deadline between today
+and it. `GET /contracts?expiring_before=2027-01-31` is "what is ending or needs notice this
+month".
+
+Status is derived from the terms and the date and never set through the API. Each contract
+carries the dates it was derived from, all calendar dates (`YYYY-MM-DD`) or null:
+`effective_date`, `current_term_end` (after any automatic renewals), `notice_deadline`,
+`terminates_on` and `ends_on` (the day it will stop if nothing else is recorded). `ended_at` is
+set once it has expired or been terminated. `GET /contracts/{id}` adds `terms` — each field's
+effective value and the `instrument_id` that set it — `term_history`, every entry ever
+recorded, oldest first, and each instrument's own `terms`. The rules are in
+[docs/contracts/README.md](../contracts/README.md#how-status-is-derived).
 
 `flags` lists what about a contract's history needs a person's attention, with the reason, and
 `legal_hold` says whether a hold covers the contract and every document in it. Treat a status,
 kind or flag you do not recognise as informational: the vocabulary grows as the history does.
+
+### Recording contract terms
+
+```http
+POST /api/v1/contracts/01J.../instruments/01J.../terms
+Content-Type: application/json
+
+{
+  "terms": {
+    "effective_date": "2026-01-01",
+    "term_end": "2026-12-31",
+    "auto_renew": true,
+    "renewal_term_months": 12,
+    "notice_period_days": 60
+  },
+  "note": "Read from the signed copy, clause 12"
+}
+```
+
+Terms belong to the instrument that states them; send only the fields that instrument sets.
+`term_end: null` records "no fixed end"; leaving a field out leaves it as it was.
+`termination_effective_date` is accepted only on a `termination` instrument. `note`, the reason
+for the change, is required. Nothing is overwritten: each save appends to the history, and a
+value equal to what the instrument already carries is not recorded again.
+
+The response is the contract as `GET /contracts/{id}` returns it, with the status already
+recomputed: the change and the new status commit together. A value that is malformed, or terms
+that would not make sense together (a term end before the effective date, auto-renew without a
+renewal term or a term end), are `422 validation_failed` with `errors` keyed `terms.<field>`. A
+contract or instrument outside the credential's workspace is `404`.
+
+### Contract webhooks
+
+Five events, delivered to webhook endpoints like any other and each sent once per contract and
+period: `esign.contract.expiring`, `esign.contract.notice_deadline`, `esign.contract.renewed`,
+`esign.contract.expired` and `esign.contract.terminated`. They are published by the daily status
+refresh, or at once when recording terms changes where a contract stands. The payload and the
+rules are in [docs/contracts/README.md](../contracts/README.md#webhooks).
 
 ### Webhook endpoints
 

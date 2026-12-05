@@ -79,6 +79,15 @@ class WorkspacePolicy
         return $this->allows($user, $workspace, WorkspacePermission::RotateCredentials);
     }
 
+    /**
+     * Owner, admin and sender: record contract terms (and, later, import and record instruments).
+     * The auditor reads contracts and changes nothing.
+     */
+    public function manageContracts(User $user, Workspace $workspace): bool
+    {
+        return $this->allows($user, $workspace, WorkspacePermission::ManageContracts);
+    }
+
     private function allows(User $user, Workspace $workspace, WorkspacePermission $permission): bool
     {
         return $workspace->roleFor($user)?->can($permission) ?? false;

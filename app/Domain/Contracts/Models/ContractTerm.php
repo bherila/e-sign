@@ -1,0 +1,93 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Domain\Contracts\Models;
+
+use App\Domain\Contracts\Enums\TermField;
+use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Str;
+use RuntimeException;
+
+/**
+ * One term entry: a field set on an instrument, by someone, at a time, for a reason.
+ *
+ * Append-only by construction and by enforcement — a correction is a new row, and the latest row
+ * per instrument and field (highest `id`) is the one in force. `value` is canonical text (see
+ * {@see TermField::normalise()}); NULL is a value, not an absence.
+ *
+ * @property int $id
+ * @property string $public_id
+ * @property int $contract_id
+ * @property int $instrument_id
+ * @property string $change_id
+ * @property string $field
+ * @property string|null $value
+ * @property string|null $note
+ * @property string $set_by_type
+ * @property string|null $set_by_id
+ * @property string|null $set_by_label
+ * @property CarbonImmutable $set_at
+ * @property CarbonImmutable|null $created_at
+ */
+class ContractTerm extends Model
+{
+    public const UPDATED_AT = null;
+
+    protected $fillable = [
+        'contract_id',
+        'instrument_id',
+        'change_id',
+        'field',
+        'value',
+        'note',
+        'set_by_type',
+        'set_by_id',
+        'set_by_label',
+        'set_at',
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'set_at' => 'immutable_datetime',
+            'created_at' => 'immutable_datetime',
+        ];
+    }
+
+    protected static function booted(): void
+    {
+        static::creating(static function (self $term): void {
+            if (($term->public_id ?? '') === '') {
+                $term->public_id = (string) Str::ulid();
+            }
+        });
+
+        static::updating(static function (): never {
+            throw new RuntimeException('contract_terms is append-only; record a correction as a new entry.');
+        });
+
+        static::deleting(static function (): never {
+            throw new RuntimeException('contract_terms is append-only; a term entry cannot be deleted.');
+        });
+    }
+
+    public function termField(): ?TermField
+    {
+        return TermField::tryFrom($this->field);
+    }
+
+    /** @return BelongsTo<Contract, $this> */
+    public function contract(): BelongsTo
+    {
+        return $this->belongsTo(Contract::class);
+    }
+
+    /** @return BelongsTo<ContractInstrument, $this> */
+    public function instrument(): BelongsTo
+    {
+        return $this->belongsTo(ContractInstrument::class, 'instrument_id');
+    }
+}

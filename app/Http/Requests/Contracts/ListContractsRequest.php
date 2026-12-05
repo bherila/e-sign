@@ -28,6 +28,7 @@ class ListContractsRequest extends WorkspaceScopedRequest
             'status' => ['sometimes', 'nullable', 'string', 'max:255'],
             'reference' => ['sometimes', 'nullable', 'string', 'max:191'],
             'counterparty' => ['sometimes', 'nullable', 'string', 'max:'.ContractCatalog::MAX_SEARCH_LENGTH],
+            'expiring_before' => ['sometimes', 'nullable', 'string', 'max:10'],
             'cursor' => ['sometimes', 'nullable', 'string', 'max:255'],
             'limit' => ['sometimes', 'nullable', 'integer', 'min:1'],
         ];
@@ -46,6 +47,11 @@ class ListContractsRequest extends WorkspaceScopedRequest
     public function counterparty(): ?string
     {
         return $this->stringQuery('counterparty');
+    }
+
+    public function expiringBefore(): ?string
+    {
+        return $this->stringQuery('expiring_before');
     }
 
     public function cursor(): ?string

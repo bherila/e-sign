@@ -253,5 +253,7 @@ a reason and says so.
 - `docs/signing/state-machine.md` — which transitions exist and when the sink is called
 - `docs/delivery/webhooks.md` — the envelope around this payload, signing, retries, replay
 - `docs/delivery/mail.md` — states, templates, provider feedback
+- `docs/contracts/README.md#webhooks` — the `esign.contract.*` events, which follow a contract's
+  terms after its envelope has completed and send no mail
 - `docs/compatibility/firma-capability-matrix.md` — the upstream contract and every
   disagreement with it

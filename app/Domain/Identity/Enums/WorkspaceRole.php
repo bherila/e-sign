@@ -78,6 +78,7 @@ enum WorkspaceRole: string
                 WorkspacePermission::CreateEnvelopes,
                 WorkspacePermission::ReadAudit,
                 WorkspacePermission::RotateCredentials,
+                WorkspacePermission::ManageContracts,
             ],
             self::Admin => [
                 WorkspacePermission::View,
@@ -86,12 +87,14 @@ enum WorkspaceRole: string
                 WorkspacePermission::CreateTemplates,
                 WorkspacePermission::CreateEnvelopes,
                 WorkspacePermission::ReadAudit,
+                WorkspacePermission::ManageContracts,
             ],
             self::Sender => [
                 WorkspacePermission::View,
                 WorkspacePermission::CreateTemplates,
                 WorkspacePermission::CreateEnvelopes,
                 WorkspacePermission::ReadAudit,
+                WorkspacePermission::ManageContracts,
             ],
             self::Auditor => [
                 WorkspacePermission::View,

@@ -24,6 +24,7 @@ class ScopeTest extends TestCase
             'templates:read',
             'templates:write',
             'contracts:read',
+            'contracts:write',
             'webhooks:manage',
             'compat:firma-v1',
         ], Scope::values());

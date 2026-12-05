@@ -10,6 +10,7 @@ use App\Domain\Signing\Models\Envelope;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Str;
 
 /**
@@ -81,6 +82,16 @@ class ContractInstrument extends Model
     public function contract(): BelongsTo
     {
         return $this->belongsTo(Contract::class);
+    }
+
+    /**
+     * The term entries credited to this instrument, oldest first.
+     *
+     * @return HasMany<ContractTerm, $this>
+     */
+    public function terms(): HasMany
+    {
+        return $this->hasMany(ContractTerm::class, 'instrument_id')->orderBy('id');
     }
 
     /**

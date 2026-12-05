@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Tests\Feature\Contracts;
 
 use App\Domain\Contracts\ContractLegalHold;
+use App\Domain\Contracts\Enums\ContractStatus;
 use App\Domain\Contracts\Models\Contract;
+use App\Domain\Contracts\Terms\TermsRecorder;
 use App\Domain\Evidence\Retention\BlobPurger;
 use App\Domain\Evidence\Retention\Exceptions\LegalHoldActive;
 use App\Domain\Evidence\Retention\Exceptions\RetentionRefused;
@@ -16,6 +18,7 @@ use App\Domain\Evidence\Retention\RetentionSweeper;
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditEvent;
 use App\Domain\Signing\Models\Envelope;
+use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Tests\Support\ContractScenario;
@@ -94,6 +97,55 @@ final class ContractRetentionTest extends TestCase
 
         $this->assertNull(Envelope::query()->find($endedLongAgo->getKey()));
         $this->assertNotNull(Envelope::query()->find($endedRecently->getKey()));
+    }
+
+    /**
+     * The end comes from the terms: an expiry sets `ended_at` and the window starts there; a
+     * correction that moves the term end into the future clears it and the envelope is kept
+     * again.
+     */
+    public function test_terms_that_end_the_contract_release_its_envelope_and_a_correction_re_anchors_it(): void
+    {
+        $envelope = $this->completedDaysAgo(4_000);
+        $contract = ContractScenario::contractFor($envelope);
+        $instrument = $contract->instruments()->firstOrFail();
+        $recorder = app(TermsRecorder::class);
+
+        $recorder->set($instrument, [
+            'effective_date' => RetentionScenario::daysAgo(3_000)->toDateString(),
+            'term_end' => RetentionScenario::daysAgo(400)->toDateString(),
+        ], 'Synthetic: the agreement ran out', AuditActor::console('test'));
+
+        $contract->refresh();
+        $this->assertSame(ContractStatus::Expired, $contract->status);
+        $this->assertSame(RetentionScenario::daysAgo(400)->toDateString(), $contract->ended_at?->toDateString());
+        $this->assertSame([$envelope->public_id], array_column($this->sweeper()->plan($this->policy())->executedEnvelopes, 'public_id'));
+
+        $recorder->set($instrument, [
+            'term_end' => CarbonImmutable::now()->addDays(100)->toDateString(),
+        ], 'Corrected: the term was extended', AuditActor::console('test'));
+
+        $contract->refresh();
+        $this->assertNull($contract->ended_at);
+        $this->assertSame(ContractStatus::Active, $contract->status);
+
+        $plan = $this->sweeper()->plan($this->policy());
+        $this->assertSame([], $plan->executedEnvelopes);
+        $this->assertSame(1, $plan->anchoredEnvelopesRetained);
+    }
+
+    public function test_an_evergreen_contract_keeps_its_envelopes_indefinitely(): void
+    {
+        $envelope = $this->completedDaysAgo(4_000);
+        $contract = ContractScenario::contractFor($envelope);
+
+        app(TermsRecorder::class)->set($contract->instruments()->firstOrFail(), [
+            'effective_date' => RetentionScenario::daysAgo(4_000)->toDateString(),
+            'term_end' => null,
+        ], 'Synthetic: no fixed end', AuditActor::console('test'));
+
+        $this->assertNull($contract->refresh()->ended_at);
+        $this->assertSame([], $this->sweeper()->plan($this->policy())->executedEnvelopes);
     }
 
     public function test_a_hold_on_the_contract_protects_its_envelope_even_after_the_contract_ended(): void
