@@ -9,7 +9,8 @@ namespace App\Domain\Contracts\Enums;
  *
  * Messy histories are flagged, not refused. Stored in `contracts.flags`, a JSON object keyed by
  * these values, each with the reason it was raised and when. Raised and cleared by
- * `History\HistoryFlags` whenever an import changes a contract's history.
+ * `History\HistoryFlags` whenever a contract's history or terms change: an import, an envelope
+ * attached on completion, a recorded notice, a move, or terms recorded on an instrument.
  */
 enum ContractFlag: string
 {
@@ -18,4 +19,7 @@ enum ContractFlag: string
 
     /** An impossible ordering, such as an amendment effective after a termination took effect. */
     case HistoryNeedsReview = 'history_needs_review';
+
+    /** Every instrument was moved to another contract. The contract is kept, never deleted. */
+    case NoDocuments = 'no_documents';
 }

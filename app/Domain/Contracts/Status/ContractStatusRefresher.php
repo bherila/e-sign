@@ -70,7 +70,7 @@ final readonly class ContractStatusRefresher
 
         $snapshot = TermsSnapshot::of(
             ContractInstrument::query()->where('contract_id', $locked->getKey())->orderBy('sequence')->get(),
-            ContractTerm::query()->where('contract_id', $locked->getKey())->orderBy('id')->get(),
+            ContractTerm::forContract($locked->getKey())->get(),
             $this->clock->timezone(),
         );
         $terms = $snapshot->effectiveTerms();

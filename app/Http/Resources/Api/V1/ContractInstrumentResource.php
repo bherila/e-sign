@@ -12,9 +12,10 @@ use Illuminate\Http\Resources\Json\JsonResource;
  * One executed document in a contract's history, and where it came from.
  *
  * `source` is `envelope` (signed here; `envelope_id` names it and `GET /envelopes/{id}` reads
- * it) or `imported` (`imported_record` describes it). `source_label` says which in words, and for
- * an imported document it is always "Imported — not executed here". `attached_by` carries the
- * actor's kind and label, never an internal user id.
+ * it), `imported` (`imported_record` describes it) or `recorded` (a notice nobody signed; `note`
+ * is the reason given, and `imported_record` the letter when one was kept). `source_label` says
+ * which in words: "Signed here", "Imported — not executed here" or "Recorded — not signed".
+ * `attached_by` carries the actor's kind and label, never an internal user id.
  *
  * @mixin ContractInstrument
  */
@@ -48,6 +49,7 @@ class ContractInstrumentResource extends JsonResource
                 'type' => $instrument->attached_by_type,
                 'label' => $instrument->attached_by_label,
             ],
+            'note' => $instrument->note,
         ];
     }
 }

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Domain\Integration\Native;
 
+use App\Domain\Contracts\Lifecycle\EnvelopeContractLinks;
+use App\Domain\Contracts\Lifecycle\EnvelopeLinkRequest;
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditRecorder;
 use App\Domain\Identity\Credentials\ServiceCredential;
@@ -61,6 +63,7 @@ final readonly class EnvelopeService
         private EnvelopeFactory $factory,
         private EnvelopeStateMachine $machine,
         private AuditRecorder $audit,
+        private EnvelopeContractLinks $links,
     ) {}
 
     /**
@@ -77,11 +80,14 @@ final readonly class EnvelopeService
         ?ServiceCredential $credential = null,
         ?User $creator = null,
     ): Envelope {
+        // Parsed first, so a malformed `contract` is refused before anything is built.
+        $link = $input->contract === null ? null : EnvelopeLinkRequest::fromInput($input->contract);
+
         $snapshot = $input->fromTemplate()
             ? $this->snapshotFromTemplate($workspace, $input)
             : $this->snapshotFromDocument($workspace, $input);
 
-        return DB::transaction(function () use ($workspace, $snapshot, $input, $credential, $creator): Envelope {
+        return DB::transaction(function () use ($workspace, $snapshot, $input, $credential, $creator, $link): Envelope {
             $envelope = $this->factory->fromSnapshot($workspace, $snapshot, $creator);
 
             // Not a snapshot column, and deliberately so: the account of *how* somebody was
@@ -110,6 +116,12 @@ final readonly class EnvelopeService
 
             if ($input->values !== []) {
                 $this->machine->setSenderValues($envelope, $input->values);
+            }
+
+            // Sent against an existing contract: the Contracts module keeps the link, and attaches
+            // the envelope there when it completes. Nothing about it is written to the envelope.
+            if ($link !== null) {
+                $this->links->link($envelope, $link, $this->actor($credential, $creator));
             }
 
             $this->audit->record(
@@ -184,16 +196,27 @@ final readonly class EnvelopeService
         array $recipients,
         ?ServiceCredential $credential = null,
         ?User $person = null,
+        ?array $contract = null,
+        bool $contractSpecified = false,
     ): Envelope {
         if ($envelope->state !== EnvelopeState::Draft) {
             throw IllegalTransition::envelope('update', $envelope->state);
         }
 
-        return DB::transaction(function () use ($envelope, $values, $recipients, $credential, $person): Envelope {
+        $link = $contract === null ? null : EnvelopeLinkRequest::fromInput($contract);
+
+        return DB::transaction(function () use ($envelope, $values, $recipients, $credential, $person, $link, $contractSpecified): Envelope {
             $changed = $this->correctRecipients($envelope, $recipients);
 
             if ($values !== []) {
                 $this->machine->setSenderValues($envelope, $values);
+            }
+
+            // `contract: null` clears a link; an object sets or replaces it; no key leaves it.
+            if ($link !== null) {
+                $this->links->link($envelope, $link, $this->actor($credential, $person));
+            } elseif ($contractSpecified) {
+                $this->links->unlink($envelope, $this->actor($credential, $person));
             }
 
             if ($changed !== [] || $values !== []) {

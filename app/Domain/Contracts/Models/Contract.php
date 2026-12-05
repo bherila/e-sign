@@ -10,6 +10,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasManyThrough;
 use Illuminate\Support\Str;
 
 /**
@@ -105,14 +106,16 @@ class Contract extends Model
     }
 
     /**
-     * Every term entry on every instrument, oldest first. Append-only, so this is also the
-     * history of who set what.
+     * Every term entry on every instrument the contract holds now, oldest first. Append-only, so
+     * this is also the history of who set what. Read through the instruments, because terms
+     * follow a moved instrument ({@see ContractTerm::forContract()}).
      *
-     * @return HasMany<ContractTerm, $this>
+     * @return HasManyThrough<ContractTerm, ContractInstrument, $this>
      */
-    public function terms(): HasMany
+    public function terms(): HasManyThrough
     {
-        return $this->hasMany(ContractTerm::class)->orderBy('id');
+        return $this->hasManyThrough(ContractTerm::class, ContractInstrument::class, 'contract_id', 'instrument_id')
+            ->orderBy('contract_terms.id');
     }
 
     /** True while the application's own deletion restriction covers every instrument. */

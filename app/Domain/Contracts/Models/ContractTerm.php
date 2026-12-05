@@ -6,6 +6,7 @@ namespace App\Domain\Contracts\Models;
 
 use App\Domain\Contracts\Enums\TermField;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Str;
@@ -72,6 +73,22 @@ class ContractTerm extends Model
         static::deleting(static function (): never {
             throw new RuntimeException('contract_terms is append-only; a term entry cannot be deleted.');
         });
+    }
+
+    /**
+     * Every entry on the instruments a contract holds **now**, oldest first.
+     *
+     * Terms belong to the document that states them, so they follow an instrument that is moved:
+     * this reads them through the instruments rather than through `contract_id`, which records
+     * the contract the instrument was in when the entry was written and is never rewritten.
+     *
+     * @return Builder<self>
+     */
+    public static function forContract(int $contractId): Builder
+    {
+        return self::query()
+            ->whereIn('instrument_id', ContractInstrument::query()->select('id')->where('contract_id', $contractId))
+            ->orderBy('id');
     }
 
     public function termField(): ?TermField

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Agreements;
 
+use App\Domain\Contracts\Enums\InstrumentKind;
+use App\Domain\Contracts\Models\Contract;
 use App\Domain\Identity\Enums\WorkspacePermission;
 use App\Domain\Identity\Models\Workspace;
 use App\Domain\Integration\Native\EnvelopeService;
@@ -58,6 +60,7 @@ class AgreementComposeController extends Controller
                 'mode' => 'create',
                 'preselectTemplate' => is_string($request->query('template')) ? $request->query('template') : null,
                 'oneOffTemplate' => is_string($request->query('oneoff')) ? $request->query('oneoff') : null,
+                'contract' => $this->contractToSendAgainst($request, $workspace),
             ],
         ]);
     }
@@ -115,6 +118,38 @@ class AgreementComposeController extends Controller
 
             return $this->afterSave($request, $envelope, $request->sendNow(), Response::HTTP_OK);
         });
+    }
+
+    /**
+     * The contract named by `?contract=`, when the agreement is being prepared from a contract's
+     * page as an amendment, renewal, termination or notice of it. Offered only to someone who may
+     * write contracts; anyone else simply starts an agreement of its own.
+     *
+     * @return array{id: string, title: string, reference: string|null, kinds: list<array{value: string, label: string}>}|null
+     */
+    private function contractToSendAgainst(ComposeAgreementRequest $request, Workspace $workspace): ?array
+    {
+        $id = $request->query('contract');
+
+        if (! is_string($id) || $id === '' || ! $request->can(WorkspacePermission::ManageContracts)) {
+            return null;
+        }
+
+        $contract = Contract::query()->where('workspace_id', $workspace->getKey())->where('public_id', $id)->first();
+
+        if ($contract === null) {
+            return null;
+        }
+
+        return [
+            'id' => $contract->public_id,
+            'title' => $contract->title,
+            'reference' => $contract->reference,
+            'kinds' => array_map(
+                static fn (InstrumentKind $kind): array => ['value' => $kind->value, 'label' => $kind->label()],
+                InstrumentKind::SENDABLE_AGAINST,
+            ),
+        ];
     }
 
     /**

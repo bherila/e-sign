@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\Contracts\Terms;
 
 use App\Domain\Contracts\Enums\TermField;
+use App\Domain\Contracts\History\HistoryFlags;
 use App\Domain\Contracts\Models\Contract;
 use App\Domain\Contracts\Models\ContractInstrument;
 use App\Domain\Contracts\Models\ContractTerm;
@@ -35,8 +36,9 @@ use InvalidArgumentException;
  *   auto-renew needs a renewal term. Every problem is reported at once, keyed by field, and
  *   nothing is written.
  * - **Audited and applied at once.** One `contracts.terms_set` audit event per change, then the
- *   status is recomputed by {@see ContractStatusRefresher} inside the same transaction — the same
- *   code path as the daily job, so the status read back after saving is the one the change caused.
+ *   history flags are re-evaluated ({@see HistoryFlags}) and the status is recomputed by
+ *   {@see ContractStatusRefresher} inside the same transaction — the same code path as the daily
+ *   job, so the status read back after saving is the one the change caused.
  *
  * Authorization is the caller's: this service trusts that whoever it is told is acting may.
  */
@@ -50,6 +52,7 @@ final readonly class TermsRecorder
         private ConnectionInterface $db,
         private ContractClock $clock,
         private ContractStatusRefresher $refresher,
+        private HistoryFlags $flags,
         private AuditRecorder $audit,
     ) {}
 
@@ -73,7 +76,7 @@ final readonly class TermsRecorder
             $contract = Contract::query()->whereKey($instrument->contract_id)->lockForUpdate()->firstOrFail();
 
             $instruments = ContractInstrument::query()->where('contract_id', $contract->getKey())->orderBy('sequence')->get();
-            $entries = ContractTerm::query()->where('contract_id', $contract->getKey())->orderBy('id')->get();
+            $entries = ContractTerm::forContract($contract->getKey())->get();
 
             $current = [];
 
@@ -130,6 +133,10 @@ final readonly class TermsRecorder
                 ], $applied),
                 'note' => $note,
             ]);
+
+            // A term can make a history impossible (a termination's date moving before an
+            // amendment took effect) or possible again, so the flags follow every change.
+            $this->flags->apply($contract, $actor);
 
             $outcome = $this->refresher->refresh($contract, $today ?? $this->clock->today(), $actor);
 

@@ -7,8 +7,17 @@ namespace App\Domain\Contracts;
 use App\Domain\Contracts\Enums\ContractStatus;
 use App\Domain\Contracts\Enums\InstrumentKind;
 use App\Domain\Contracts\Enums\InstrumentSource;
+use App\Domain\Contracts\Enums\TermField;
+use App\Domain\Contracts\History\HistoryFlags;
+use App\Domain\Contracts\History\InstrumentPlacement;
 use App\Domain\Contracts\Models\Contract;
+use App\Domain\Contracts\Models\ContractEnvelopeLink;
 use App\Domain\Contracts\Models\ContractInstrument;
+use App\Domain\Contracts\Status\ContractStatusRefresher;
+use App\Domain\Contracts\Terms\ContractClock;
+use App\Domain\Contracts\Terms\InvalidContractTerms;
+use App\Domain\Contracts\Terms\TermDate;
+use App\Domain\Contracts\Terms\TermsRecorder;
 use App\Domain\Evidence\Retention\RecipientEraser;
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditRecorder;
@@ -21,10 +30,10 @@ use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\UniqueConstraintViolationException;
 
 /**
- * Turns a completed envelope into a contract with an `original` instrument.
+ * Turns a completed envelope into an instrument: an `original` starting a contract of its own, or,
+ * for an envelope sent against an existing contract, the kind it was sent as, attached there.
  *
- * The only writer of contracts today. Two callers share it, so they cannot disagree about what
- * a completion means: the job queued after an envelope's completion commits
+ * Two callers share it, so they cannot disagree about what a completion means: the job queued after an envelope's completion commits
  * ({@see Jobs\RecordEnvelopeContract}), and `esign:contracts:backfill`, which covers envelopes
  * completed before this module existed and any completion whose job was lost.
  *
@@ -43,8 +52,27 @@ use Illuminate\Database\UniqueConstraintViolationException;
  * link to recipient rows — an imported contract has counterparties and no recipients at all,
  * and a later correction to a recipient does not rewrite who the contract was with.
  *
- * Envelopes sent as an amendment, renewal, or termination of an existing contract will attach
- * to it here instead of starting a new one; until that exists every completion is an original.
+ * ## Sent against a contract
+ *
+ * An envelope with a {@see ContractEnvelopeLink} ({@see Lifecycle\EnvelopeContractLinks}) does not
+ * start a contract. Under that contract's row lock it is attached as the kind it was sent as, in
+ * date order ({@see InstrumentPlacement}), with the effective date the sender gave. A termination
+ * sent with an effective date also records it as the termination's effective date, through
+ * {@see TermsRecorder} like every other term; if the contract's terms have since made that date
+ * impossible, the instrument is attached all the same, the term is not, and the refusal is
+ * audited (`contracts.envelope_terms_not_applied`) for a person to record by hand. The history
+ * flags are re-evaluated and the status refreshed, so a signed termination or non-renewal notice
+ * reads through at once.
+ *
+ * A legal hold on the contract does not stop the attachment: a hold forbids deleting, and the
+ * hold covers the new instrument the moment it exists. The contract's retention window counts
+ * from its end as before; this envelope's own completion is recent, so it is kept at least as
+ * long as the window.
+ *
+ * If the contract is no longer in the envelope's workspace when it completes, the agreement is
+ * still recorded — never dropped — as a contract of its own, with the kind it was sent as, a note
+ * saying why, and a `contracts.envelope_link_fell_back` audit event; having no original, the new
+ * contract is flagged `original_not_on_file`.
  */
 final readonly class ContractRecorder
 {
@@ -52,9 +80,18 @@ final readonly class ContractRecorder
 
     public const INSTRUMENT_ATTACHED = 'contracts.instrument_attached';
 
+    public const LINK_FELL_BACK = 'contracts.envelope_link_fell_back';
+
+    public const TERMS_NOT_APPLIED = 'contracts.envelope_terms_not_applied';
+
     public function __construct(
         private ConnectionInterface $db,
         private AuditRecorder $audit,
+        private InstrumentPlacement $placement,
+        private HistoryFlags $flags,
+        private ContractStatusRefresher $refresher,
+        private TermsRecorder $terms,
+        private ContractClock $clock,
     ) {}
 
     /**
@@ -76,7 +113,7 @@ final readonly class ContractRecorder
         }
 
         try {
-            return $this->db->transaction(fn (): ContractInstrument => $this->create($envelope, $actor));
+            return $this->db->transaction(fn (): ContractInstrument => $this->record($envelope, $actor));
         } catch (UniqueConstraintViolationException $race) {
             // Another worker recorded the same envelope between the lookup and the insert. Its
             // row is the one; this transaction rolled back without leaving anything behind.
@@ -92,8 +129,135 @@ final readonly class ContractRecorder
             ->first();
     }
 
-    private function create(Envelope $envelope, AuditActor $actor): ContractInstrument
+    private function record(Envelope $envelope, AuditActor $actor): ContractInstrument
     {
+        $link = ContractEnvelopeLink::query()->where('envelope_id', $envelope->getKey())->first();
+
+        if ($link === null) {
+            return $this->create($envelope, $actor);
+        }
+
+        $contract = Contract::query()
+            ->whereKey($link->contract_id)
+            ->where('workspace_id', $envelope->workspace_id)
+            ->lockForUpdate()
+            ->first();
+
+        if ($contract === null) {
+            return $this->fallBack($envelope, $link, $actor);
+        }
+
+        // Another worker may have attached it while this one waited for the lock.
+        return $this->instrumentFor($envelope) ?? $this->attach($envelope, $contract, $link, $actor);
+    }
+
+    private function attach(Envelope $envelope, Contract $contract, ContractEnvelopeLink $link, AuditActor $actor): ContractInstrument
+    {
+        $effective = TermDate::tryParse($link->effectiveDate());
+        $executed = TermDate::fromInstant($envelope->completed_at ?? CarbonImmutable::now(), $this->clock->timezone());
+
+        [$sequence, $renumbered] = $this->placement->makeRoom($contract, $executed, $effective);
+
+        $instrument = new ContractInstrument([
+            'contract_id' => $contract->getKey(),
+            'sequence' => $sequence,
+            'kind' => $link->kind,
+            'restates' => $link->restates,
+            'source' => InstrumentSource::Envelope,
+            'envelope_id' => $envelope->getKey(),
+            'executed_at' => $envelope->completed_at,
+            'effective_at' => $effective?->midnight(),
+            'attached_by_type' => $actor->type,
+            'attached_by_id' => $actor->id,
+            'attached_by_label' => $actor->label,
+            'attached_at' => CarbonImmutable::now(),
+        ]);
+        $instrument->save();
+
+        $this->audit->record($actor, self::INSTRUMENT_ATTACHED, $instrument, [
+            'contract' => $contract->public_id,
+            'instrument' => $instrument->public_id,
+            'kind' => $instrument->kind->value,
+            'restates' => $instrument->restates,
+            'source' => $instrument->source->value,
+            'envelope' => $envelope->public_id,
+            'envelope_title' => $envelope->title,
+            'sent_against' => true,
+            'sequence' => $instrument->sequence,
+            'renumbered' => $renumbered,
+            'executed_at' => $instrument->executed_at?->toIso8601String(),
+            'effective_at' => $instrument->effective_at?->toIso8601String(),
+        ]);
+
+        if ($instrument->kind === InstrumentKind::Termination && $effective !== null) {
+            try {
+                $this->terms->set(
+                    $instrument,
+                    [TermField::TerminationEffectiveDate->value => $effective->value],
+                    'The effective date the termination was sent with.',
+                    $actor,
+                );
+            } catch (InvalidContractTerms $refused) {
+                $this->audit->record($actor, self::TERMS_NOT_APPLIED, $contract, [
+                    'contract' => $contract->public_id,
+                    'instrument' => $instrument->public_id,
+                    'envelope' => $envelope->public_id,
+                    'terms' => [TermField::TerminationEffectiveDate->value => $effective->value],
+                    'errors' => $refused->errors,
+                ]);
+            }
+        }
+
+        $this->flags->apply($contract, $actor);
+        $this->refresher->refresh($contract, null, $actor);
+
+        return $instrument->setRelation('contract', $contract->refresh());
+    }
+
+    /**
+     * The contract the envelope was sent against is not in its workspace any more. Record the
+     * agreement anyway, as a contract of its own, and say why.
+     */
+    private function fallBack(Envelope $envelope, ContractEnvelopeLink $link, AuditActor $actor): ContractInstrument
+    {
+        $instrument = $this->create(
+            $envelope,
+            $actor,
+            $link->kind,
+            $link->restates,
+            TermDate::tryParse($link->effectiveDate()),
+            sprintf(
+                'Sent as %s %s of a contract that was no longer in this workspace when it completed, so it was '
+                .'recorded as a contract of its own. Move it if it belongs elsewhere.',
+                in_array($link->kind, [InstrumentKind::Amendment, InstrumentKind::Original, InstrumentKind::Other], true) ? 'an' : 'a',
+                mb_strtolower($link->kind->label()),
+            ),
+        );
+        /** @var Contract $contract */
+        $contract = $instrument->contract;
+
+        $this->audit->record($actor, self::LINK_FELL_BACK, $contract, [
+            'contract' => $contract->public_id,
+            'instrument' => $instrument->public_id,
+            'envelope' => $envelope->public_id,
+            'kind' => $link->kind->value,
+            'reason' => 'contract_unavailable',
+        ]);
+
+        $this->flags->apply($contract, $actor);
+        $this->refresher->refresh($contract, null, $actor);
+
+        return $instrument->setRelation('contract', $contract->refresh());
+    }
+
+    private function create(
+        Envelope $envelope,
+        AuditActor $actor,
+        InstrumentKind $kind = InstrumentKind::Original,
+        bool $restates = false,
+        ?TermDate $effective = null,
+        ?string $note = null,
+    ): ContractInstrument {
         $contract = new Contract([
             'workspace_id' => $envelope->workspace_id,
             'title' => $envelope->title,
@@ -106,16 +270,17 @@ final readonly class ContractRecorder
         $instrument = new ContractInstrument([
             'contract_id' => $contract->getKey(),
             'sequence' => 1,
-            'kind' => InstrumentKind::Original,
-            'restates' => false,
+            'kind' => $kind,
+            'restates' => $restates,
             'source' => InstrumentSource::Envelope,
             'envelope_id' => $envelope->getKey(),
             'executed_at' => $envelope->completed_at,
-            'effective_at' => null,
+            'effective_at' => $effective?->midnight(),
             'attached_by_type' => $actor->type,
             'attached_by_id' => $actor->id,
             'attached_by_label' => $actor->label,
             'attached_at' => CarbonImmutable::now(),
+            'note' => $note,
         ]);
         $instrument->save();
 
@@ -134,6 +299,7 @@ final readonly class ContractRecorder
             'restates' => $instrument->restates,
             'source' => $instrument->source->value,
             'envelope' => $envelope->public_id,
+            'envelope_title' => $envelope->title,
             'sequence' => $instrument->sequence,
             'executed_at' => $instrument->executed_at?->toIso8601String(),
         ]);

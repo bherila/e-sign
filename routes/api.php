@@ -180,6 +180,7 @@ Route::prefix('v1')
                     Route::middleware('require-scope:contracts:read')->group(function (): void {
                         Route::get('/', [ContractController::class, 'index'])->name('index');
                         Route::get('/{contract}', [ContractController::class, 'show'])->name('show');
+                        Route::get('/{contract}/history', [ContractController::class, 'history'])->name('history');
                         Route::get('/{contract}/instruments/{instrument}/document', [ContractImportController::class, 'document'])
                             ->name('instruments.document');
                     });
@@ -191,6 +192,12 @@ Route::prefix('v1')
                         Route::post('/import/uploads', [ContractImportController::class, 'requestUpload'])->name('import.uploads');
                         Route::post('/{contract}/instruments/{instrument}/terms', [ContractController::class, 'setTerms'])
                             ->name('terms.store');
+                        // Amendments, renewals and terminations: a notice nobody signed, and moving
+                        // an instrument attached to the wrong contract. Sending an envelope against
+                        // a contract is `contract` on POST /envelopes, with this scope as well.
+                        Route::post('/{contract}/notices', [ContractController::class, 'recordNotice'])->name('notices.store');
+                        Route::post('/{contract}/instruments/{instrument}/move', [ContractController::class, 'move'])
+                            ->name('instruments.move');
                     });
                 });
 

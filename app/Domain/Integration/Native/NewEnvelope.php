@@ -62,6 +62,13 @@ final readonly class NewEnvelope
         public array $copies = [],
         /** @var list<string> A document set's documents in order (issue #163); empty otherwise. */
         public array $documentIds = [],
+        /**
+         * @var array<string, mixed>|null The existing contract this envelope is sent against
+         *                                (`id` or `reference`, `kind`, `restates`,
+         *                                `effective_date`), parsed by the Contracts module.
+         *                                Null: it starts a contract of its own when it completes.
+         */
+        public ?array $contract = null,
     ) {}
 
     /**
@@ -111,6 +118,7 @@ final readonly class NewEnvelope
                 ],
                 array_filter(is_array($input['copies'] ?? null) ? $input['copies'] : [], 'is_array'),
             )),
+            contract: is_array($input['contract'] ?? null) ? $input['contract'] : null,
         );
     }
 

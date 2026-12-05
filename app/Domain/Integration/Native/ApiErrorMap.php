@@ -6,6 +6,8 @@ namespace App\Domain\Integration\Native;
 
 use App\Domain\Contracts\Import\ImportRefused;
 use App\Domain\Contracts\Import\InvalidImport;
+use App\Domain\Contracts\Lifecycle\ContractChangeRefused;
+use App\Domain\Contracts\Lifecycle\InvalidContractChange;
 use App\Domain\Contracts\Terms\InvalidContractTerms;
 use App\Domain\Delivery\Events\Exceptions\InvitationResendRefused;
 use App\Domain\Delivery\Outbound\Exceptions\DestinationRefusedException;
@@ -87,6 +89,22 @@ final class ApiErrorMap
                     ImportRefused::CONFLICT => ErrorCode::ImportConflict,
                     default => ErrorCode::Conflict,
                 },
+                $exception->getMessage(),
+                ['reason' => $exception->reason] + $exception->details,
+            ),
+
+            // A change to a contract — a notice, a move, an envelope sent against one — that cannot
+            // be carried out as written, every reason keyed by the request's own fields.
+            $exception instanceof InvalidContractChange => ApiException::of(
+                ErrorCode::ValidationFailed,
+                $exception->getMessage(),
+                ['fields' => $exception->errors],
+            ),
+
+            // A change the contract's current state says no to: a legal hold, a move into the
+            // contract it is already in, a link on an envelope that has been sent.
+            $exception instanceof ContractChangeRefused => ApiException::of(
+                $exception->reason === ContractChangeRefused::NOT_FOUND ? ErrorCode::NotFound : ErrorCode::Conflict,
                 $exception->getMessage(),
                 ['reason' => $exception->reason] + $exception->details,
             ),

@@ -17,10 +17,15 @@ use LogicException;
 /**
  * One executed document in a contract's history.
  *
- * Exactly one source: a completed envelope signed here (`envelope_id`), or an agreement executed
- * somewhere else and imported (`imported_record_id`). Exactly one of the two columns is set, and it
- * is the one `source` names; saving anything else throws. Both are unique, so an envelope or an
- * imported record is the source of at most one instrument anywhere.
+ * Exactly one source: a completed envelope signed here (`envelope_id`), an agreement executed
+ * somewhere else and imported (`imported_record_id`), or a notice nobody signed that was recorded
+ * (`recorded`: no envelope; `imported_record_id` names the letter when one was kept, and `note`
+ * the reason given). The columns must match `source`; saving anything else throws. Both
+ * references are unique, so an envelope or an imported record belongs to at most one instrument
+ * anywhere.
+ *
+ * `contract_id` is where the instrument is now. A move rewrites it (and `sequence`) and appends a
+ * {@see ContractInstrumentMove}, which is where the earlier link stays on record.
  *
  * @property int $id
  * @property string $public_id
@@ -33,6 +38,7 @@ use LogicException;
  * @property int|null $imported_record_id
  * @property CarbonImmutable|null $executed_at
  * @property CarbonImmutable|null $effective_at
+ * @property string|null $note
  * @property string $attached_by_type
  * @property string|null $attached_by_id
  * @property string|null $attached_by_label
@@ -56,6 +62,7 @@ class ContractInstrument extends Model
         'attached_by_id',
         'attached_by_label',
         'attached_at',
+        'note',
     ];
 
     protected function casts(): array
@@ -88,22 +95,34 @@ class ContractInstrument extends Model
             $consistent = match ($instrument->source) {
                 InstrumentSource::Envelope => $envelope && ! $imported,
                 InstrumentSource::Imported => $imported && ! $envelope,
+                InstrumentSource::Recorded => ! $envelope,
             };
 
             if (! $consistent) {
                 throw new LogicException(sprintf(
-                    'An instrument has exactly one source: an `%s` instrument names %s and nothing else.',
+                    'An instrument has exactly one source: an `%s` instrument names %s.',
                     $instrument->source->value,
-                    $instrument->source === InstrumentSource::Envelope ? 'an envelope' : 'an imported record',
+                    match ($instrument->source) {
+                        InstrumentSource::Envelope => 'an envelope and nothing else',
+                        InstrumentSource::Imported => 'an imported record and nothing else',
+                        InstrumentSource::Recorded => 'no envelope (only, optionally, the document it was recorded with)',
+                    },
                 ));
             }
         });
     }
 
+    /** How a recorded notice is labelled wherever it appears. */
+    public const RECORDED_LABEL = 'Recorded — not signed';
+
     /** How the instrument's source is labelled wherever it appears. */
     public function sourceLabel(): string
     {
-        return $this->source === InstrumentSource::Imported ? ImportedRecord::LABEL : 'Signed here';
+        return match ($this->source) {
+            InstrumentSource::Imported => ImportedRecord::LABEL,
+            InstrumentSource::Recorded => self::RECORDED_LABEL,
+            InstrumentSource::Envelope => 'Signed here',
+        };
     }
 
     /** @return BelongsTo<Contract, $this> */
@@ -136,7 +155,18 @@ class ContractInstrument extends Model
     }
 
     /**
-     * The imported record this instrument is, for an `imported` source.
+     * Every move of this instrument between contracts, oldest first.
+     *
+     * @return HasMany<ContractInstrumentMove, $this>
+     */
+    public function moves(): HasMany
+    {
+        return $this->hasMany(ContractInstrumentMove::class, 'instrument_id')->orderBy('id');
+    }
+
+    /**
+     * The imported record this instrument is, for an `imported` source, or the document a
+     * `recorded` notice was kept with.
      *
      * @return BelongsTo<ImportedRecord, $this>
      */
