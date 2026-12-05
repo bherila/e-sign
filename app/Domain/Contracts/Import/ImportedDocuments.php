@@ -13,6 +13,8 @@ use App\Domain\Identity\Models\Workspace;
 use Carbon\CarbonImmutable;
 use finfo;
 use Illuminate\Contracts\Config\Repository;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use Throwable;
 
 /**
@@ -20,8 +22,8 @@ use Throwable;
  *
  * The bytes are stored exactly as received under {@see ArtifactStorageKey::imported()} —
  * content-addressed, scoped by workspace, outside the envelope artifact root — through the same
- * {@see ArtifactStore} as an executed PDF, which writes and reads back before anything refers to
- * the key. Nothing here parses, renders or repairs a PDF: an imported document never enters
+ * {@see ArtifactStore} as an executed PDF, written and read back under a staging key and then
+ * moved into place before anything refers to it, and never written over ({@see publish()}). Nothing here parses, renders or repairs a PDF: an imported document never enters
  * preparation, so the preflight that refuses an already-signed upload never sees it. The one check
  * is that the bytes are a PDF — they start with `%PDF-` and sniff as one ({@see guardPdf()}) — so
  * a JSON file, an image or an HTML page is not kept as an agreement.
@@ -55,30 +57,120 @@ final readonly class ImportedDocuments
      * Store a whole document held in memory, and say where it is.
      *
      * @throws InvalidImport when the bytes are not a PDF or are too large.
+     * @throws ImportRefused `stored_document_mismatch` ({@see publish()}).
+     * @throws ArtifactStorageException
      */
     public function store(Workspace $workspace, string $bytes): StoredDocument
     {
         self::guardPdf($bytes);
 
         $sha256 = hash('sha256', $bytes);
-        $key = ArtifactStorageKey::imported($workspace->public_id, $sha256);
-        $disk = $this->disk();
+        $key = $this->publish($workspace, $bytes, $sha256);
 
-        $this->store->putVerified($disk, $key, $bytes, $sha256);
-
-        return new StoredDocument($disk, $key->value, $sha256, strlen($bytes));
+        return new StoredDocument($this->disk(), $key->value, $sha256, strlen($bytes));
     }
 
     /**
      * Store the bytes again if their object is missing. For an import that wrote them before its
      * record could protect them.
+     *
+     * @throws ImportRefused `stored_document_mismatch` ({@see publish()}).
+     * @throws ArtifactStorageException
      */
     public function ensureStored(Workspace $workspace, string $bytes): void
     {
-        $key = ArtifactStorageKey::imported($workspace->public_id, hash('sha256', $bytes));
+        $this->publish($workspace, $bytes, hash('sha256', $bytes));
+    }
 
-        if (! $this->store->exists($this->disk(), $key->value)) {
-            $this->store->putVerified($this->disk(), $key, $bytes, hash('sha256', $bytes));
+    /**
+     * Put the bytes under their content-addressed key without ever writing over an object that
+     * key already names.
+     *
+     * The key may already back agreements imported under other source ids, and a write in place
+     * that is interrupted would damage their PDF, which no refusal afterwards could restore. So:
+     *
+     *  - **The object exists and hashes to the key's digest:** it is these bytes; reuse it.
+     *  - **It exists and does not:** something damaged or replaced it. It is logged and left
+     *    exactly as it is for an operator to restore from backup, and the import is refused.
+     *  - **It does not exist:** the bytes are written and read back under a staging key of their
+     *    own, then moved into place — a rename on a local disk, a server-side copy on an
+     *    S3-compatible store — and the key is read back once more. A torn write is only ever
+     *    a staging object, removed on the way out.
+     *
+     * Two imports of the same new bytes racing here each stage their own copy; whichever moves
+     * last replaces a verified object with an identical verified one.
+     *
+     * @throws ImportRefused `stored_document_mismatch`.
+     * @throws ArtifactStorageException
+     */
+    private function publish(Workspace $workspace, string $bytes, string $sha256): ArtifactStorageKey
+    {
+        $disk = $this->disk();
+        $key = ArtifactStorageKey::imported($workspace->public_id, $sha256);
+
+        if ($this->store->exists($disk, $key->value)) {
+            $this->assertHolds($workspace, $disk, $key, $sha256);
+
+            return $key;
+        }
+
+        $staging = ArtifactStorageKey::importedStaging($workspace->public_id, (string) Str::ulid());
+
+        try {
+            $this->store->putVerified($disk, $staging, $bytes, $sha256);
+            $this->store->move($disk, $staging->value, $key->value);
+        } finally {
+            $this->removeStaging($disk, $staging);
+        }
+
+        $readBack = $this->store->digestOf($disk, $key->value);
+
+        if (! hash_equals($sha256, $readBack)) {
+            throw new ArtifactStorageException(
+                "Imported document {$key->value} on disk [{$disk}] read back as {$readBack} after it was moved into place, expected {$sha256}.",
+            );
+        }
+
+        return $key;
+    }
+
+    /**
+     * @throws ImportRefused `stored_document_mismatch` when the object no longer hashes to its key.
+     * @throws ArtifactStorageException
+     */
+    private function assertHolds(Workspace $workspace, string $disk, ArtifactStorageKey $key, string $sha256): void
+    {
+        $actual = $this->store->digestOf($disk, $key->value);
+
+        if (hash_equals($sha256, $actual)) {
+            return;
+        }
+
+        Log::error('A stored imported document no longer matches the digest in its key; it was left as it is.', [
+            'workspace' => $workspace->public_id,
+            'disk' => $disk,
+            'path' => $key->value,
+            'expected_sha256' => $sha256,
+            'actual_sha256' => $actual,
+        ]);
+
+        throw new ImportRefused(
+            ImportRefused::STORED_MISMATCH,
+            'This workspace already holds a stored copy of this document, and that copy no longer matches it. '
+            .'Nothing was imported and the stored copy was not changed; it needs to be restored before this document can be imported.',
+            ['sha256' => $sha256],
+        );
+    }
+
+    /** Best effort: after a successful move there is nothing there, and after a failure the failure is what matters. */
+    private function removeStaging(string $disk, ArtifactStorageKey $staging): void
+    {
+        try {
+            if ($this->store->exists($disk, $staging->value)) {
+                $this->store->delete($disk, $staging->value);
+            }
+        } catch (ArtifactStorageException) {
+            // Reported by the write or the move that failed, if either did.
         }
     }
 

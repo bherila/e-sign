@@ -18,6 +18,8 @@ use RuntimeException;
  *   import created.
  * - `contract_has_original` — an original was named for a contract that already has one.
  * - `upload_state` — the upload has already received its file.
+ * - `stored_document_mismatch` — the workspace already holds an object under this document's
+ *   digest and its bytes no longer hash to it. It is left as it is for an operator to restore.
  */
 final class ImportRefused extends RuntimeException
 {
@@ -28,6 +30,8 @@ final class ImportRefused extends RuntimeException
     public const HAS_ORIGINAL = 'contract_has_original';
 
     public const UPLOAD_STATE = 'upload_state';
+
+    public const STORED_MISMATCH = 'stored_document_mismatch';
 
     /**
      * @param  array<string, mixed>  $details

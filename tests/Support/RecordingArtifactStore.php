@@ -62,6 +62,12 @@ final class RecordingArtifactStore implements ArtifactStore
         }
     }
 
+    public function move(string $disk, string $from, string $to): void
+    {
+        $this->inner->move($disk, $from, $to);
+        $this->log[] = 'moved:'.$from.'->'.$to;
+    }
+
     public function digestOf(string $disk, string $path): string
     {
         return $this->inner->digestOf($disk, $path);

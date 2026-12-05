@@ -538,7 +538,10 @@ The PUT carries no credential; the signed URL is the authority and names one upl
 `document_id` in place of `document`. An upload is usable for 24 hours, by one import. If its
 stored bytes are no longer there as received, the import is `409 conflict` with
 `details.reason: "upload_state"`: upload the file again. Inline or uploaded, the file must
-start with `%PDF-` and its content must sniff as a PDF.
+start with `%PDF-` and its content must sniff as a PDF. If the workspace already holds this
+PDF and the stored copy no longer matches its digest, the import or the PUT is `409 conflict`
+with `details.reason: "stored_document_mismatch"`; the stored copy is left for an operator to
+restore.
 
 `GET /contracts/{contract}/instruments/{instrument}/document` streams an imported PDF back
 with `X-Document-Sha256`. An instrument signed here is `404` there: its PDF is an artifact of

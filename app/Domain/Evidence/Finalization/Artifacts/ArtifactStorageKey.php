@@ -73,8 +73,8 @@ final readonly class ArtifactStorageKey
      *     imported/{workspace public id}/imported_pdf-{sha256}.pdf
      *
      * Content-addressed and scoped by workspace like every other key here, so the same bytes
-     * imported twice in one workspace are one object, and a write can only replace an object with
-     * itself.
+     * imported twice in one workspace are one object. That object may back several agreements, so
+     * it is never written in place: see `ImportedDocuments::publish()`.
      */
     public static function imported(string $workspacePublicId, string $sha256): self
     {
@@ -84,6 +84,24 @@ final readonly class ArtifactStorageKey
             self::segment($workspacePublicId, 'workspace public id'),
             self::IMPORTED_KIND,
             self::digest($sha256),
+        ));
+    }
+
+    /**
+     * Where an imported PDF is written and verified before it is moved to its
+     * {@see imported()} key, so that key never holds a partial write:
+     *
+     *     imported/{workspace public id}/staging/{token}.pdf
+     *
+     * `$token` is unique to the one write (a ULID), so two imports of the same bytes never share it.
+     */
+    public static function importedStaging(string $workspacePublicId, string $token): self
+    {
+        return new self(sprintf(
+            '%s/%s/staging/%s.pdf',
+            self::IMPORTED_ROOT,
+            self::segment($workspacePublicId, 'workspace public id'),
+            self::segment($token, 'staging token'),
         ));
     }
 

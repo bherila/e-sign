@@ -307,6 +307,11 @@ sealed or stamped, and no envelope exists for it.
   every artifact but under its own root and kind: `imported/{workspace}/imported_pdf-{sha256}.pdf`.
   It is not a row in `artifacts`, which belongs to envelopes; envelope housekeeping
   (`esign:artifacts:prune-staging`, `esign:retention:purge-blobs`) never walks that root.
+  The same PDF imported again in the workspace reuses the object once it hashes to its key; it
+  is never written over, since it may already back other agreements. A new object is written
+  and read back under `imported/{workspace}/staging/`, then moved into place, so its key never
+  holds a partial write. An object that no longer hashes to its key is logged and left alone,
+  and the import is refused (`409`, `details.reason: "stored_document_mismatch"`).
 - **An imported record** (`contract_imported_records`): the digest and size, the source system
   and the id there, the source's own digest and algorithm if it gave one, the **verification
   state** — `matched`, `mismatched` (imported anyway, and said so) or `unverifiable` (no digest

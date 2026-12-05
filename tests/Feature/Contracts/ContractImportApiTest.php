@@ -8,6 +8,7 @@ use App\Domain\Contracts\ContractRecorder;
 use App\Domain\Contracts\Enums\InstrumentKind;
 use App\Domain\Contracts\History\HistoryFlags;
 use App\Domain\Contracts\Import\ContractImporter;
+use App\Domain\Contracts\Import\ImportedDocuments;
 use App\Domain\Contracts\Import\ImportOutcome;
 use App\Domain\Contracts\Import\ImportRequestParser;
 use App\Domain\Contracts\Models\Contract;
@@ -15,6 +16,9 @@ use App\Domain\Contracts\Models\ContractImportUpload;
 use App\Domain\Contracts\Models\ContractInstrument;
 use App\Domain\Contracts\Models\ContractTerm;
 use App\Domain\Contracts\Models\ImportedRecord;
+use App\Domain\Evidence\Finalization\Artifacts\ArtifactStorageKey;
+use App\Domain\Evidence\Finalization\Artifacts\ArtifactStore;
+use App\Domain\Evidence\Finalization\Exceptions\ArtifactStorageException;
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditEvent;
 use App\Domain\Identity\Credentials\Scope;
@@ -23,11 +27,13 @@ use Carbon\CarbonImmutable;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Testing\TestResponse;
 use Tests\Support\ContractScenario;
 use Tests\Support\ImportScenario;
 use Tests\Support\NativeApiScenario;
+use Tests\Support\SyntheticConsumer\InMemoryObjectStore;
 use Tests\TestCase;
 
 /**
@@ -627,6 +633,96 @@ final class ContractImportApiTest extends TestCase
         $this->assertSame($before, $this->temporaryCopies());
     }
 
+    public function test_a_second_import_of_the_same_pdf_reuses_its_object_and_never_rewrites_it(): void
+    {
+        $pdf = ImportScenario::pdf('shared by two source ids');
+        $this->import(ImportScenario::body('SHARED-1', [], $pdf))->assertCreated();
+        $path = ImportedRecord::query()->sole()->path;
+
+        // From here every write tears: half the bytes land where they were sent, then it fails.
+        $this->app->instance(ArtifactStore::class, $this->tearingStore());
+
+        $second = app(ContractImporter::class)->import(
+            $this->scenario->workspace,
+            ImportRequestParser::parse(ImportScenario::body('SHARED-2', [], $pdf)),
+            AuditActor::system('tests'),
+        );
+
+        $this->assertSame(ImportOutcome::CREATED, $second->outcome);
+
+        $this->assertSame($pdf, Storage::disk('documents')->get($path), 'The first agreement\'s PDF is intact.');
+        $this->assertSame([$path, $path], ImportedRecord::query()->orderBy('id')->pluck('path')->all());
+        $this->assertSame([$path], Storage::disk('documents')->allFiles());
+    }
+
+    public function test_a_new_pdf_is_never_visible_under_its_key_half_written(): void
+    {
+        $this->app->instance(ArtifactStore::class, $this->tearingStore());
+        $pdf = ImportScenario::pdf('torn on the way in');
+
+        try {
+            app(ImportedDocuments::class)->store($this->scenario->workspace, $pdf);
+            $this->fail('A torn write was reported as stored.');
+        } catch (ArtifactStorageException) {
+            // Expected.
+        }
+
+        $this->assertSame([], Storage::disk('documents')->allFiles(), 'Neither the key nor a staging copy is left.');
+
+        // A store that works publishes it under its key and leaves nothing beside it.
+        $this->app->forgetInstance(ArtifactStore::class);
+        $stored = app(ImportedDocuments::class)->store($this->scenario->workspace, $pdf);
+
+        $this->assertSame([$stored->path], Storage::disk('documents')->allFiles());
+        $this->assertSame($pdf, Storage::disk('documents')->get($stored->path));
+    }
+
+    public function test_an_imported_pdf_is_published_through_a_staging_key_on_an_object_store_too(): void
+    {
+        InMemoryObjectStore::register();
+        Storage::forgetDisk('documents');
+        config(['filesystems.disks.documents' => InMemoryObjectStore::disk('esign-import-publish')]);
+
+        try {
+            $pdf = ImportScenario::pdf('on an object store');
+            $documents = app(ImportedDocuments::class);
+            $stored = $documents->store($this->scenario->workspace, $pdf);
+            $again = $documents->store($this->scenario->workspace, $pdf);
+
+            $this->assertSame($stored->path, $again->path);
+            $this->assertSame([$stored->path], InMemoryObjectStore::keys('esign-import-publish'));
+            $this->assertSame($pdf, Storage::disk('documents')->get($stored->path));
+        } finally {
+            InMemoryObjectStore::forget();
+        }
+    }
+
+    public function test_a_stored_object_that_no_longer_matches_its_digest_is_refused_and_left_alone(): void
+    {
+        Log::spy();
+        $pdf = ImportScenario::pdf('damaged in storage');
+        $path = 'imported/'.$this->scenario->workspace->public_id.'/imported_pdf-'.hash('sha256', $pdf).'.pdf';
+        $damaged = substr($pdf, 0, 20);
+        Storage::disk('documents')->put($path, $damaged);
+
+        $this->import(ImportScenario::body('DAMAGED-1', [], $pdf))
+            ->assertConflict()
+            ->assertJsonPath('error.details.reason', 'stored_document_mismatch');
+
+        $issued = $this->postJson('/api/v1/contracts/import/uploads', ['file_name' => 'd.pdf', 'file_size' => strlen($pdf)], $this->headers([Scope::ContractsWrite]));
+        $this->call('PUT', (string) $issued->json('upload_url'), [], [], [], ['CONTENT_TYPE' => 'application/pdf'], $pdf)
+            ->assertConflict()
+            ->assertJsonPath('error.details.reason', 'stored_document_mismatch');
+
+        $this->assertSame($damaged, Storage::disk('documents')->get($path), 'The object is not overwritten.');
+        $this->assertSame([$path], Storage::disk('documents')->allFiles());
+        $this->assertSame(0, ImportedRecord::query()->count());
+        $this->assertNull(ContractImportUpload::query()->sole()->uploaded_at, 'The upload can be retried once an operator restores the object.');
+        Log::shouldHaveReceived('error')
+            ->withArgs(fn (string $message, array $context = []): bool => str_contains($message, 'no longer matches') && ($context['path'] ?? null) === $path)
+            ->twice();
+    }
+
     public function test_an_instrument_has_exactly_one_source(): void
     {
         $this->import(ImportScenario::body('INV-1'))->assertCreated();
@@ -662,6 +758,62 @@ final class ContractImportApiTest extends TestCase
     private function headers(array $scopes): array
     {
         return NativeApiScenario::headers($this->scenario->credential($scopes));
+    }
+
+    /**
+     * An {@see ArtifactStore} whose every write tears, as an interrupted write to a local disk
+     * does: half the bytes land at the key it was given, then it fails.
+     */
+    private function tearingStore(): ArtifactStore
+    {
+        $inner = app(ArtifactStore::class);
+
+        return new class($inner) implements ArtifactStore
+        {
+            public function __construct(private readonly ArtifactStore $inner) {}
+
+            public function putVerified(string $disk, ArtifactStorageKey $key, string $bytes, string $sha256): void
+            {
+                Storage::disk($disk)->put($key->value, substr($bytes, 0, intdiv(strlen($bytes), 2)));
+
+                throw new ArtifactStorageException("Storing artifact {$key->value} was interrupted.");
+            }
+
+            public function move(string $disk, string $from, string $to): void
+            {
+                $this->inner->move($disk, $from, $to);
+            }
+
+            public function digestOf(string $disk, string $path): string
+            {
+                return $this->inner->digestOf($disk, $path);
+            }
+
+            public function exists(string $disk, string $path): bool
+            {
+                return $this->inner->exists($disk, $path);
+            }
+
+            public function get(string $disk, string $path): string
+            {
+                return $this->inner->get($disk, $path);
+            }
+
+            public function readStream(string $disk, string $path)
+            {
+                return $this->inner->readStream($disk, $path);
+            }
+
+            public function listWithTimestamps(string $disk, string $prefix): array
+            {
+                return $this->inner->listWithTimestamps($disk, $prefix);
+            }
+
+            public function delete(string $disk, string $path): void
+            {
+                $this->inner->delete($disk, $path);
+            }
+        };
     }
 
     /**
