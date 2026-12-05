@@ -403,8 +403,10 @@ With no `esign.retention.executed_documents_days` nothing is ever removed. Eligi
 checked again at the moment of removal, holding the locks of every contract whose records name
 the same object. Because storage is content-addressed, one PDF can back several records: each
 record is marked purged when its own check passes, but the object is deleted only by the last
-reference — while any other record still holds it, or an upload that can still be imported
-names it, it stays. An import checks that the object is still there, with its digest, before
+reference — while any other record still holds it, it stays. The last record is not marked at
+all while an upload that can still be imported names the same bytes: it stays eligible, so a
+later run marks it once that upload has become a record of its own, or removes the object once
+the upload has expired unused (an upload is usable for 24 hours). An import checks that the object is still there, with its digest, before
 recording it. A purged record keeps its digest, source and importer, is still shown, and reads
 as removed (its download is a 404 saying so) even while its bytes remain for another record.
 Each purge is audited as `contracts.imported_document.purged`.

@@ -15,6 +15,7 @@ use App\Domain\Identity\Credentials\Scope;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Testing\TestResponse;
 use Tests\Support\ImportScenario;
 use Tests\Support\NativeApiScenario;
 use Tests\TestCase;
@@ -61,7 +62,7 @@ final class ImportedRecordRetentionTest extends TestCase
 
         $result = $this->retention()->purge($plan, $this->policy(), AuditActor::console('test'));
 
-        $this->assertEquals(['purged' => 1, 'objects_removed' => 1, 'shared_kept' => 0, 'skipped' => 0, 'failed' => 0], $result);
+        $this->assertEquals(['purged' => 1, 'objects_removed' => 1, 'shared_kept' => 0, 'waiting_for_upload' => 0, 'skipped' => 0, 'failed' => 0], $result);
 
         $long->refresh();
         $this->assertNotNull($long->bytes_purged_at);
@@ -143,7 +144,7 @@ final class ImportedRecordRetentionTest extends TestCase
         $onlyFirst = ['records' => array_values(array_filter($plan['records'], static fn (array $planned): bool => $planned['record'] === $first->public_id))] + $plan;
         $result = $this->retention()->purge($onlyFirst, $this->policy(), AuditActor::console('test'));
 
-        $this->assertSame(['purged' => 1, 'objects_removed' => 0, 'shared_kept' => 1, 'skipped' => 0, 'failed' => 0], $result);
+        $this->assertSame(['purged' => 1, 'objects_removed' => 0, 'shared_kept' => 1, 'waiting_for_upload' => 0, 'skipped' => 0, 'failed' => 0], $result);
         $this->assertNotNull($first->refresh()->bytes_purged_at);
         $this->assertTrue(Storage::disk('documents')->exists($second->path));
 
@@ -167,7 +168,7 @@ final class ImportedRecordRetentionTest extends TestCase
         app(ContractLegalHold::class)->release($this->contract('SHARED-B'), 'Released', AuditActor::console('test'));
         $result = $this->retention()->purge($this->retention()->plan($this->policy()), $this->policy(), AuditActor::console('test'));
 
-        $this->assertSame(['purged' => 1, 'objects_removed' => 1, 'shared_kept' => 0, 'skipped' => 0, 'failed' => 0], $result);
+        $this->assertSame(['purged' => 1, 'objects_removed' => 1, 'shared_kept' => 0, 'waiting_for_upload' => 0, 'skipped' => 0, 'failed' => 0], $result);
         $this->assertFalse(Storage::disk('documents')->exists($second->path));
     }
 
@@ -175,26 +176,59 @@ final class ImportedRecordRetentionTest extends TestCase
     {
         $pdf = ImportScenario::pdf('uploaded and imported');
         $ended = $this->importEnding('UPLOAD-ENDED', '2025-03-31', $pdf);
+        $issued = $this->uploadOnly($pdf);
 
-        $headers = NativeApiScenario::headers($this->scenario->credential([Scope::ContractsWrite]));
-        $issued = $this->postJson('/api/v1/contracts/import/uploads', ['file_name' => 'same.pdf', 'file_size' => strlen($pdf)], $headers)->assertCreated();
-        $this->call('PUT', (string) $issued->json('upload_url'), [], [], [], ['CONTENT_TYPE' => 'application/pdf'], $pdf)->assertOk();
-
+        // The last record whose bytes the upload also names is left as it was: still eligible.
         $result = $this->retention()->purge($this->retention()->plan($this->policy()), $this->policy(), AuditActor::console('test'));
 
-        $this->assertSame(1, $result['purged']);
-        $this->assertSame(1, $result['shared_kept']);
-        $this->assertSame(0, $result['objects_removed']);
-        $this->assertNotNull($ended->refresh()->bytes_purged_at);
+        $this->assertSame(['purged' => 0, 'objects_removed' => 0, 'shared_kept' => 0, 'waiting_for_upload' => 1, 'skipped' => 0, 'failed' => 0], $result);
+        $this->assertNull($ended->refresh()->bytes_purged_at);
         $this->assertTrue(Storage::disk('documents')->exists($ended->path));
 
         // The upload is still good for the import it was made for.
+        $headers = NativeApiScenario::headers($this->scenario->credential([Scope::ContractsWrite]));
         $this->postJson('/api/v1/contracts/import', ['document_id' => $issued->json('document_id')] + array_diff_key(
             ImportScenario::body('UPLOAD-LATER', ['contract_reference' => 'UPLOAD-LATER']),
             ['document' => true],
         ), $headers)->assertCreated();
 
+        // Imported, the upload became a record of its own that holds the bytes: the ended record goes.
+        $result = $this->retention()->purge($this->retention()->plan($this->policy()), $this->policy(), AuditActor::console('test'));
+
+        $this->assertSame(['purged' => 1, 'objects_removed' => 0, 'shared_kept' => 1, 'waiting_for_upload' => 0, 'skipped' => 0, 'failed' => 0], $result);
+        $this->assertNotNull($ended->refresh()->bytes_purged_at);
         $this->assertSame($pdf, Storage::disk('documents')->get($ended->path));
+    }
+
+    public function test_an_object_an_expired_upload_named_is_removed_on_a_later_run(): void
+    {
+        $pdf = ImportScenario::pdf('uploaded and never imported');
+        $ended = $this->importEnding('UPLOAD-ABANDONED', '2025-03-31', $pdf);
+        $this->uploadOnly($pdf);
+
+        $first = $this->retention()->purge($this->retention()->plan($this->policy()), $this->policy(), AuditActor::console('test'));
+        $this->assertSame(1, $first['waiting_for_upload']);
+        $this->assertTrue(Storage::disk('documents')->exists($ended->path));
+
+        // The upload expires unused. The record was never marked, so the next run plans it again
+        // and the object goes with it.
+        $this->travel(2)->days();
+        $plan = $this->retention()->plan($this->policy());
+        $this->assertSame([$ended->public_id], array_column($plan['records'], 'record'));
+        $result = $this->retention()->purge($plan, $this->policy(), AuditActor::console('test'));
+
+        $this->assertSame(['purged' => 1, 'objects_removed' => 1, 'shared_kept' => 0, 'waiting_for_upload' => 0, 'skipped' => 0, 'failed' => 0], $result);
+        $this->assertNotNull($ended->refresh()->bytes_purged_at);
+        $this->assertFalse(Storage::disk('documents')->exists($ended->path));
+    }
+
+    private function uploadOnly(string $pdf): TestResponse
+    {
+        $headers = NativeApiScenario::headers($this->scenario->credential([Scope::ContractsWrite]));
+        $issued = $this->postJson('/api/v1/contracts/import/uploads', ['file_name' => 'same.pdf', 'file_size' => strlen($pdf)], $headers)->assertCreated();
+        $this->call('PUT', (string) $issued->json('upload_url'), [], [], [], ['CONTENT_TYPE' => 'application/pdf'], $pdf)->assertOk();
+
+        return $issued;
     }
 
     public function test_without_a_window_nothing_is_ever_removed(): void

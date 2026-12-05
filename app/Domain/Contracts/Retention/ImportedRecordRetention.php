@@ -37,10 +37,11 @@ use Illuminate\Database\Query\Builder;
  * - **Only the last reference removes the object.** Keys are content-addressed per workspace, so
  *   several records can name one object, and so can an upload-first upload waiting to be
  *   imported. A record whose own re-check passes is marked purged, but the object is deleted
- *   only when no other record still holds it and no usable upload names it; otherwise it stays
- *   (`shared_kept`) for the reference that does, even one that is itself eligible, because its
- *   own re-check may still find a hold. (An import also checks the object is there before
- *   recording it.)
+ *   only when no other record still holds it; otherwise it stays (`shared_kept`) for the record
+ *   that does, even one that is itself eligible, because its own re-check may still find a
+ *   hold. The last record whose bytes a usable upload also names is not marked at all
+ *   (`waiting_for_upload`): it stays eligible, so a later run removes the object once the upload
+ *   has expired unused. (An import also checks the object is there before recording it.)
  * - **The row survives.** `bytes_purged_at` is set and the digest, source and importer stay: the
  *   document is destroyed, not the evidence that there was one.
  */
@@ -92,12 +93,12 @@ final readonly class ImportedRecordRetention
      * Remove the bytes of the records the plan named that are still eligible.
      *
      * @param  array{cutoff: string|null, records: list<array{id: int, record: string, contract: string, ended_at: string, sha256: string, disk: string, path: string}>, held: int}  $plan
-     * @return array{purged: int, objects_removed: int, shared_kept: int, skipped: int, failed: int}
+     * @return array{purged: int, objects_removed: int, shared_kept: int, waiting_for_upload: int, skipped: int, failed: int}
      */
     public function purge(array $plan, RetentionPolicy $policy, AuditActor $actor, ?CarbonImmutable $now = null): array
     {
         $cutoff = $this->cutoff($policy, $now ?? CarbonImmutable::now());
-        $result = ['purged' => 0, 'objects_removed' => 0, 'shared_kept' => 0, 'skipped' => 0, 'failed' => 0];
+        $result = ['purged' => 0, 'objects_removed' => 0, 'shared_kept' => 0, 'waiting_for_upload' => 0, 'skipped' => 0, 'failed' => 0];
 
         if ($cutoff === null) {
             $result['skipped'] = count($plan['records']);
@@ -126,28 +127,40 @@ final readonly class ImportedRecordRetention
                     return;
                 }
 
-                // Any other record still holding these bytes — eligible or not, since its own
-                // re-check may yet refuse — or an upload that can still be imported keeps the
-                // object. Only the last reference to go removes it.
                 // Uploads first. An import that has claimed an upload holds that row locked until
                 // it commits, so this locking read waits for it; the records read after it then
                 // sees the committed record. In the other order the records read could miss a
                 // record committed while the uploads read was waiting.
-                $keptFor = $this->db->table('contract_import_uploads')
+                $uploadPending = $this->db->table('contract_import_uploads')
                     ->where('disk', $planned['disk'])
                     ->where('path', $planned['path'])
                     ->whereNotNull('uploaded_at')
                     ->whereNull('consumed_at')
                     ->where('expires_at', '>', CarbonImmutable::now()->toDateTimeString())
                     ->sharedLock()
-                    ->first(['id']) !== null
-                    || $this->db->table('contract_imported_records')
-                        ->where('disk', $planned['disk'])
-                        ->where('path', $planned['path'])
-                        ->where('id', '!=', $planned['id'])
-                        ->whereNull('bytes_purged_at')
-                        ->sharedLock()
-                        ->first(['id']) !== null;
+                    ->first(['id']) !== null;
+
+                // Any other record still holding these bytes — eligible or not, since its own
+                // re-check may yet refuse — keeps the object. Only the last reference to go
+                // removes it, and that record is still unpurged, so a later run considers it.
+                $keptFor = $this->db->table('contract_imported_records')
+                    ->where('disk', $planned['disk'])
+                    ->where('path', $planned['path'])
+                    ->where('id', '!=', $planned['id'])
+                    ->whereNull('bytes_purged_at')
+                    ->sharedLock()
+                    ->first(['id']) !== null;
+
+                // The last record, with only an upload not yet imported naming the same bytes:
+                // left as it is. Marking it would leave no unpurged record to reconsider the
+                // object, so if the upload then expired unused, nothing would ever remove it.
+                // Unmarked, the next run plans it again and removes the object once the upload
+                // has expired, or marks it once the upload became a record of its own.
+                if (! $keptFor && $uploadPending) {
+                    $result['waiting_for_upload']++;
+
+                    return;
+                }
 
                 $removed = false;
 

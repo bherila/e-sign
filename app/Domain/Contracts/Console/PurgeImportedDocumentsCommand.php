@@ -60,11 +60,13 @@ final class PurgeImportedDocumentsCommand extends Command
         $result = $retention->purge($plan, $policy, AuditActor::console('esign:contracts:purge-imported'));
 
         $this->info(sprintf(
-            'Purged %d record(s): %d object(s) removed, %d kept because another record or a pending upload still holds the same bytes. '
+            'Purged %d record(s): %d object(s) removed, %d kept because another record still holds the same bytes. '
+            .'%d left for a later run while an upload not yet imported names the same bytes. '
             .'%d skipped after a re-check, %d could not be removed.',
             $result['purged'],
             $result['objects_removed'],
             $result['shared_kept'],
+            $result['waiting_for_upload'],
             $result['skipped'],
             $result['failed'],
         ));
