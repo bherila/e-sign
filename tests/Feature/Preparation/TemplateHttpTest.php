@@ -12,6 +12,7 @@ use App\Domain\Preparation\Schema\FieldSchemaDocument;
 use App\Domain\Preparation\Templates\Models\Template;
 use App\Domain\Preparation\Templates\Models\TemplateVersion;
 use App\Domain\Preparation\Templates\TemplateService;
+use App\Domain\Signing\Capture\ConsentPolicy;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
@@ -160,7 +161,8 @@ class TemplateHttpTest extends TestCase
         $response = $this->actingAs($this->sender)->post($this->versionsUrl($template), [
             'document_id' => $this->document->public_id,
             'field_schema' => FieldSchemaFixture::asArray(),
-            'consent_policy_version' => 'consent-2026-09-01',
+            // Echoing the release's own version back is accepted; it is never a choice.
+            'consent_policy_version' => ConsentPolicy::VERSION,
             'render_settings' => ['date_format' => 'us', 'include_certificate_page' => false],
         ], self::JSON);
 
@@ -175,7 +177,7 @@ class TemplateHttpTest extends TestCase
             ->assertJsonPath('document.revision_id', $this->document->reviewRevision()?->public_id)
             ->assertJsonPath('document.sha256', $this->document->reviewRevision()?->sha256)
             ->assertJsonPath('field_schema_sha256', $expectedDigest)
-            ->assertJsonPath('consent_policy_version', 'consent-2026-09-01')
+            ->assertJsonPath('consent_policy_version', ConsentPolicy::VERSION)
             ->assertJsonPath('render_settings.date_format', 'us')
             ->assertJsonPath('render_settings.include_certificate_page', false)
             ->assertJsonPath('recipients.0.id', 'buyer')
@@ -189,6 +191,28 @@ class TemplateHttpTest extends TestCase
         $this->assertStringNotContainsString('"disk"', $body);
         $this->assertStringNotContainsString('"path"', $body);
         $this->assertStringNotContainsString((string) $this->document->reviewRevision()?->path, $body);
+    }
+
+    public function test_a_consent_version_other_than_the_releases_is_refused(): void
+    {
+        $template = $this->createTemplate();
+
+        $this->actingAs($this->sender)->post($this->versionsUrl($template), [
+            'document_id' => $this->document->public_id,
+            'field_schema' => FieldSchemaFixture::asArray(),
+            'consent_policy_version' => '2026-09-01',
+        ], self::JSON)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['consent_policy_version' => 'not chosen']);
+
+        $this->draftVersion($template);
+
+        $this->actingAs($this->sender)
+            ->patch($this->versionsUrl($template).'/1', ['consent_policy_version' => '2027-01-01'], self::JSON)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('consent_policy_version');
+
+        $this->assertSame(1, TemplateVersion::query()->count());
     }
 
     public function test_a_version_can_be_addressed_by_number_or_by_ulid(): void
@@ -219,12 +243,11 @@ class TemplateHttpTest extends TestCase
 
         $this->actingAs($this->sender)
             ->patch($this->versionsUrl($template).'/1', [
-                'consent_policy_version' => 'consent-2027-01-01',
                 'render_settings' => ['signature_appearance' => 'drawn'],
             ], self::JSON)
             ->assertOk()
             ->assertJsonPath('version', 1)
-            ->assertJsonPath('consent_policy_version', 'consent-2027-01-01')
+            ->assertJsonPath('consent_policy_version', ConsentPolicy::VERSION)
             ->assertJsonPath('render_settings.signature_appearance', 'drawn');
 
         $this->actingAs($this->sender)
@@ -233,11 +256,11 @@ class TemplateHttpTest extends TestCase
             ->assertJsonPath('status', 'published');
 
         $this->actingAs($this->sender)
-            ->patch($this->versionsUrl($template).'/1', ['consent_policy_version' => 'rewritten'], self::JSON)
+            ->patch($this->versionsUrl($template).'/1', ['render_settings' => ['signature_appearance' => 'typed']], self::JSON)
             ->assertStatus(409)
             ->assertJsonPath('code', 'version_published');
 
-        $this->assertSame('consent-2027-01-01', $version->fresh()?->consent_policy_version);
+        $this->assertSame('drawn', $version->fresh()?->renderSettings()->signatureAppearance);
     }
 
     public function test_publishing_makes_the_version_current_and_a_second_publish_is_409(): void
@@ -525,7 +548,7 @@ class TemplateHttpTest extends TestCase
             'field_schema' => FieldSchemaFixture::asArray(),
         ], self::JSON)->assertForbidden();
         $this->actingAs($auditor)->patch($this->versionsUrl($template).'/1', [
-            'consent_policy_version' => 'x',
+            'render_settings' => ['date_format' => 'us'],
         ], self::JSON)->assertForbidden();
         $this->actingAs($auditor)->post($this->versionsUrl($template).'/1/publish', [], self::JSON)->assertForbidden();
         $this->actingAs($auditor)->post($this->templateUrl($template).'/aliases', [

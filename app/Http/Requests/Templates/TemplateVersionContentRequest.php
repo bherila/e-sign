@@ -6,6 +6,7 @@ namespace App\Http\Requests\Templates;
 
 use App\Domain\Identity\Enums\WorkspacePermission;
 use App\Domain\Preparation\Templates\RenderSettings;
+use App\Domain\Signing\Capture\ConsentPolicy;
 use Illuminate\Validation\Rule;
 
 /**
@@ -14,8 +15,8 @@ use Illuminate\Validation\Rule;
  * Two layers of validation, and the split is deliberate:
  *
  *  - **Here**: the request *shape*. Is `field_schema` an object at all, is
- *    `render_settings` restricted to the declared keys, is `consent_policy_version` a
- *    plausible string. These produce ordinary Laravel 422s with a field name a form can
+ *    `render_settings` restricted to the declared keys, is `consent_policy_version`, when
+ *    sent at all, the notice this release shows. These produce ordinary Laravel 422s with a field name a form can
  *    attach a message to.
  *  - **In the domain**: what the field set *means*. Duplicate ids, fields bound to
  *    recipients that do not exist, rectangles off the edge of a page. Those come from
@@ -45,7 +46,9 @@ abstract class TemplateVersionContentRequest extends WorkspaceTemplateRequest
     protected function contentRules(): array
     {
         return [
-            'consent_policy_version' => ['sometimes', 'nullable', 'string', 'max:64'],
+            // Recorded from the release, never chosen ({@see ConsentPolicy::VERSION}). Sending the
+            // current version is accepted so a caller that echoes it back keeps working.
+            'consent_policy_version' => ['sometimes', 'nullable', 'string', Rule::in([ConsentPolicy::VERSION])],
 
             'render_settings' => [
                 'sometimes',
@@ -70,6 +73,8 @@ abstract class TemplateVersionContentRequest extends WorkspaceTemplateRequest
             'field_schema.array' => 'Send the native field schema document as a JSON object.',
             'render_settings.array' => 'Unrecognised render setting. Render settings are a declared '
                 .'capability: an unknown one is refused rather than stored and ignored.',
+            'consent_policy_version.in' => 'The consent policy version is recorded from the notice this release shows ('
+                .ConsentPolicy::VERSION.'), not chosen. Leave it out.',
         ];
     }
 
@@ -83,13 +88,6 @@ abstract class TemplateVersionContentRequest extends WorkspaceTemplateRequest
         $schema = $this->input('field_schema');
 
         return is_array($schema) ? $schema : null;
-    }
-
-    public function consentPolicyVersion(): ?string
-    {
-        $version = $this->input('consent_policy_version');
-
-        return is_string($version) && trim($version) !== '' ? trim($version) : null;
     }
 
     /**

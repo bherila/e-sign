@@ -7,6 +7,7 @@ namespace Tests\Feature\Integration\Native;
 use App\Domain\Signing\Envelopes\EnvelopeState;
 use App\Domain\Signing\Models\Envelope;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Tests\Support\NativeApiScenario;
 use Tests\Support\SigningFixtures;
 use Tests\TestCase;
@@ -119,6 +120,35 @@ class NativeApiEnvelopeTest extends TestCase
             ->assertStatus(422)
             ->assertJsonPath('error.code', 'validation_failed')
             ->assertJsonStructure(['error' => ['code', 'message', 'details' => ['fields']]]);
+    }
+
+    public function test_a_consent_version_other_than_the_releases_is_refused(): void
+    {
+        $scenario = NativeApiScenario::create();
+        $version = $scenario->publishedTemplateVersion();
+
+        $this->postJson('/api/v1/envelopes', [
+            'template_version_id' => $version->public_id,
+            'consent_policy_version' => '2026-09-01',
+        ], NativeApiScenario::headers($scenario->credential()))
+            ->assertStatus(422)
+            ->assertJsonPath('error.code', 'validation_failed');
+    }
+
+    public function test_a_template_version_published_under_an_earlier_notice_is_refused(): void
+    {
+        $scenario = NativeApiScenario::create();
+        $version = $scenario->publishedTemplateVersion();
+        // Published before an upgrade; a published version keeps what it recorded.
+        DB::table('template_versions')->where('id', $version->getKey())->update(['consent_policy_version' => '2026-09-01']);
+
+        $this->postJson('/api/v1/envelopes', [
+            'template_version_id' => $version->public_id,
+        ], NativeApiScenario::headers($scenario->credential()))
+            ->assertStatus(422)
+            ->assertJsonPath('error.details.reason', 'consent_policy_outdated');
+
+        $this->assertDatabaseCount('envelopes', 0);
     }
 
     public function test_creating_from_neither_a_template_nor_a_document_is_refused(): void

@@ -9,6 +9,7 @@ use App\Domain\Preparation\Documents\DocumentSet;
 use App\Domain\Preparation\Documents\Models\DocumentRevision;
 use App\Domain\Preparation\Schema\Recipient as SchemaRecipient;
 use App\Domain\Preparation\Schema\RecipientDesignation;
+use App\Domain\Signing\Capture\ConsentPolicy;
 use App\Domain\Signing\Contracts\EnvelopeEventSink;
 use App\Domain\Signing\Exceptions\InvalidEnvelopeSnapshot;
 use App\Domain\Signing\Models\Envelope;
@@ -53,6 +54,12 @@ final readonly class EnvelopeFactory
         EnvelopeSourceSnapshot $snapshot,
         ?User $createdBy = null,
     ): Envelope {
+        // Every new agreement records the notice this release shows. One that recorded another
+        // could not be signed: the page refuses an assent under a version it is not displaying.
+        if ($snapshot->consentPolicyVersion !== ConsentPolicy::VERSION) {
+            throw InvalidEnvelopeSnapshot::outdatedConsentPolicy($snapshot->consentPolicyVersion, ConsentPolicy::VERSION);
+        }
+
         $revision = DocumentRevision::query()->with('document')->find($snapshot->documentRevisionId);
 
         if ($revision === null) {

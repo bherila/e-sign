@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Signing\Capture;
 
-use Illuminate\Contracts\Config\Repository;
+use App\Domain\Signing\Envelopes\EnvelopeFactory;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -21,9 +21,13 @@ use RuntimeException;
  *
  * Which *version* was displayed is a different question, and the envelope already answers
  * it: `envelopes.consent_policy_version` is snapshotted at creation and copied onto the
- * attestation. This class reads `config('esign.signing.consent_policy_version')` only to say
- * whether the file on disk is that version's text, and hands the answer to the page rather
- * than resolving it silently ({@see ConsentText}).
+ * attestation. {@see self::VERSION} names the text in this release, so the page can say
+ * whether an envelope's recorded version is the text on disk, and hands that answer to the
+ * page rather than resolving it silently ({@see ConsentText}).
+ *
+ * The version is a constant beside the files rather than deployment configuration: the text
+ * and its name ship together, so no deployment can show one notice under another's name. A
+ * new template version and a new agreement always record it ({@see EnvelopeFactory}).
  *
  * The Markdown is converted with the framework's own CommonMark configuration and no raw
  * HTML passthrough, so a file edited into containing a `<script>` renders as the characters
@@ -40,31 +44,31 @@ final class ConsentPolicy
      * a signature, so the signer's notice — "you are placing your electronic signature" — would
      * describe an act they are not performing.
      *
-     * One version string covers both files: `ESIGN_CONSENT_POLICY_VERSION` names the pair, and
-     * a substantive change to either is a new version. Which of the two a person was shown is
+     * One version string covers both files: {@see self::VERSION} names the pair, and a
+     * substantive change to either is a new version. Which of the two a person was shown is
      * then the recorded version plus their designation, which the attestation's field schema
      * digest already binds.
      */
     public const APPROVAL_PATH = 'resources/views/signing/consent-approval.md';
 
+    /**
+     * The version of the notice pair in this release.
+     *
+     * Change it in the same commit as any substantive change to either file. Agreements already
+     * sent keep the version they recorded; the signing page then says their text has moved on
+     * and refuses the assent, and the sender recreates them from a template version published
+     * under this one.
+     */
+    public const VERSION = '2026-12-01';
+
     public function __construct(
-        private readonly Repository $config,
         private readonly Filesystem $files,
     ) {}
 
-    /** The version the deployment declares the text on disk to be. */
+    /** The version the text on disk is. */
     public function textVersion(): string
     {
-        $version = trim((string) $this->config->get('esign.signing.consent_policy_version', ''));
-
-        if ($version === '') {
-            throw new RuntimeException(
-                'esign.signing.consent_policy_version is empty, so the consent notice cannot say '
-                .'which version it is. Set ESIGN_CONSENT_POLICY_VERSION.',
-            );
-        }
-
-        return $version;
+        return self::VERSION;
     }
 
     /**

@@ -7,6 +7,7 @@ namespace Tests\Support;
 use App\Domain\Preparation\Schema\FieldDefinition;
 use App\Domain\Preparation\Schema\FieldType;
 use App\Domain\Preparation\Schema\SchemaVersion;
+use App\Domain\Signing\Capture\ConsentPolicy;
 use App\Domain\Signing\Fields\FieldMateriality;
 use App\Domain\Signing\Models\Envelope;
 
@@ -24,7 +25,8 @@ use App\Domain\Signing\Models\Envelope;
  */
 final class SigningFixtures
 {
-    public const CONSENT_VERSION = 'consent-2026-01';
+    /** The notice this release shows: every new agreement records it. */
+    public const CONSENT_VERSION = ConsentPolicy::VERSION;
 
     /**
      * The one declared coordinate space. Anything else is rejected, never reinterpreted.

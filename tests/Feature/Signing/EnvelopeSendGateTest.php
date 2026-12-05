@@ -12,6 +12,7 @@ use App\Domain\Signing\Exceptions\SendPreconditionsFailed;
 use App\Domain\Signing\Models\EnvelopeFieldValue;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Tests\Support\FakeAssurancePolicyCheck;
 use Tests\Support\SigningFixtures;
 use Tests\Support\SigningScenario;
@@ -70,6 +71,24 @@ class EnvelopeSendGateTest extends TestCase
         } catch (SendPreconditionsFailed $e) {
             $this->assertTrue($e->hasCode('recipient_missing_email'));
             $this->assertSame('seller', $e->problems[0]['recipient']);
+        }
+
+        $this->assertSame(EnvelopeState::Draft, $envelope->refresh()->state);
+    }
+
+    public function test_it_refuses_to_send_a_draft_saved_under_an_earlier_consent_notice(): void
+    {
+        $scenario = SigningScenario::create();
+        $envelope = $scenario->preparedDraft();
+        // Saved before an upgrade. The column is fixed at creation, so the past is written directly.
+        DB::table('envelopes')->where('id', $envelope->getKey())->update(['consent_policy_version' => '2026-09-01']);
+
+        try {
+            $scenario->machine()->send($envelope->refresh());
+            $this->fail('A draft its signers could never accept was sent.');
+        } catch (SendPreconditionsFailed $e) {
+            $this->assertTrue($e->hasCode('consent_policy_outdated'));
+            $this->assertStringContainsString('Start a new agreement', $e->problems[0]['message']);
         }
 
         $this->assertSame(EnvelopeState::Draft, $envelope->refresh()->state);

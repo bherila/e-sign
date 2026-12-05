@@ -83,7 +83,7 @@ both directions are audited (`preparation.template_retired` / `..._restored`).
 | `field_schema` | the canonical field schema document (`FieldSchemaDocument::canonicalJson()`, decoded) |
 | `field_schema_sha256` | digest of those canonical bytes |
 | `recipients` | the roles/placeholders from the same schema, with each one's signing stage |
-| `consent_policy_version` | the consent text version a signer will be shown |
+| `consent_policy_version` | the consent notice version a signer will be shown, recorded from the release |
 | `render_settings` | the declared rendering settings below |
 | `published_at` | null while a draft. Setting it is the last permitted write, and the same statement stores the anchor-resolved field set |
 
@@ -200,12 +200,12 @@ Adding a setting means a case in `RenderSettings`, a rule in
 
 ### Consent policy version
 
-A string, snapshotted per version, defaulting to
-`config('esign.templates.default_consent_policy_version')`
-(`ESIGN_CONSENT_POLICY_VERSION`). Deployment configuration rather than a table: the consent
-policy is drafted and approved outside this application and its history outlives anything this
-schema owns. Changing the setting affects versions published after the change and nothing
-else — which is the point of the snapshot.
+Recorded, never chosen: a version takes `ConsentPolicy::VERSION`, the consent notice this
+release shows (docs/signing/guest-access.md, "Consent and capture"), when it is drafted and
+again when it is published. A request may send `consent_policy_version` only as that value;
+anything else is a 422. Once published, the recorded version is fixed, and an agreement is not
+created from a version whose notice the release no longer shows (`consent_policy_outdated`):
+publish a new version.
 
 ## Aliases: imported-provider ids stay separate from native ids
 

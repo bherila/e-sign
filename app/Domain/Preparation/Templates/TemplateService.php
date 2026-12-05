@@ -26,6 +26,7 @@ use App\Domain\Preparation\Templates\Models\Template;
 use App\Domain\Preparation\Templates\Models\TemplateAlias;
 use App\Domain\Preparation\Templates\Models\TemplateVersion;
 use App\Domain\Preparation\Templates\Models\TemplateVersionDocument;
+use App\Domain\Signing\Capture\ConsentPolicy;
 use App\Models\User;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
@@ -63,7 +64,6 @@ final readonly class TemplateService
         private FieldSchemaValidator $validator,
         private AuditRecorder $audit,
         private RevisionAnchorResolver $anchors,
-        private string $defaultConsentPolicyVersion,
     ) {}
 
     // ------------------------------------------------------------------ templates
@@ -205,7 +205,6 @@ final readonly class TemplateService
         User $actor,
         Document $document,
         array $fieldSchema,
-        ?string $consentPolicyVersion = null,
         ?array $renderSettings = null,
         array $additionalDocuments = [],
     ): TemplateVersion {
@@ -217,7 +216,9 @@ final readonly class TemplateService
         $set = $this->documentSetOf($template, $document, $revision, $additionalDocuments);
         $schema = $this->importSchemaFor($fieldSchema, $set);
         $settings = $renderSettings === null ? RenderSettings::defaults() : RenderSettings::fromArray($renderSettings);
-        $consent = $this->consentPolicyVersion($consentPolicyVersion);
+        // The notice this release shows. Publishing records it again, so a draft that waits
+        // across an upgrade publishes under the text its agreements will display.
+        $consent = ConsentPolicy::VERSION;
         $canonical = $schema->canonicalJson();
 
         return DB::transaction(function () use (
@@ -307,7 +308,6 @@ final readonly class TemplateService
         TemplateVersion $version,
         User $actor,
         ?array $fieldSchema = null,
-        ?string $consentPolicyVersion = null,
         ?array $renderSettings = null,
     ): TemplateVersion {
         if ($version->isPublished()) {
@@ -331,7 +331,6 @@ final readonly class TemplateService
             $actor,
             $template,
             $schema,
-            $consentPolicyVersion,
             $settings,
         ): TemplateVersion {
             $changed = [];
@@ -341,11 +340,6 @@ final readonly class TemplateService
                 $version->field_schema_sha256 = hash('sha256', $schema->canonicalJson());
                 $version->recipients = $this->recipientsOf($schema);
                 $changed[] = 'field_schema';
-            }
-
-            if ($consentPolicyVersion !== null) {
-                $version->consent_policy_version = $consentPolicyVersion;
-                $changed[] = 'consent_policy_version';
             }
 
             if ($settings instanceof RenderSettings) {
@@ -465,6 +459,9 @@ final readonly class TemplateService
                 $locked->field_schema_sha256 = hash('sha256', $schema->canonicalJson());
             }
 
+            // The notice its agreements will show: a draft made before an upgrade recorded the
+            // previous one, and nothing has been shown under a draft, so this is not a relabel.
+            $locked->consent_policy_version = ConsentPolicy::VERSION;
             $locked->published_at = now();
             $locked->save();
 
@@ -834,13 +831,6 @@ final readonly class TemplateService
             ],
             $schema->recipients,
         );
-    }
-
-    private function consentPolicyVersion(?string $requested): string
-    {
-        $requested = $requested === null ? '' : trim($requested);
-
-        return $requested === '' ? $this->defaultConsentPolicyVersion : $requested;
     }
 
     /** SQLite, MySQL, and MariaDB all report a unique violation as SQLSTATE 23000. */

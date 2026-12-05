@@ -206,21 +206,32 @@ and the attestation recording that they read it.
 
 Which *version* was displayed is a different question, and the envelope already answers it:
 `envelopes.consent_policy_version` is snapshotted at creation, checked by the state machine on
-acceptance, and copied onto the attestation. `signing.consent_policy_version` says which
-version the file on disk is; when the two disagree the page says so in place rather than
-rendering current wording under an older version's name.
+acceptance, and copied onto the attestation. `ConsentPolicy::VERSION` names the text in this
+release. It is a constant beside the files, not deployment configuration, so the text and its
+name ship together and no deployment can show one notice under another's name. When an
+envelope's recorded version is not the release's, the page says so in place rather than
+rendering current wording under an older version's name, and the assent is refused.
 
 The bundled policy pair is **2026-12-01**. Its signer notice names the actual
-**Sign this agreement** button and the two consent boxes. Deployments explicitly setting
-`ESIGN_CONSENT_POLICY_VERSION` must update it with the notice release. Existing envelopes
-and published template versions retain their recorded version; do not relabel them. An
-in-flight envelope with an older version remains refused by the page and acceptance endpoint.
-Finish it under the matching previous release before upgrading, or cancel and recreate it
-from a newly published template version with renewed review and assent.
+**Sign this agreement** button and the two consent boxes.
+
+Every new agreement records the release's version, so a mismatch only arises for one created
+before an upgrade. Recorded versions are never relabelled:
+
+- An agreement **in flight** under an earlier version is refused by the page and the acceptance
+  endpoint. Finish it before upgrading, or cancel it and send it again.
+- A **draft** saved under an earlier version is refused at send (`consent_policy_outdated`).
+  Start a new agreement.
+- A **published template version** keeps the version it recorded, and an agreement is not
+  created from one that is not the release's (`consent_policy_outdated`). Publish a new version
+  of the template. A draft template version records the release's version again when it is
+  published, because nobody has been shown anything under a draft.
+
+To change the notice, edit the file or files and `ConsentPolicy::VERSION` in the same change.
 
 An approver (field schema 1.2) is shown `resources/views/signing/consent-approval.md` instead,
 because the signer's notice describes placing a signature, which an approver does not do. One
-`signing.consent_policy_version` names both files, and a substantive change to either is a new
+`ConsentPolicy::VERSION` names both files, and a substantive change to either is a new
 version; which of the two somebody saw is the recorded version together with their designation,
 which the attestation's field schema digest binds.
 

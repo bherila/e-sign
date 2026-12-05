@@ -13,6 +13,7 @@ use App\Domain\Signing\Models\RecipientAttestation;
 use App\Domain\Signing\Sessions\Models\SigningOtpChallenge;
 use App\Domain\Signing\Sessions\Models\SigningSession;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
 use Tests\Support\GuestSigningScenario;
 use Tests\Support\InteractsWithSigningSession;
@@ -247,8 +248,9 @@ class GuestSigningAcceptanceTest extends TestCase
         $cookie = $this->startSigningSession($scenario);
         $reviewed = $this->fillRequiredFields($scenario, $cookie);
 
-        // The deployment has moved its notice on; the envelope still records the old version.
-        config()->set('esign.signing.consent_policy_version', '2027-01-01');
+        // Sent before an upgrade: the envelope records the earlier notice, and this release
+        // shows its own. The column is fixed at creation, so the past is written directly.
+        DB::table('envelopes')->where('id', $scenario->envelope->getKey())->update(['consent_policy_version' => '2026-09-01']);
 
         $response = $this->accept($scenario, $cookie, $reviewed);
 

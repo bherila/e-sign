@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace Tests\Feature\Signing;
 
 use App\Domain\Preparation\Documents\DocumentSet;
+use App\Domain\Signing\Capture\ConsentPolicy;
 use App\Domain\Signing\Envelopes\EnvelopeStateMachine;
 use App\Domain\Signing\Sessions\InvitationIssuer;
 use App\Domain\Signing\Sessions\Models\SigningSession;
 use App\Domain\Signing\Sessions\SigningToken;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Tests\Support\GuestSigningScenario;
 use Tests\Support\InteractsWithSigningSession;
 use Tests\Support\PdfFixtures;
@@ -103,32 +105,16 @@ class GuestSigningSessionScopeTest extends TestCase
         $this->assertCount(2, $payload['pages']);
     }
 
-    public function test_new_templates_and_the_notice_default_to_the_corrected_policy_version(): void
+    public function test_the_release_shows_the_corrected_policy_version(): void
     {
-        $this->assertSame('2026-12-01', config('esign.signing.consent_policy_version'));
-        $this->assertSame('2026-12-01', config('esign.templates.default_consent_policy_version'));
+        $this->assertSame('2026-12-01', ConsentPolicy::VERSION);
+        $this->assertSame(ConsentPolicy::VERSION, app(ConsentPolicy::class)->textVersion());
     }
 
     public function test_the_page_says_so_when_the_notice_is_not_the_version_the_envelope_recorded(): void
     {
         $scenario = GuestSigningScenario::sent();
         $cookie = $this->startSigningSession($scenario);
-
-        // The fixture envelope records `consent-2026-01`; the deployment's notice is whatever
-        // ESIGN_CONSENT_POLICY_VERSION says. Rendering current wording under an older
-        // version's name would make the attestation a record of something that did not happen.
-        config()->set('esign.signing.consent_policy_version', 'a-different-version');
-
-        $payload = $this->payloadFrom(
-            $this->asSigner($cookie)
-                ->get(GuestSigningScenario::sessionUrl($scenario->envelope))
-                ->getContent(),
-        );
-
-        $this->assertFalse($payload['consent']['matches_recorded_version']);
-        $this->assertSame('a-different-version', $payload['consent']['text_version']);
-
-        config()->set('esign.signing.consent_policy_version', $scenario->envelope->consent_policy_version);
 
         $payload = $this->payloadFrom(
             $this->asSigner($cookie)
@@ -137,6 +123,21 @@ class GuestSigningSessionScopeTest extends TestCase
         );
 
         $this->assertTrue($payload['consent']['matches_recorded_version']);
+
+        // Sent before an upgrade: the envelope records the earlier notice. Rendering current
+        // wording under that version's name would make the attestation a record of something
+        // that did not happen. The column is fixed at creation, so the past is written directly.
+        DB::table('envelopes')->where('id', $scenario->envelope->getKey())->update(['consent_policy_version' => '2026-09-01']);
+
+        $payload = $this->payloadFrom(
+            $this->asSigner($cookie)
+                ->get(GuestSigningScenario::sessionUrl($scenario->envelope))
+                ->getContent(),
+        );
+
+        $this->assertFalse($payload['consent']['matches_recorded_version']);
+        $this->assertSame('2026-09-01', $payload['consent']['recorded_version']);
+        $this->assertSame(ConsentPolicy::VERSION, $payload['consent']['text_version']);
     }
 
     public function test_the_page_carries_no_other_partys_address(): void
