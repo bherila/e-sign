@@ -12,6 +12,7 @@ use App\Domain\Contracts\Enums\TermField;
 use App\Domain\Contracts\History\HistoryFlags;
 use App\Domain\Contracts\History\InstrumentPlacement;
 use App\Domain\Contracts\Import\ImportedDocuments;
+use App\Domain\Contracts\Import\ImportRefused;
 use App\Domain\Contracts\Import\InvalidImport;
 use App\Domain\Contracts\Models\Contract;
 use App\Domain\Contracts\Models\ContractInstrument;
@@ -74,6 +75,7 @@ final readonly class NoticeRecorder
 
     /**
      * @throws InvalidImport the document is not a PDF, or too large.
+     * @throws ImportRefused a stored copy of the same bytes no longer matches them.
      * @throws InvalidContractTerms a termination date the contract's terms make impossible.
      */
     public function record(Contract $contract, NoticeRequest $request, AuditActor $actor): ContractInstrument
@@ -85,7 +87,7 @@ final readonly class NoticeRecorder
         // an object nothing names, which the next store of the same bytes reuses.
         $stored = $request->documentBytes === null ? null : $this->documents->store($workspace, $request->documentBytes);
 
-        return $this->db->transaction(function () use ($contract, $request, $actor, $stored, $workspace): ContractInstrument {
+        $instrument = $this->db->transaction(function () use ($contract, $request, $actor, $stored, $workspace): ContractInstrument {
             /** @var Contract $locked */
             $locked = Contract::query()->whereKey($contract->getKey())->lockForUpdate()->firstOrFail();
             $now = CarbonImmutable::now();
@@ -168,5 +170,14 @@ final readonly class NoticeRecorder
 
             return $instrument->setRelation('importedRecord', $record)->setRelation('contract', $locked->refresh());
         });
+
+        if ($request->documentBytes !== null) {
+            // As an import does: the bytes were written before the record existed, so a purge of
+            // an ended contract naming the same content-addressed object could have removed them
+            // in between. Now the record holds the object; put it back if it went.
+            $this->documents->ensureStored($workspace, $request->documentBytes);
+        }
+
+        return $instrument;
     }
 }
