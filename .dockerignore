@@ -6,6 +6,8 @@ node_modules
 vendor
 public/build
 public/hot
+# Release bundles from scripts/build-release.sh: the cPanel artifact, never part of the image.
+dist
 storage/app/*
 storage/logs/*
 storage/framework/cache/*
