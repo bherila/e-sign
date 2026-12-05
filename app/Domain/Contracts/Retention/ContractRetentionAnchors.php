@@ -17,8 +17,9 @@ use stdClass;
  * An envelope is anchored when it is the source of an instrument. It is then:
  *
  * - **retained** while its contract has not ended (`ended_at` is null), or ended on or after
- *   the cutoff. Nothing sets `ended_at` yet, so today every envelope that belongs to a contract
- *   is retained; terms will set it on expiry or termination and the window then starts there.
+ *   the cutoff. The status refresh sets `ended_at` when the contract's terms say it expired or
+ *   was terminated, and clears it if a correction puts it back in force; a contract with no
+ *   terms, or with no fixed end, never ends, so its envelopes are kept indefinitely.
  * - **held** while its contract carries `legal_hold_at`.
  *
  * An envelope that is the source of no instrument is not anchored and retention treats it

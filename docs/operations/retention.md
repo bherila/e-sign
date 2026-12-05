@@ -141,9 +141,11 @@ relationship that may still be running, so for an envelope that is an instrument
 contract:
 
 - **A contract that has not ended keeps every instrument.** While `contracts.ended_at` is
-  null the envelope is never a candidate, however old it is. Nothing ends a contract yet —
-  expiry and termination arrive with the contract terms — so today every agreement that
-  belongs to a contract is kept, whatever the policy says.
+  null the envelope is never a candidate, however old it is. Only the contract's terms end it:
+  the status refresh sets `ended_at` when it expires or is terminated, and clears it again if a
+  correction puts it back in force. **A contract with no terms recorded, or with no fixed end
+  (evergreen), never ends, so its agreements are kept indefinitely**, whatever the policy says
+  ([`docs/contracts/README.md`](../contracts/README.md#terms)).
 - **The window counts from the contract's end**, not from the envelope's completion. An
   envelope is a candidate only when its own `completed_at` *and* its contract's `ended_at` are
   both older than the window.
@@ -176,6 +178,11 @@ longer than `purge_grace_days`. Nothing else makes an object eligible:
   delete is meant to be reversible.
 - **Never a held envelope**, re-checked at the moment the purge runs. The grace period is
   long enough for a preservation notice to arrive during it, which is the point.
+- **Never an envelope a contract keeps again**, checked when the plan is made and again at
+  the moment the purge runs. If a contract's terms are corrected during the grace period so
+  that it is back in force, or ended inside the executed-documents window, the bytes stay and
+  the run reports the envelope as kept, with the contract that keeps it. The envelope stays
+  soft-deleted; clear `deleted_at` to restore it.
 
 Eligibility is inferred from `envelopes.deleted_at` and not from a record that retention was
 what set it. Nothing else in the application writes that column — the model's `$fillable`

@@ -15,9 +15,11 @@ use Illuminate\Support\Str;
 /**
  * The ongoing relationship an executed agreement starts (docs/contracts/README.md).
  *
- * A row plus its history. `status` is derived from the instruments and, later, their terms;
- * nothing in the application offers a way to set it directly, so the model deliberately has no
- * helper that changes it either.
+ * A row plus its history. `status` is derived from the instruments, their terms, and the date
+ * (`Terms\StatusCalculator`), and written only by `Status\ContractStatusRefresher`; nothing in
+ * the application offers a way to set it directly, so the model deliberately has no helper that
+ * changes it either. The derived date columns are what that refresh derived, kept for filtering:
+ * plain `Y-m-d` strings, never cast to an instant.
  *
  * @property int $id
  * @property string $public_id
@@ -29,6 +31,11 @@ use Illuminate\Support\Str;
  * @property ContractStatus $status
  * @property array<string, array{reason: string|null, raised_at: string|null}>|null $flags
  * @property CarbonImmutable|null $ended_at
+ * @property string|null $effective_date
+ * @property string|null $current_term_end
+ * @property string|null $notice_deadline
+ * @property string|null $terminates_on
+ * @property string|null $ends_on
  * @property CarbonImmutable|null $legal_hold_at
  * @property string|null $legal_hold_reason
  * @property string|null $legal_hold_by
@@ -95,6 +102,17 @@ class Contract extends Model
     public function instruments(): HasMany
     {
         return $this->hasMany(ContractInstrument::class)->orderBy('sequence');
+    }
+
+    /**
+     * Every term entry on every instrument, oldest first. Append-only, so this is also the
+     * history of who set what.
+     *
+     * @return HasMany<ContractTerm, $this>
+     */
+    public function terms(): HasMany
+    {
+        return $this->hasMany(ContractTerm::class)->orderBy('id');
     }
 
     /** True while the application's own deletion restriction covers every instrument. */

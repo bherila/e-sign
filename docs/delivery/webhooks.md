@@ -247,6 +247,10 @@ profile documents, or a name of ours prefixed `esign.`. A typo, or an event upst
 have (there is no `signing_request.declined` — disagreement D12), is refused rather than
 recorded as an event no receiver will ever handle.
 
+Ours so far are the envelope events in [`envelope-events.md`](envelope-events.md) and the
+contract events (`esign.contract.expiring`, `.notice_deadline`, `.renewed`, `.expired`,
+`.terminated`) in [`docs/contracts/README.md`](../contracts/README.md#webhooks).
+
 `signing_request.completed` carries one further rule that lives with its caller: it may only
 be recorded once the validated final PDF is durably stored and retrievable
 (`AGENTS.md`, "Fail closed"). This is deliberately later than upstream, which ties the event

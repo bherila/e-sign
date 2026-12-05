@@ -24,22 +24,22 @@ class WorkspaceRoleTest extends TestCase
             'owner' => [
                 'view' => true, 'update' => true, 'delete' => true, 'manageMembers' => true,
                 'createTemplates' => true, 'createEnvelopes' => true, 'readAudit' => true,
-                'rotateCredentials' => true,
+                'rotateCredentials' => true, 'manageContracts' => true,
             ],
             'admin' => [
                 'view' => true, 'update' => true, 'delete' => false, 'manageMembers' => true,
                 'createTemplates' => true, 'createEnvelopes' => true, 'readAudit' => true,
-                'rotateCredentials' => false,
+                'rotateCredentials' => false, 'manageContracts' => true,
             ],
             'sender' => [
                 'view' => true, 'update' => false, 'delete' => false, 'manageMembers' => false,
                 'createTemplates' => true, 'createEnvelopes' => true, 'readAudit' => true,
-                'rotateCredentials' => false,
+                'rotateCredentials' => false, 'manageContracts' => true,
             ],
             'auditor' => [
                 'view' => true, 'update' => false, 'delete' => false, 'manageMembers' => false,
                 'createTemplates' => false, 'createEnvelopes' => false, 'readAudit' => true,
-                'rotateCredentials' => false,
+                'rotateCredentials' => false, 'manageContracts' => false,
             ],
         ];
 

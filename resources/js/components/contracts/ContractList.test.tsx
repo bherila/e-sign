@@ -122,4 +122,22 @@ describe('ContractList', () => {
     expect(more).toBeEnabled();
     expect(screen.queryByRole('button', { name: 'Loading…' })).not.toBeInTheDocument();
   });
+
+  it('filters on "Expiring soon" by date and shows the date that matters next', async () => {
+    window.history.replaceState(null, '', '/');
+    const fetchMock = respondWith([
+      { ...ROW, status: 'expiring', ends_on: '2027-01-15', current_term_end: '2027-01-15' },
+      { ...ROW, id: 'C2', title: 'Synthetic renewing agreement', status: 'expiring', notice_deadline: '2027-01-02' },
+    ]);
+
+    render(<ContractList page={page({ expiringSoonBefore: '2027-01-04', leadDays: 30 })} />);
+    await screen.findByRole('link', { name: 'Synthetic supply agreement' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expiring soon' }));
+
+    await waitFor(() => expect(requestedUrls(fetchMock)).toContain('/w/contracts?expiring_before=2027-01-04'));
+    expect(screen.getByRole('button', { name: 'Expiring soon' })).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByText(/^Ends /)).toBeInTheDocument();
+    expect(screen.getByText(/^Notice by /)).toBeInTheDocument();
+  });
 });

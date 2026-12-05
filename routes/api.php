@@ -151,18 +151,25 @@ Route::prefix('v1')
             });
 
             /*
-             * Contracts: read-only. A contract is created by an envelope completing and its
-             * status is derived, so there is nothing for a caller to write yet. A scope of its
-             * own rather than `envelopes:read`: an integration that tracks agreements in flight
-             * is not thereby entitled to the workspace's contract register.
+             * Contracts. A contract is created by an envelope completing and its status is
+             * derived, so neither is writable. A scope of its own rather than `envelopes:read`:
+             * an integration that tracks agreements in flight is not thereby entitled to the
+             * workspace's contract register. Recording terms is `contracts:write`, which does not
+             * imply `contracts:read`, like every other pair here.
              */
-            Route::middleware('require-scope:contracts:read')
-                ->prefix('contracts')
+            Route::prefix('contracts')
                 ->name('contracts.')
-                ->whereUlid('contract')
+                ->whereUlid(['contract', 'instrument'])
                 ->group(function (): void {
-                    Route::get('/', [ContractController::class, 'index'])->name('index');
-                    Route::get('/{contract}', [ContractController::class, 'show'])->name('show');
+                    Route::middleware('require-scope:contracts:read')->group(function (): void {
+                        Route::get('/', [ContractController::class, 'index'])->name('index');
+                        Route::get('/{contract}', [ContractController::class, 'show'])->name('show');
+                    });
+
+                    Route::middleware('require-scope:contracts:write')->group(function (): void {
+                        Route::post('/{contract}/instruments/{instrument}/terms', [ContractController::class, 'setTerms'])
+                            ->name('terms.store');
+                    });
                 });
 
             /*

@@ -21,4 +21,5 @@ enum WorkspacePermission: string
     case CreateEnvelopes = 'createEnvelopes';
     case ReadAudit = 'readAudit';
     case RotateCredentials = 'rotateCredentials';
+    case ManageContracts = 'manageContracts';
 }

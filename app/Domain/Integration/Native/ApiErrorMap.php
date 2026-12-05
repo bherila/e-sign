@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Integration\Native;
 
+use App\Domain\Contracts\Terms\InvalidContractTerms;
 use App\Domain\Delivery\Events\Exceptions\InvitationResendRefused;
 use App\Domain\Delivery\Outbound\Exceptions\DestinationRefusedException;
 use App\Domain\Delivery\Webhooks\Exceptions\UnknownEventNameException;
@@ -56,6 +57,17 @@ final class ApiErrorMap
                 ErrorCode::ValidationFailed,
                 'The request body did not validate.',
                 ['fields' => $exception->errors()],
+            ),
+
+            // Contract terms that cannot be recorded, every reason keyed under the request's own
+            // `terms.<field>` so a form puts each one beside its input.
+            $exception instanceof InvalidContractTerms => ApiException::of(
+                ErrorCode::ValidationFailed,
+                $exception->getMessage(),
+                ['fields' => array_combine(
+                    array_map(static fn (string $field): string => $field === 'terms' ? 'terms' : 'terms.'.$field, array_keys($exception->errors)),
+                    array_values($exception->errors),
+                )],
             ),
 
             // The move is illegal from this state no matter who asks: send twice, cancel a

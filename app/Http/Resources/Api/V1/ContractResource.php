@@ -4,16 +4,24 @@ declare(strict_types=1);
 
 namespace App\Http\Resources\Api\V1;
 
+use App\Domain\Contracts\Enums\TermField;
 use App\Domain\Contracts\Models\Contract;
 use App\Domain\Contracts\Models\ContractInstrument;
+use App\Domain\Contracts\Models\ContractTerm;
+use App\Domain\Contracts\Terms\ContractClock;
+use App\Domain\Contracts\Terms\TermsSnapshot;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
 /**
  * A contract. In a list, `instrument_count` stands in for the history; `GET /contracts/{id}`
- * adds `instruments`, in order.
+ * adds `instruments`, in order, each with the terms it carries, plus the effective `terms` (each
+ * credited to the instrument that set it) and the append-only `term_history`.
  *
- * `status` is derived, never set (docs/contracts/README.md). `flags` lists what about the
+ * `status` is derived, never set (docs/contracts/README.md), and so are the dates beside it:
+ * `effective_date`, `current_term_end` (after any automatic renewals), `notice_deadline` (of a
+ * term that will renew), `terminates_on` (a recorded termination, past or future) and `ends_on`
+ * (when it will stop if nothing else is recorded). All are calendar dates, `YYYY-MM-DD`. `flags` lists what about the
  * history needs a person's attention, each with the reason it was raised. `legal_hold` says
  * whether a hold covers the contract and every instrument in it; who placed it and why are on
  * the audit trail, not on this surface.
@@ -46,6 +54,11 @@ class ContractResource extends JsonResource
                 'reason' => $detail['reason'] ?? null,
                 'raised_at' => $detail['raised_at'] ?? null,
             ], array_keys($contract->raisedFlags()), array_values($contract->raisedFlags())),
+            'effective_date' => $contract->effective_date,
+            'current_term_end' => $contract->current_term_end,
+            'notice_deadline' => $contract->notice_deadline,
+            'terminates_on' => $contract->terminates_on,
+            'ends_on' => $contract->ends_on,
             'ended_at' => $contract->ended_at?->toIso8601String(),
             'legal_hold' => $contract->isUnderLegalHold(),
             'created_at' => $contract->created_at?->toIso8601String(),
@@ -58,9 +71,62 @@ class ContractResource extends JsonResource
                 array_values($contract->instruments->all()),
             );
             $payload['instrument_count'] = count($payload['instruments']);
+
+            if ($contract->relationLoaded('terms')) {
+                $payload = $this->withTerms($payload, $contract);
+            }
         } else {
             $payload['instrument_count'] = (int) ($contract->getAttribute('instruments_count') ?? 0);
         }
+
+        return $payload;
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    private function withTerms(array $payload, Contract $contract): array
+    {
+        $snapshot = TermsSnapshot::of($contract->instruments, $contract->terms, app(ContractClock::class)->timezone());
+        $byInstrument = [];
+
+        foreach ($snapshot->instruments as $instrument) {
+            $terms = [];
+
+            foreach ($instrument->terms as $name => $value) {
+                $field = TermField::tryFrom($name);
+
+                if ($field !== null) {
+                    $terms[$field->value] = $field->present($value);
+                }
+            }
+
+            $byInstrument[$instrument->instrumentId] = $terms === [] ? (object) [] : $terms;
+        }
+
+        foreach ($payload['instruments'] as $index => $instrument) {
+            $payload['instruments'][$index]['terms'] = $byInstrument[$instrument['id']] ?? (object) [];
+        }
+
+        $payload['terms'] = $snapshot->effectiveTerms()->toArray();
+        $payload['term_history'] = array_map(static function (ContractTerm $entry): array {
+            $field = $entry->termField();
+            $instrument = $entry->instrument;
+
+            return [
+                'id' => $entry->public_id,
+                'change_id' => $entry->change_id,
+                'instrument_id' => $instrument?->public_id,
+                'instrument_kind' => $instrument?->kind->value,
+                'instrument_sequence' => $instrument?->sequence,
+                'field' => $entry->field,
+                'value' => $field?->present($entry->value) ?? $entry->value,
+                'note' => $entry->note,
+                'set_at' => $entry->set_at->toIso8601String(),
+                'set_by' => ['type' => $entry->set_by_type, 'label' => $entry->set_by_label],
+            ];
+        }, array_values($contract->terms->all()));
 
         return $payload;
     }

@@ -1,6 +1,7 @@
 <?php
 
 use App\Domain\Contracts\Console\BackfillContractsCommand;
+use App\Domain\Contracts\Console\RefreshContractStatusCommand;
 use App\Domain\Delivery\Events\Console\ExpireCommand;
 use App\Domain\Delivery\Events\Console\RemindCommand;
 use App\Domain\Delivery\Health\SchedulerHeartbeat;
@@ -125,6 +126,22 @@ Schedule::command(BackfillContractsCommand::class)
     ->hourly()
     ->withoutOverlapping()
     ->name('contracts:backfill');
+
+/*
+ * Contract status from terms and the date (docs/contracts/README.md).
+ *
+ * A contract's terms are calendar dates, and the day one of them passes is the day its status
+ * changes — active to expiring to expired, a termination taking effect, a term rolling over —
+ * with no request to cause it. Daily, five minutes after midnight in the contracts zone
+ * (`esign.contracts.timezone`), so a status flips on the first run of the day it becomes true.
+ * The same refresh runs immediately whenever a term is changed, so this pass is only ever about
+ * time. Idempotent: every webhook it publishes is recorded once per contract, event and period.
+ */
+Schedule::command(RefreshContractStatusCommand::class)
+    ->dailyAt('00:05')
+    ->timezone((string) config('esign.contracts.timezone', 'UTC'))
+    ->withoutOverlapping()
+    ->name('contracts:refresh-status');
 
 /*
  * Seal readiness, re-checked on the worker (issue #37). Only where the key is mounted into the

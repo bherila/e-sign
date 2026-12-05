@@ -1,12 +1,21 @@
+import { useState } from 'react';
+
 import { formatDate } from '@/agreements/model';
 import ContractStatusBadge from '@/components/contracts/ContractStatusBadge';
+import InstrumentTermsForm from '@/components/contracts/InstrumentTermsForm';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
 import {
   type ContractDetail as ContractDetailShape,
   type ContractInstrument,
   counterpartyLabel,
   flagLabel,
+  formatCalendarDate,
+  formatTermValue,
   kindLabel,
+  TERM_FIELDS,
+  type TermEntry,
+  termLabel,
 } from '@/contracts/model';
 
 export interface ContractPayload {
@@ -15,6 +24,12 @@ export interface ContractPayload {
   /** Per instrument id: the agreement it was signed as, or null when there is none to open. */
   sources: Record<string, { url: string; title: string } | null>;
   listUrl: string;
+  /** Where to record terms, with `__INSTRUMENT__` for the instrument id; null for a read-only role. */
+  termsUrlTemplate?: string | null;
+  /** Today's date in the contracts zone, the zone itself, and the "expiring" lead time. */
+  today?: string;
+  timezone?: string;
+  leadDays?: number;
 }
 
 interface ContractDetailProps {
@@ -40,12 +55,96 @@ function InstrumentSource({ instrument, link }: { instrument: ContractInstrument
   return <span>Signed here (the agreement is no longer available)</span>;
 }
 
+function instrumentName(contract: ContractDetailShape, instrumentId: string | null): string {
+  const instrument = contract.instruments.find((candidate) => candidate.id === instrumentId);
+
+  return instrument ? `${kindLabel(instrument.kind)} (#${instrument.sequence})` : 'an instrument';
+}
+
+function hasAnyTerms(contract: ContractDetailShape): boolean {
+  return TERM_FIELDS.some((field) => contract.terms?.[field]?.instrument_id);
+}
+
+/** What the dates mean right now, in a sentence or two. */
+function Outlook({ contract }: { contract: ContractDetailShape }) {
+  const lines: string[] = [];
+
+  if (contract.status === 'pending' && contract.effective_date) {
+    lines.push(`Takes effect on ${formatCalendarDate(contract.effective_date)}.`);
+  }
+
+  if (contract.terminates_on && contract.status !== 'terminated') {
+    lines.push(`Terminates on ${formatCalendarDate(contract.terminates_on)}.`);
+  } else if (contract.ends_on && contract.status !== 'expired' && contract.status !== 'terminated') {
+    lines.push(`Ends on ${formatCalendarDate(contract.ends_on)} unless it is renewed.`);
+  } else if (contract.current_term_end && contract.status !== 'expired' && contract.status !== 'terminated') {
+    lines.push(`The current term ends on ${formatCalendarDate(contract.current_term_end)} and renews automatically.`);
+  }
+
+  if (contract.notice_deadline) {
+    lines.push(`Notice of non-renewal is due by ${formatCalendarDate(contract.notice_deadline)}.`);
+  }
+
+  if (lines.length === 0) return null;
+
+  return <p className='text-sm'>{lines.join(' ')}</p>;
+}
+
+function TermHistory({ contract, entries }: { contract: ContractDetailShape; entries: TermEntry[] }) {
+  // Newest first; entries written by one save share a change id and are shown together.
+  const changes: { id: string; entries: TermEntry[] }[] = [];
+
+  for (const entry of [...entries].reverse()) {
+    const last = changes[changes.length - 1];
+
+    if (last && last.id === entry.change_id) {
+      last.entries.push(entry);
+    } else {
+      changes.push({ id: entry.change_id, entries: [entry] });
+    }
+  }
+
+  return (
+    <ol className='divide-y rounded-lg border'>
+      {changes.map((change) => {
+        const first = change.entries[0];
+
+        if (!first) return null;
+
+        return (
+          <li key={change.id} className='grid gap-1 px-4 py-3 text-sm'>
+            <p>
+              <span className='font-medium'>{first.set_by.label ?? first.set_by.type}</span>
+              {' on '}
+              {instrumentName(contract, first.instrument_id)}
+              {' · '}
+              <time dateTime={first.set_at}>{formatDate(first.set_at, true)}</time>
+            </p>
+            <ul className='text-muted-foreground'>
+              {change.entries.map((entry) => (
+                <li key={entry.id}>
+                  {termLabel(entry.field)}: {formatTermValue(entry.field, entry.value)}
+                </li>
+              ))}
+            </ul>
+            {first.note ? <p className='italic'>“{first.note}”</p> : null}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 /**
- * One contract: who it is with, where it stands, and its history of executed documents in
- * order, each saying where it came from.
+ * One contract: who it is with, where it stands and why, its terms and who set them, and its
+ * history of executed documents in order, each saying where it came from.
  */
-export default function ContractDetail({ payload }: ContractDetailProps) {
+export default function ContractDetail({ payload: initial }: ContractDetailProps) {
+  const [payload, setPayload] = useState(initial);
+  const [editing, setEditing] = useState<string | null>(null);
   const { contract, sources } = payload;
+  const termsUrlTemplate = payload.termsUrlTemplate ?? null;
+  const history = contract.term_history ?? [];
 
   return (
     <div className='grid gap-8'>
@@ -67,7 +166,7 @@ export default function ContractDetail({ payload }: ContractDetailProps) {
             ) : null}
             {contract.ended_at ? (
               <span>
-                Ended <time dateTime={contract.ended_at}>{formatDate(contract.ended_at)}</time>
+                Ended <time dateTime={contract.ended_at}>{formatCalendarDate(contract.ended_at.slice(0, 10))}</time>
               </span>
             ) : null}
           </div>
@@ -97,6 +196,45 @@ export default function ContractDetail({ payload }: ContractDetailProps) {
         </Alert>
       ) : null}
 
+      <section aria-labelledby='terms-heading' className='grid gap-3'>
+        <h2 id='terms-heading' className='text-lg font-semibold'>
+          Terms
+        </h2>
+        {hasAnyTerms(contract) ? (
+          <>
+            <Outlook contract={contract} />
+            <dl className='grid gap-x-6 gap-y-2 rounded-lg border px-4 py-3 text-sm sm:grid-cols-[max-content_1fr]'>
+              {TERM_FIELDS.map((field) => {
+                const term = contract.terms?.[field];
+
+                return (
+                  <div key={field} className='contents'>
+                    <dt className='font-medium'>{termLabel(field)}</dt>
+                    <dd>
+                      {term?.instrument_id ? formatTermValue(field, term.value) : 'Not set'}
+                      {term?.instrument_id ? (
+                        <span className='text-muted-foreground'> — from {instrumentName(contract, term.instrument_id)}</span>
+                      ) : null}
+                    </dd>
+                  </div>
+                );
+              })}
+            </dl>
+            {payload.timezone ? (
+              <p className='text-muted-foreground text-xs'>
+                Status is worked out from these terms each day, in {payload.timezone}
+                {payload.leadDays !== undefined ? `; it reads Expiring ${payload.leadDays} days ahead` : ''}.
+              </p>
+            ) : null}
+          </>
+        ) : (
+          <p className='text-muted-foreground text-sm'>
+            No terms recorded yet. Until they are, nothing is known that would end this contract, so it stays Active.
+            {termsUrlTemplate ? ' Record them from the document that sets them, below.' : ''}
+          </p>
+        )}
+      </section>
+
       <section aria-labelledby='counterparties-heading' className='grid gap-3'>
         <h2 id='counterparties-heading' className='text-lg font-semibold'>
           Counterparties
@@ -119,34 +257,75 @@ export default function ContractDetail({ payload }: ContractDetailProps) {
           Documents
         </h2>
         <ol className='divide-y rounded-lg border'>
-          {contract.instruments.map((instrument) => (
-            <li key={instrument.id} className='grid gap-1 px-4 py-3 text-sm'>
-              <p className='font-medium'>
-                {kindLabel(instrument.kind)}
-                {instrument.restates ? ' (restates all earlier terms)' : ''}
-              </p>
-              <p className='text-muted-foreground'>
-                <InstrumentSource instrument={instrument} link={sources[instrument.id] ?? null} />
-              </p>
-              <p className='text-muted-foreground'>
-                {instrument.executed_at ? (
-                  <>
-                    Executed <time dateTime={instrument.executed_at}>{formatDate(instrument.executed_at, true)}</time>
-                  </>
-                ) : (
-                  'Execution date not recorded'
-                )}
-                {instrument.effective_at ? (
-                  <>
-                    {' · Effective '}
-                    <time dateTime={instrument.effective_at}>{formatDate(instrument.effective_at)}</time>
-                  </>
+          {contract.instruments.map((instrument) => {
+            const carried = TERM_FIELDS.filter((field) => instrument.terms && field in instrument.terms);
+
+            return (
+              <li key={instrument.id} className='grid gap-2 px-4 py-3 text-sm'>
+                <div className='flex flex-wrap items-start justify-between gap-2'>
+                  <div className='grid gap-1'>
+                    <p className='font-medium'>
+                      {kindLabel(instrument.kind)}
+                      {instrument.restates ? ' (restates all earlier terms)' : ''}
+                    </p>
+                    <p className='text-muted-foreground'>
+                      <InstrumentSource instrument={instrument} link={sources[instrument.id] ?? null} />
+                    </p>
+                    <p className='text-muted-foreground'>
+                      {instrument.executed_at ? (
+                        <>
+                          Executed <time dateTime={instrument.executed_at}>{formatDate(instrument.executed_at, true)}</time>
+                        </>
+                      ) : (
+                        'Execution date not recorded'
+                      )}
+                      {instrument.effective_at ? (
+                        <>
+                          {' · Effective '}
+                          <time dateTime={instrument.effective_at}>{formatDate(instrument.effective_at)}</time>
+                        </>
+                      ) : null}
+                    </p>
+                    {carried.length > 0 ? (
+                      <p className='text-muted-foreground'>
+                        Sets:{' '}
+                        {carried
+                          .map((field) => `${termLabel(field)} ${formatTermValue(field, instrument.terms?.[field])}`)
+                          .join(' · ')}
+                      </p>
+                    ) : null}
+                  </div>
+                  {termsUrlTemplate && editing !== instrument.id ? (
+                    <Button type='button' variant='outline' size='sm' onClick={() => setEditing(instrument.id)}>
+                      Edit terms
+                    </Button>
+                  ) : null}
+                </div>
+                {termsUrlTemplate && editing === instrument.id ? (
+                  <InstrumentTermsForm<ContractPayload>
+                    instrument={instrument}
+                    url={termsUrlTemplate.replace('__INSTRUMENT__', encodeURIComponent(instrument.id))}
+                    onSaved={(next) => {
+                      setPayload(next);
+                      setEditing(null);
+                    }}
+                    onCancel={() => setEditing(null)}
+                  />
                 ) : null}
-              </p>
-            </li>
-          ))}
+              </li>
+            );
+          })}
         </ol>
       </section>
+
+      {history.length > 0 ? (
+        <section aria-labelledby='term-history-heading' className='grid gap-3'>
+          <h2 id='term-history-heading' className='text-lg font-semibold'>
+            Term history
+          </h2>
+          <TermHistory contract={contract} entries={history} />
+        </section>
+      ) : null}
     </div>
   );
 }

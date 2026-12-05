@@ -23,6 +23,7 @@ Run every command as the application user, from the application root, with the d
 | `templates:read` | Read templates and template versions |
 | `templates:write` | Create and version templates |
 | `contracts:read` | Read contracts and their instruments |
+| `contracts:write` | Record contract terms |
 | `webhooks:manage` | Administer webhook endpoints and inspect deliveries |
 | `compat:firma-v1` | Call the Firma-compatible facade under `/functions/v1/signing-request-api` |
 

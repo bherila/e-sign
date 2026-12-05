@@ -79,7 +79,10 @@ final class ContractApiTest extends TestCase
 
         $this->getJson('/api/v1/contracts?status=active', $this->headers())->assertOk()->assertJsonCount(1, 'data');
 
-        $this->getJson('/api/v1/contracts?status=active,expired', $this->headers())
+        $this->getJson('/api/v1/contracts?status=active,expired', $this->headers())->assertOk()->assertJsonCount(1, 'data');
+        $this->getJson('/api/v1/contracts?status=expired', $this->headers())->assertOk()->assertJsonCount(0, 'data');
+
+        $this->getJson('/api/v1/contracts?status=active,lapsed', $this->headers())
             ->assertUnprocessable()
             ->assertJsonPath('error.code', 'validation_failed');
     }

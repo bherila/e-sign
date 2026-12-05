@@ -1029,6 +1029,29 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Contracts: terms and derived status (docs/contracts/README.md)
+    |--------------------------------------------------------------------------
+    |
+    | Terms are calendar dates (an effective date, a term end, a termination
+    | date), not instants, so "today" has to be a calendar date too. It is the
+    | date in `timezone` — one zone for the whole deployment, never the
+    | viewer's or a counterparty's. UTC by default: a contract that ends on
+    | 31 December ends when that date is over in this zone, and the daily
+    | refresh runs just after midnight here.
+    |
+    | `expiring_lead_days` is how far ahead a contract reads `expiring`: that
+    | many days before a term end that will not renew, a termination's
+    | effective date, or the notice deadline of a term that will renew.
+    |
+    */
+
+    'contracts' => [
+        'timezone' => (string) env('ESIGN_CONTRACTS_TIMEZONE', 'UTC'),
+        'expiring_lead_days' => (int) env('ESIGN_CONTRACTS_EXPIRING_LEAD_DAYS', 30),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Restore drill (Stage 5, issue #40)
     |--------------------------------------------------------------------------
     |

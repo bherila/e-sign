@@ -28,6 +28,7 @@ enum Scope: string
     case TemplatesRead = 'templates:read';
     case TemplatesWrite = 'templates:write';
     case ContractsRead = 'contracts:read';
+    case ContractsWrite = 'contracts:write';
     case WebhooksManage = 'webhooks:manage';
     case CompatFirmaV1 = 'compat:firma-v1';
 
@@ -39,6 +40,7 @@ enum Scope: string
             self::TemplatesRead => 'Read templates and template versions',
             self::TemplatesWrite => 'Create and version templates',
             self::ContractsRead => 'Read contracts and their instruments',
+            self::ContractsWrite => 'Record contract terms',
             self::WebhooksManage => 'Administer webhook endpoints and inspect deliveries',
             self::CompatFirmaV1 => 'Call the Firma-compatible facade (profile firma-compat-v1)',
         };

@@ -1576,7 +1576,7 @@
         ],
         "operationId": "listContracts",
         "summary": "Contracts in this workspace, newest first.",
-        "description": "A contract is the agreement a completed envelope executed, followed through its later documents (amendments, renewals, notices). Every completed envelope becomes a contract with an `original` instrument shortly after completion; nothing here creates one. Cursor-paginated. The list carries `instrument_count` in place of the history; `GET /contracts/{contract}` adds it.",
+        "description": "A contract is the agreement a completed envelope executed, followed through its later documents (amendments, renewals, notices). Every completed envelope becomes a contract with an `original` instrument shortly after completion; nothing here creates one. Cursor-paginated. The list carries `instrument_count` in place of the history; `GET /contracts/{contract}` adds it, with the terms. `status` and the dates beside it are derived from the terms and today's date, never set.",
         "parameters": [
           {
             "name": "cursor",
@@ -1603,7 +1603,7 @@
             "name": "status",
             "in": "query",
             "required": false,
-            "description": "Comma-separated contract statuses, for example `active`. An unknown status is `422 validation_failed`, naming the ones that exist.",
+            "description": "Comma-separated contract statuses: `pending`, `active`, `expiring`, `expired`, `terminated`, `superseded` (reserved; nothing derives it yet). An unknown status is `422 validation_failed`, naming the ones that exist.",
             "schema": {
               "type": "string"
             }
@@ -1626,6 +1626,16 @@
             "schema": {
               "type": "string",
               "maxLength": 100
+            }
+          },
+          {
+            "name": "expiring_before",
+            "in": "query",
+            "required": false,
+            "description": "A date, `YYYY-MM-DD`, inclusive. Contracts that have not ended and either stop on or before it (`ends_on`: a term end that will not renew, or a termination) or have a `notice_deadline` between today and it. Today is the date in the deployment's contracts time zone (UTC unless configured). Anything but a real date is `422 validation_failed`.",
+            "schema": {
+              "type": "string",
+              "format": "date"
             }
           }
         ],
@@ -1704,8 +1714,8 @@
           "Contracts"
         ],
         "operationId": "getContract",
-        "summary": "One contract with its instruments, in order.",
-        "description": "`instruments` lists every executed document in the contract's history, by `sequence`. An instrument signed here names its envelope in `envelope_id`; read it with `GET /envelopes/{envelope}`.",
+        "summary": "One contract with its instruments, terms and term history.",
+        "description": "`instruments` lists every executed document in the contract's history, by `sequence`, each with the terms it carries. An instrument signed here names its envelope in `envelope_id`; read it with `GET /envelopes/{envelope}`. `terms` are the effective terms, each credited to the instrument that set it; `term_history` is every entry, oldest first.",
         "parameters": [
           {
             "name": "contract",
@@ -1730,6 +1740,118 @@
           },
           "404": {
             "description": "No contract with that id exists in this credential's workspace. Another tenant's id is indistinguishable from one that does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that is unknown, revoked, or expired. `error.code` is `invalid_credential`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential is valid but was not granted the scope this endpoint requires. `error.code` is `insufficient_scope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An unexpected failure. The body carries no stack trace, no file path, and no SQL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/contracts/{contract}/instruments/{instrument}/terms": {
+      "post": {
+        "tags": [
+          "Contracts"
+        ],
+        "operationId": "setContractTerms",
+        "summary": "Record terms on one instrument.",
+        "description": "Appends one entry per field that changes, credited to the instrument, with the note, and writes an audit event. Nothing is edited in place: a correction is a later entry, and the history keeps both. A field whose value on this instrument is already the one sent is left out; a request that changes nothing writes nothing. The status and the derived dates are recomputed at once by the same code as the daily refresh, so the contract returned is as the change leaves it, and any contract webhook the new state calls for is published. There is no way to set a status directly.",
+        "parameters": [
+          {
+            "name": "contract",
+            "in": "path",
+            "required": true,
+            "description": "The contract's public id (ULID).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "instrument",
+            "in": "path",
+            "required": true,
+            "description": "The instrument's public id (ULID), one of this contract's.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Replay protection. Retrying with the same key and the same request replays the first response byte for byte, with `Idempotency-Replayed: true`. The same key with a different request is `422 idempotency_key_reused`. Keys expire 24 hours after their first use.",
+            "schema": {
+              "type": "string",
+              "maxLength": 255
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetContractTerms"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The contract as the change leaves it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No contract with that id in this credential's workspace, or no instrument with that id in this contract.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: a value, or the terms taken together, are not valid. `details.fields` names each problem as `terms.<field>`, or `note`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2376,6 +2498,7 @@
                 "templates:read",
                 "templates:write",
                 "contracts:read",
+                "contracts:write",
                 "webhooks:manage",
                 "compat:firma-v1"
               ]
@@ -3386,9 +3509,14 @@
           "status": {
             "type": "string",
             "enum": [
-              "active"
+              "pending",
+              "active",
+              "expiring",
+              "expired",
+              "terminated",
+              "superseded"
             ],
-            "description": "More statuses arrive as the contract history learns about renewals and terminations; treat an unknown value as `active`."
+            "description": "Derived from the effective terms and today's date, never set. `pending` before the effective date; `expiring` within the lead time of a term end that will not renew or of a termination, or approaching the notice deadline of a term that will renew; `expired` after the last term end; `terminated` once a termination's effective date has arrived. A contract with no terms is `active`. `superseded` is reserved. Treat an unknown value as informational."
           },
           "counterparties": {
             "type": "array",
@@ -3443,13 +3571,53 @@
               }
             }
           },
+          "effective_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The first day the contract is in force, from its terms."
+          },
+          "current_term_end": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The last day of the current term, after any automatic renewals. Null with no fixed end."
+          },
+          "notice_deadline": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The last day to give notice of non-renewal for the current term. Only for a term that will renew, with a notice period, and no recorded termination."
+          },
+          "terminates_on": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The effective date of a recorded termination, past or future. A contract whose termination is still ahead reads `active` or `expiring` with this set."
+          },
+          "ends_on": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "When the contract will stop if nothing else is recorded: a term end that will not renew, or the termination, whichever is first. Null while it runs open-ended."
+          },
           "ended_at": {
             "type": [
               "string",
               "null"
             ],
             "format": "date-time",
-            "description": "When the contract ended. Null while it is in force; the retention window for its documents counts from here."
+            "description": "When the contract ended: midnight UTC on its last term end, or on its termination's effective date. Null while it is in force, and cleared if a correction un-ends it; the retention window for its documents counts from here."
           },
           "legal_hold": {
             "type": "boolean",
@@ -3483,13 +3651,25 @@
           {
             "type": "object",
             "required": [
-              "instruments"
+              "instruments",
+              "terms",
+              "term_history"
             ],
             "properties": {
               "instruments": {
                 "type": "array",
                 "items": {
                   "$ref": "#/components/schemas/ContractInstrument"
+                }
+              },
+              "terms": {
+                "$ref": "#/components/schemas/ContractTerms"
+              },
+              "term_history": {
+                "type": "array",
+                "description": "Every term entry, oldest first.",
+                "items": {
+                  "$ref": "#/components/schemas/ContractTermEntry"
                 }
               }
             }
@@ -3580,6 +3760,309 @@
               }
             },
             "description": "The kind of actor that attached it and a label for display. Never an internal user id."
+          },
+          "terms": {
+            "type": "object",
+            "description": "On `GET /contracts/{contract}`: the terms this instrument currently carries (its latest entry per field). A field it never set is absent.",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "boolean",
+                "integer",
+                "null"
+              ]
+            }
+          }
+        }
+      },
+      "ContractTerms": {
+        "type": "object",
+        "description": "The terms in force: every instrument's latest entries, folded in history order, field by field, with a restating amendment discarding everything before it. Each field carries the instrument that set it, or null if none has.",
+        "properties": {
+          "effective_date": {
+            "type": "object",
+            "required": [
+              "value",
+              "instrument_id"
+            ],
+            "properties": {
+              "value": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date"
+              },
+              "instrument_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "term_end": {
+            "type": "object",
+            "required": [
+              "value",
+              "instrument_id"
+            ],
+            "properties": {
+              "value": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date",
+                "description": "The last day of the term as recorded. Null: no fixed end."
+              },
+              "instrument_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "auto_renew": {
+            "type": "object",
+            "required": [
+              "value",
+              "instrument_id"
+            ],
+            "properties": {
+              "value": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "instrument_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "renewal_term_months": {
+            "type": "object",
+            "required": [
+              "value",
+              "instrument_id"
+            ],
+            "properties": {
+              "value": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 1,
+                "maximum": 120
+              },
+              "instrument_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "notice_period_days": {
+            "type": "object",
+            "required": [
+              "value",
+              "instrument_id"
+            ],
+            "properties": {
+              "value": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "maximum": 3650
+              },
+              "instrument_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "termination_effective_date": {
+            "type": "object",
+            "required": [
+              "value",
+              "instrument_id"
+            ],
+            "properties": {
+              "value": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date"
+              },
+              "instrument_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "ContractTermEntry": {
+        "type": "object",
+        "required": [
+          "id",
+          "change_id",
+          "field",
+          "value",
+          "set_at",
+          "set_by"
+        ],
+        "description": "One append-only term entry: a field set on an instrument, by whom, when, and why. A correction is a later entry; nothing is edited in place.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "change_id": {
+            "type": "string",
+            "description": "Shared by the entries one request wrote."
+          },
+          "instrument_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "instrument_kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "instrument_sequence": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "field": {
+            "type": "string",
+            "enum": [
+              "effective_date",
+              "term_end",
+              "auto_renew",
+              "renewal_term_months",
+              "notice_period_days",
+              "termination_effective_date"
+            ]
+          },
+          "value": {
+            "type": [
+              "string",
+              "boolean",
+              "integer",
+              "null"
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The reason given."
+          },
+          "set_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "set_by": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string"
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "description": "The kind of actor and a label for display. Never an internal user id."
+          }
+        }
+      },
+      "SetContractTerms": {
+        "type": "object",
+        "required": [
+          "terms",
+          "note"
+        ],
+        "properties": {
+          "terms": {
+            "type": "object",
+            "minProperties": 1,
+            "description": "The fields to set on this instrument, each a value or `null`. A field left out is left alone; `null` is a value (`term_end: null` means no fixed end) and overrides earlier instruments. Dates are `YYYY-MM-DD`. `termination_effective_date` only on a `termination` instrument. Checked as a whole: the term cannot end before it takes effect, a termination cannot take effect before the contract does, and `auto_renew: true` needs a `renewal_term_months` and a `term_end`.",
+            "properties": {
+              "effective_date": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date"
+              },
+              "term_end": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date",
+                "description": "The last day of the term."
+              },
+              "auto_renew": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "renewal_term_months": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 1,
+                "maximum": 120
+              },
+              "notice_period_days": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "maximum": 3650
+              },
+              "termination_effective_date": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date",
+                "description": "The first day the contract is no longer in force."
+              }
+            },
+            "additionalProperties": false
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 1000,
+            "description": "Why. Kept with every entry and in the audit trail."
           }
         }
       }

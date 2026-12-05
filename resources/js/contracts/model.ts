@@ -4,8 +4,54 @@
  * docs/api/native-v1.md says it means.
  */
 
-/** Only `active` exists today; terms add the rest. Unknown values are shown as they are. */
-export type ContractStatus = 'active' | (string & {});
+/** Derived from terms and the date, never set. Unknown values are shown as they are. */
+export type ContractStatus =
+  | 'pending'
+  | 'active'
+  | 'expiring'
+  | 'expired'
+  | 'terminated'
+  | 'superseded'
+  | (string & {});
+
+export type TermFieldName =
+  | 'effective_date'
+  | 'term_end'
+  | 'auto_renew'
+  | 'renewal_term_months'
+  | 'notice_period_days'
+  | 'termination_effective_date';
+
+export const TERM_FIELDS: TermFieldName[] = [
+  'effective_date',
+  'term_end',
+  'auto_renew',
+  'renewal_term_months',
+  'notice_period_days',
+  'termination_effective_date',
+];
+
+/** A term's value as the API presents it: a `YYYY-MM-DD` date, a boolean, a count, or null. */
+export type TermValue = string | boolean | number | null;
+
+export interface EffectiveTerm {
+  value: TermValue;
+  /** The instrument that set it, or null when none has. */
+  instrument_id: string | null;
+}
+
+export interface TermEntry {
+  id: string;
+  change_id: string;
+  instrument_id: string | null;
+  instrument_kind: string | null;
+  instrument_sequence: number | null;
+  field: string;
+  value: TermValue;
+  note: string | null;
+  set_at: string;
+  set_by: { type: string; label: string | null };
+}
 
 export type InstrumentKind =
   | 'original'
@@ -40,6 +86,8 @@ export interface ContractInstrument {
   effective_at: string | null;
   attached_at: string;
   attached_by: { type: string; label: string | null };
+  /** On the detail: the terms this instrument carries (its latest entry per field). */
+  terms?: Partial<Record<TermFieldName, TermValue>>;
 }
 
 export interface ContractSummary {
@@ -49,6 +97,11 @@ export interface ContractSummary {
   status: ContractStatus;
   counterparties: Counterparty[];
   flags: ContractFlag[];
+  effective_date?: string | null;
+  current_term_end?: string | null;
+  notice_deadline?: string | null;
+  terminates_on?: string | null;
+  ends_on?: string | null;
   ended_at: string | null;
   legal_hold: boolean;
   created_at: string | null;
@@ -58,10 +111,17 @@ export interface ContractSummary {
 
 export interface ContractDetail extends ContractSummary {
   instruments: ContractInstrument[];
+  terms?: Record<TermFieldName, EffectiveTerm>;
+  term_history?: TermEntry[];
 }
 
 const STATUS_LABELS: Record<string, string> = {
+  pending: 'Pending',
   active: 'Active',
+  expiring: 'Expiring',
+  expired: 'Expired',
+  terminated: 'Terminated',
+  superseded: 'Superseded',
 };
 
 export function statusLabel(status: string): string {
@@ -108,4 +168,54 @@ export function counterpartiesSummary(parties: Counterparty[]): string {
   const names = parties.map((party) => party.name?.trim() || party.email?.trim() || 'Unnamed party');
 
   return names.length <= 3 ? names.join(', ') : `${names.slice(0, 3).join(', ')} and ${names.length - 3} more`;
+}
+
+const TERM_LABELS: Record<TermFieldName, string> = {
+  effective_date: 'Effective date',
+  term_end: 'Term end',
+  auto_renew: 'Auto-renew',
+  renewal_term_months: 'Renewal term',
+  notice_period_days: 'Notice period',
+  termination_effective_date: 'Termination effective',
+};
+
+export function termLabel(field: string): string {
+  return (TERM_LABELS as Record<string, string>)[field] ?? field;
+}
+
+/**
+ * A calendar date (`YYYY-MM-DD`) for people. Read and shown in UTC so the day never moves with
+ * the viewer's zone: a term that ends on 31 December says 31 December everywhere.
+ */
+export function formatCalendarDate(value: string | null | undefined): string {
+  if (!value) return '';
+
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+
+  if (!match) return value;
+
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+
+  return date.toLocaleDateString(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
+}
+
+/** One term's value in words. */
+export function formatTermValue(field: string, value: TermValue | undefined): string {
+  if (value === undefined) return 'Not set';
+
+  switch (field) {
+    case 'term_end':
+      return value === null ? 'No fixed end' : formatCalendarDate(String(value));
+    case 'effective_date':
+    case 'termination_effective_date':
+      return value === null ? 'None' : formatCalendarDate(String(value));
+    case 'auto_renew':
+      return value === null ? 'Not set' : value ? 'Yes' : 'No';
+    case 'renewal_term_months':
+      return value === null ? 'None' : value === 1 ? '1 month' : `${String(value)} months`;
+    case 'notice_period_days':
+      return value === null ? 'None' : value === 1 ? '1 day' : `${String(value)} days`;
+    default:
+      return value === null ? 'None' : String(value);
+  }
 }

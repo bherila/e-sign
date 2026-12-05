@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Contracts;
 
 use App\Domain\Contracts\Enums\ContractStatus;
+use App\Domain\Contracts\Terms\ContractClock;
 use App\Domain\Integration\Native\ContractCatalog;
 use App\Http\Controllers\Agreements\RespondsWithDomainErrors;
 use App\Http\Controllers\Controller;
@@ -23,7 +24,10 @@ class ContractListController extends Controller
 {
     use RespondsWithDomainErrors;
 
-    public function __construct(private readonly ContractCatalog $catalog) {}
+    public function __construct(
+        private readonly ContractCatalog $catalog,
+        private readonly ContractClock $clock,
+    ) {}
 
     public function index(ListContractsRequest $request): View|JsonResponse
     {
@@ -39,8 +43,16 @@ class ContractListController extends Controller
                     'detailUrlTemplate' => route('contracts.show', ['workspace' => $workspace->public_id, 'contract' => '__ID__']),
                     'statuses' => array_map(
                         static fn (ContractStatus $status): array => ['value' => $status->value, 'label' => $status->label()],
-                        ContractStatus::cases(),
+                        array_values(array_filter(
+                            ContractStatus::cases(),
+                            // Reserved and never derived; a chip that can only ever be empty is noise.
+                            static fn (ContractStatus $status): bool => $status !== ContractStatus::Superseded,
+                        )),
                     ),
+                    // "Expiring soon": anything heading for an end, or a notice deadline, within
+                    // the lead time — the same window that makes a contract read `expiring`.
+                    'expiringSoonBefore' => $this->clock->today()->addDays($this->clock->leadDays())->value,
+                    'leadDays' => $this->clock->leadDays(),
                 ],
             ]);
         }
@@ -53,6 +65,7 @@ class ContractListController extends Controller
                 $request->counterparty(),
                 $request->cursor(),
                 $request->limit(),
+                ContractCatalog::parseDate($request->expiringBefore()),
             );
 
             return response()->json($page->toResponse(
