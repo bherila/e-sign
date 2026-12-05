@@ -10,6 +10,7 @@ use App\Domain\Contracts\History\HistoryFlags;
 use App\Domain\Contracts\Import\ContractImporter;
 use App\Domain\Contracts\Import\ImportedDocuments;
 use App\Domain\Contracts\Import\ImportOutcome;
+use App\Domain\Contracts\Import\ImportRefused;
 use App\Domain\Contracts\Import\ImportRequestParser;
 use App\Domain\Contracts\Models\Contract;
 use App\Domain\Contracts\Models\ContractImportUpload;
@@ -479,6 +480,30 @@ final class ContractImportApiTest extends TestCase
 
         $this->import(['document_id' => $issued->json('document_id')] + array_diff_key(ImportScenario::body('E-1'), ['document' => true]))
             ->assertNotFound();
+    }
+
+    /**
+     * An import finds the upload usable, then waits (on a contract lock) past its expiry. Once
+     * expired, retention no longer counts the upload as holding its object, so the claim itself
+     * must refuse rather than record an import of bytes that may be gone.
+     */
+    public function test_an_upload_that_expires_while_its_import_waits_cannot_be_claimed(): void
+    {
+        $headers = $this->headers([Scope::ContractsWrite]);
+        $issued = $this->postJson('/api/v1/contracts/import/uploads', ['file_name' => 'slow.pdf', 'file_size' => 200], $headers);
+        $this->call('PUT', (string) $issued->json('upload_url'), [], [], [], ['CONTENT_TYPE' => 'application/pdf'], ImportScenario::pdf('slow'))->assertOk();
+        $upload = ContractImportUpload::query()->where('public_id', $issued->json('document_id'))->sole();
+
+        $this->travel(25)->hours();
+
+        try {
+            app(ImportedDocuments::class)->consume($upload);
+            $this->fail('An expired upload must not be claimed.');
+        } catch (ImportRefused $refused) {
+            $this->assertStringContainsString((string) $issued->json('document_id'), $refused->getMessage());
+        }
+
+        $this->assertNull($upload->refresh()->consumed_at);
     }
 
     public function test_only_a_file_that_starts_as_a_pdf_is_kept_inline_or_uploaded(): void

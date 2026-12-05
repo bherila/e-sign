@@ -359,6 +359,10 @@ final readonly class ImportedDocuments
         $claimed = ContractImportUpload::query()
             ->whereKey($upload->getKey())
             ->whereNull('consumed_at')
+            // Expiry is checked again here, not only when the upload was found usable: an import
+            // can wait on a contract lock past it, and once an upload has expired retention no
+            // longer counts it as holding its object, so the bytes may already be gone.
+            ->where('expires_at', '>', $now)
             ->update(['consumed_at' => $now, 'updated_at' => $now]);
 
         if ($claimed !== 1) {
