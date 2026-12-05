@@ -7,10 +7,13 @@ namespace Tests\Feature\Contracts;
 use App\Domain\Contracts\ContractLegalHold;
 use App\Domain\Contracts\Enums\ContractFlag;
 use App\Domain\Contracts\Enums\ContractStatus;
+use App\Domain\Contracts\Lifecycle\ContractChangeRefused;
 use App\Domain\Contracts\Lifecycle\InstrumentMover;
 use App\Domain\Contracts\Models\Contract;
 use App\Domain\Contracts\Models\ContractInstrument;
 use App\Domain\Contracts\Models\ContractInstrumentMove;
+use App\Domain\Contracts\Models\ContractTerm;
+use App\Domain\Contracts\Terms\TermsRecorder;
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditEvent;
 use App\Domain\Identity\Credentials\Scope;
@@ -116,6 +119,38 @@ final class ContractMoveTest extends TestCase
 
         $this->assertSame(ContractStatus::Expiring, $to->refresh()->status);
         $this->assertSame(ContractStatus::Active, $from->refresh()->status);
+    }
+
+    public function test_terms_for_an_instrument_that_moved_after_it_was_found_are_refused_and_write_nothing(): void
+    {
+        $from = $this->contract('R-A', '2025-01-10');
+        $moving = $this->attach($from, 'R-A-1', '2025-06-01');
+        $to = $this->contract('R-B', '2025-03-01');
+
+        // A terms request found the instrument in its first contract; a move commits before the
+        // request takes its locks.
+        $found = ContractInstrument::query()->where('public_id', $moving)->sole();
+        $this->move($from, $moving, ['to_contract_id' => $to->public_id, 'reason' => 'Synthetic'])->assertOk();
+        $before = ContractTerm::query()->count();
+
+        try {
+            app(TermsRecorder::class)->set($found, ['term_end' => '2026-07-01'], null, AuditActor::console('test'));
+            $this->fail('Terms for a moved instrument must be refused.');
+        } catch (ContractChangeRefused $refused) {
+            $this->assertSame(ContractChangeRefused::MOVED, $refused->reason);
+        }
+
+        $this->assertSame($before, ContractTerm::query()->count());
+        $this->assertSame(0, AuditEvent::query()->where('action', TermsRecorder::TERMS_SET)->count());
+        $this->assertNull($to->refresh()->ends_on);
+
+        // Asked of the contract it is in now, the same terms are accepted.
+        $this->postJson('/api/v1/contracts/'.$to->public_id.'/instruments/'.$moving.'/terms', [
+            'terms' => ['term_end' => '2026-07-01'],
+            'note' => 'Synthetic term, set where the document is now',
+        ], $this->headers([Scope::ContractsWrite]))
+            ->assertOk()
+            ->assertJsonPath('ends_on', '2026-07-01');
     }
 
     public function test_a_contract_left_with_nothing_is_flagged_and_kept_and_the_target_is_flagged_for_review(): void

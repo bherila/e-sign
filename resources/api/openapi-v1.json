@@ -1840,6 +1840,16 @@
               }
             }
           },
+          "409": {
+            "description": "`conflict` with `details.reason` `instrument_moved`: the instrument was moved to another contract while the request was in flight. Nothing is recorded; send the terms again under the contract it is in now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "404": {
             "description": "No contract with that id in this credential's workspace, or no instrument with that id in this contract.",
             "content": {

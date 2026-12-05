@@ -328,10 +328,26 @@ final class ContractSendAgainstTest extends TestCase
         $version = $this->scenario->publishedTemplateVersion(SigningFixtures::singleSigner());
         $url = '/workspaces/'.$workspace->public_id.'/agreements';
 
-        $this->actingAs($sender)->get($url.'/new?contract='.$contract->public_id)
+        $page = $this->actingAs($sender)->get($url.'/new?contract='.$contract->public_id)
             ->assertOk()
             ->assertSee('Synthetic imported services agreement')
-            ->assertSee('non_renewal_notice');
+            ->assertSee('non_renewal_notice')
+            ->viewData('page');
+
+        // An uploaded PDF or rendered draft returns from the editor by the resume URL, which keeps
+        // the contract; without one, the URL is as it was.
+        $this->assertStringEndsWith('/new?oneoff=__TEMPLATE__&contract='.$contract->public_id, $page['urls']['resume']);
+        $this->assertSame($contract->public_id, $page['contract']['id']);
+        $this->assertStringEndsWith('/new?oneoff=__TEMPLATE__', $this->actingAs($sender)->get($url.'/new')->viewData('page')['urls']['resume']);
+        $this->assertStringEndsWith(
+            '/new?oneoff=__TEMPLATE__',
+            $this->actingAs($sender)->get($url.'/new?contract=not-a-contract')->viewData('page')['urls']['resume'],
+        );
+
+        // Coming back from the editor with the contract still offers it.
+        $this->actingAs($sender)->get($url.'/new?oneoff=tmpl_synthetic&contract='.$contract->public_id)
+            ->assertOk()
+            ->assertSee('Synthetic imported services agreement');
 
         $response = $this->actingAs($sender)->postJson($url, [
             'template_version_id' => $version->public_id,

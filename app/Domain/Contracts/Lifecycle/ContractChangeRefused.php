@@ -22,6 +22,9 @@ final class ContractChangeRefused extends RuntimeException
     /** The instrument is already in that contract. */
     public const SAME_CONTRACT = 'same_contract';
 
+    /** The instrument moved to another contract after the request named it; ask again there. */
+    public const MOVED = 'instrument_moved';
+
     /** A link to a contract can be set or changed only while the envelope is a draft. */
     public const NOT_DRAFT = 'envelope_not_draft';
 

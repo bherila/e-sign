@@ -519,7 +519,9 @@ The response is the contract as `GET /contracts/{id}` returns it, with the statu
 recomputed: the change and the new status commit together. A value that is malformed, or terms
 that would not make sense together (a term end before the effective date, auto-renew without a
 renewal term or a term end), are `422 validation_failed` with `errors` keyed `terms.<field>`. A
-contract or instrument outside the credential's workspace is `404`.
+contract or instrument outside the credential's workspace is `404`. An instrument moved to another
+contract while the request was in flight is `409` with `details.reason` `instrument_moved`:
+nothing is recorded, and the terms can be sent again under the contract it is in now.
 
 ### Recording a notice
 

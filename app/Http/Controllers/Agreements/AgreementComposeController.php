@@ -53,14 +53,22 @@ class AgreementComposeController extends Controller
     public function create(ComposeAgreementRequest $request): View
     {
         $workspace = $request->workspace();
+        $page = $this->page($workspace, $request);
+        $contract = $this->contractToSendAgainst($request, $workspace);
+
+        // An uploaded PDF or a rendered draft goes through the editor and comes back by this
+        // URL; it carries the contract, or the agreement would return as one of its own.
+        if ($contract !== null) {
+            $page['urls']['resume'] .= '&contract='.rawurlencode($contract['id']);
+        }
 
         return view('agreements.compose', [
             'title' => 'New agreement',
-            'page' => $this->page($workspace, $request) + [
+            'page' => $page + [
                 'mode' => 'create',
                 'preselectTemplate' => is_string($request->query('template')) ? $request->query('template') : null,
                 'oneOffTemplate' => is_string($request->query('oneoff')) ? $request->query('oneoff') : null,
-                'contract' => $this->contractToSendAgainst($request, $workspace),
+                'contract' => $contract,
             ],
         ]);
     }
