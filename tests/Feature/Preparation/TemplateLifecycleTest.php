@@ -26,6 +26,7 @@ use App\Domain\Signing\Capture\ConsentPolicy;
 use App\Domain\Signing\Exceptions\InvalidEnvelopeSnapshot;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\DocumentWorkspace;
 use Tests\Support\FieldSchemaFixture;
@@ -430,6 +431,25 @@ class TemplateLifecycleTest extends TestCase
             ConsentPolicy::VERSION,
             AuditEvent::query()->where('action', 'preparation.template_version_published')->sole()->payload['consent_policy_version'],
         );
+    }
+
+    public function test_the_upgrade_moves_template_versions_to_the_current_notice_and_leaves_agreements_alone(): void
+    {
+        $version = $this->publishedVersion();
+        $agreement = app(EnvelopeService::class)->create($this->workspace, new NewEnvelope(templateVersionId: $version->public_id));
+        // Both recorded under the earlier notice, as before the upgrade.
+        TemplateVersion::query()->whereKey($version->getKey())->toBase()->update(['consent_policy_version' => '2026-09-01']);
+        DB::table('envelopes')->where('id', $agreement->getKey())->update(['consent_policy_version' => '2026-09-01']);
+
+        $migration = require database_path('migrations/2026_12_07_000000_move_template_versions_to_consent_notice_2026_12_01.php');
+        $migration->up();
+
+        $this->assertSame('2026-12-01', $version->fresh()?->consent_policy_version);
+        $this->assertSame('2026-09-01', DB::table('envelopes')->where('id', $agreement->getKey())->value('consent_policy_version'));
+
+        // And the template can be sent from again without republishing.
+        $sent = app(EnvelopeService::class)->create($this->workspace, new NewEnvelope(templateVersionId: $version->public_id));
+        $this->assertSame(ConsentPolicy::VERSION, $sent->consent_policy_version);
     }
 
     public function test_an_agreement_is_not_created_from_a_version_published_under_an_earlier_notice(): void

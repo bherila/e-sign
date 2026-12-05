@@ -227,6 +227,11 @@ before an upgrade. Recorded versions are never relabelled:
   of the template. A draft template version records the release's version again when it is
   published, because nobody has been shown anything under a draft.
 
+The upgrade to 2026-12-01 moved every existing template version to it
+(`2026_12_07_000000_move_template_versions_to_consent_notice_2026_12_01`), so templates published
+under 2026-09-01 keep working. A template version only names the notice its agreements will show,
+so this relabels no assent; agreements and attestations kept what they recorded.
+
 To change the notice, edit the file or files and `ConsentPolicy::VERSION` in the same change.
 
 An approver (field schema 1.2) is shown `resources/views/signing/consent-approval.md` instead,
