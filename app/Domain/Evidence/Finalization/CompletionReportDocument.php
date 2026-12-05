@@ -48,6 +48,10 @@ final readonly class CompletionReportDocument
      */
     public function render(CompletionReport $report): string
     {
+        if ($report->logoUnavailable) {
+            throw new FinalizationException('The workspace logo could not be read with its recorded digest. Restore or remove the logo before retrying.');
+        }
+
         CoreFontMetrics::install($this->fontDirectory);
 
         try {
@@ -58,6 +62,11 @@ final readonly class CompletionReportDocument
             $this->addPage($pdf);
 
             $cursor = self::MARGIN + self::TITLE_SIZE;
+
+            if ($report->logoBytes !== null) {
+                $cursor += $this->drawLogo($pdf, $report->logoBytes) + self::LINE_HEIGHT;
+            }
+
             $this->write($pdf, $report->title, self::MARGIN, $cursor, self::TITLE_SIZE);
             $cursor += self::LINE_HEIGHT * 1.5;
 
@@ -108,6 +117,25 @@ final readonly class CompletionReportDocument
         ]);
     }
 
+    /** Embed captured raster bytes, never a URL or a later storage read. */
+    private function drawLogo(Tcpdf $pdf, string $bytes): float
+    {
+        $size = @getimagesizefromstring($bytes);
+
+        if ($size === false || ! in_array($size['mime'], ['image/png', 'image/jpeg'], true)) {
+            throw new FinalizationException('The workspace logo is not a readable PNG or JPEG.');
+        }
+
+        // Fit within 144 x 48 points, preserving aspect ratio and never enlarging.
+        $scale = min(1.0, 144.0 / $size[0], 48.0 / $size[1]);
+        $width = $size[0] * $scale;
+        $height = $size[1] * $scale;
+        $id = $pdf->image->add('@'.$bytes);
+        $pdf->page->addContent($pdf->image->getSetImage($id, self::MARGIN, self::MARGIN, $width, $height, self::PAGE_HEIGHT));
+
+        return $height;
+    }
+
     /**
      * Draw one line with its baseline at `$y` points below the top of the page.
      *
@@ -122,6 +150,6 @@ final readonly class CompletionReportDocument
 
         $fitted = CoreFontMetrics::fittedSize($text, self::PAGE_WIDTH - (2 * self::MARGIN), $size);
         $pdf->font->insert($pdf->pon, CoreFontMetrics::FAMILY, '', $fitted);
-        $pdf->page->addContent($pdf->getTextLine($text, $x, $y));
+        $pdf->page->addContent($pdf->font->getOutCurrentFont().$pdf->getTextLine($text, $x, $y));
     }
 }
