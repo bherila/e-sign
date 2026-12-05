@@ -9,6 +9,7 @@ use App\Domain\Preparation\Documents\DocumentIntake;
 use App\Domain\Preparation\Geometry\FacadeCoordinateTranslator;
 use App\Domain\Preparation\Geometry\NativeRect;
 use App\Domain\Preparation\Geometry\PageGeometry;
+use App\Domain\Preparation\Schema\AnchorPlacement;
 use App\Domain\Preparation\Schema\CanonicalNumber;
 use App\Domain\Preparation\Schema\CoordinateSpaceDeclaration;
 use App\Domain\Preparation\Schema\RecipientDesignation;
@@ -213,7 +214,10 @@ final readonly class FieldPlacement
             // Throws 501 for a type upstream declares and this build cannot place.
             FirmaFieldType::inbound((string) ($field['type'] ?? ''));
 
-            self::pageNumber($field, $index);
+            if (! self::locatesItsPage($field, $index)) {
+                self::pageNumber($field, $index);
+            }
+
             self::assertPercentages(self::position($field, $index), $index);
         }
     }
@@ -244,7 +248,14 @@ final readonly class FieldPlacement
 
         foreach (array_values($fields) as $index => $field) {
             $owner = $this->owner($recipients, $field, $index);
-            $pageNumber = self::pageNumber($field, $index);
+
+            if (self::locatesItsPage($field, $index)) {
+                $runs ??= $this->extract($documentBytes);
+                $pageNumber = $this->locatePage($runs, $field['anchor'], $index);
+            } else {
+                $pageNumber = self::pageNumber($field, $index);
+            }
+
             $page = $pages[$pageNumber] ?? throw FirmaException::of(
                 FirmaErrorCode::InvalidRequest,
                 'Field '.($index + 1).' is on page '.$pageNumber.' and the document has '.count($pages).'.',
@@ -734,6 +745,74 @@ final readonly class FieldPlacement
      *
      * @throws FirmaException
      */
+    /**
+     * Whether an anchored field leaves its page to be found, as upstream's `anchor_tags[]` do.
+     *
+     * A field with an `anchor` and no `page_number` is looked for in the whole document. That is
+     * only accepted for `occurrence: "sole"`: the text must appear exactly once in the document,
+     * and the field is stored on the page it was found on. Sending re-resolves an anchor on its
+     * field's page (docs/preparation/anchors.md), and text that is sole in the document is also
+     * sole on that page, so the two resolutions cannot disagree. A numbered occurrence counts on
+     * one page, so it still needs the page it counts on.
+     *
+     * @param  array<string, mixed>  $field
+     *
+     * @throws FirmaException
+     */
+    private static function locatesItsPage(array $field, int $index): bool
+    {
+        $anchor = $field['anchor'] ?? null;
+
+        if (! is_array($anchor) || array_key_exists('page_number', $field) || array_key_exists('page', $field)) {
+            return false;
+        }
+
+        if (self::occurrenceValue($anchor) !== AnchorPlacement::OCCURRENCE_SOLE) {
+            throw FirmaException::of(
+                FirmaErrorCode::InvalidRequest,
+                'Field '.($index + 1).' has an `anchor` with a numbered `occurrence` and no `page_number`. '
+                .'A numbered occurrence is counted on one page, so give that page; or use "sole" for text '
+                .'that appears exactly once in the document, and the page is found for you.',
+                ['field_index' => $index + 1],
+            );
+        }
+
+        return true;
+    }
+
+    /**
+     * The page an anchor's text is on, when its field did not say: the one page in the whole
+     * document where the text appears, exactly once. Missing or repeated text is a `400`, as it
+     * is on a stated page.
+     *
+     * @param  array<int, TextRun>  $runs
+     * @param  array<string, mixed>  $anchor
+     *
+     * @throws FirmaException
+     */
+    private function locatePage(array $runs, array $anchor, int $index): int
+    {
+        $text = trim((string) ($anchor['text'] ?? ''));
+
+        if ($text === '') {
+            throw FirmaException::of(
+                FirmaErrorCode::InvalidRequest,
+                'Field '.($index + 1).' has an `anchor` with no `text` to look for.',
+                ['field_index' => $index + 1],
+            );
+        }
+
+        return $this->resolve($runs, new Anchor(
+            text: $text,
+            occurrence: AnchorOccurrence::sole(),
+            page: null,
+            offsetX: 0.0,
+            offsetY: 0.0,
+            width: 1.0,
+            height: 1.0,
+        ), $index)->page;
+    }
+
     private static function pageNumber(array $field, int $index): int
     {
         $page = $field['page_number'] ?? $field['page'] ?? null;

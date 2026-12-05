@@ -24,7 +24,10 @@ Four rules, and none of them is a preference.
 1. **An anchor is searched on the page its field declares.** A field states its page, the page is
    checked against the document, and an anchor that could move a field to another page would make
    that statement a suggestion. Scoping the search is also what lets "matched twice" mean something
-   a sender can act on.
+   a sender can act on. The Firma-compatible facade lets an anchored field leave its page out at
+   creation, as upstream's anchor tags do: it finds the one page in the document where the text
+   occurs, exactly once, and stores the field on that page. The schema still states a page, so
+   this rule holds from then on (docs/api/firma-compat-v1.md, "Anchors").
 2. **`replace` writes the rectangle; `cross_check` checks it.** In `cross_check` the declared
    rectangle survives untouched and a disagreement beyond the tolerance is a refusal — never a
    silent move in either direction.
