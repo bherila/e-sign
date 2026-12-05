@@ -27,6 +27,8 @@ export interface ServerIssue {
 export interface VersionState {
   status: string;
   fieldSchemaSha256: string;
+  /** The version's contract term roles (issue #230), as sent; null when the response has none. */
+  termRoles: unknown;
 }
 
 export type SaveOutcome =
@@ -65,13 +67,19 @@ export async function readVersion(url: string): Promise<VersionState | null> {
     status: typeof body["status"] === "string" ? body["status"] : "",
     fieldSchemaSha256:
       typeof body["field_schema_sha256"] === "string" ? body["field_schema_sha256"] : "",
+    termRoles: body["term_roles"] ?? null,
   };
 }
 
+/**
+ * PATCH the field set and, when given, the version's contract term roles (issue #230) in the same
+ * request, so the two are validated against each other and stored together or not at all.
+ */
 export async function saveFieldSchema(
   url: string,
   csrfToken: string,
   document: FieldSchemaDocument,
+  termRoles?: Record<string, string>,
 ): Promise<SaveOutcome> {
   let response: Response;
 
@@ -84,7 +92,9 @@ export async function saveFieldSchema(
         Accept: "application/json",
         "X-CSRF-TOKEN": csrfToken,
       },
-      body: JSON.stringify({ field_schema: document }),
+      body: JSON.stringify(
+        termRoles === undefined ? { field_schema: document } : { field_schema: document, term_roles: termRoles },
+      ),
     });
   } catch (error) {
     return { status: "failed", message: describeNetworkError(error) };
@@ -101,6 +111,7 @@ export async function saveFieldSchema(
           isRecord(body) && typeof body["field_schema_sha256"] === "string"
             ? body["field_schema_sha256"]
             : "",
+        termRoles: isRecord(body) ? (body["term_roles"] ?? null) : null,
       },
     };
   }
@@ -130,6 +141,33 @@ export async function saveFieldSchema(
 }
 
 function readIssues(body: unknown): ServerIssue[] {
+  return [...readFieldSchemaIssues(body), ...readTermRoleIssues(body)];
+}
+
+/** A refused term role, pointed at `/term_roles/<field id>` so it reads beside the field's own. */
+function readTermRoleIssues(body: unknown): ServerIssue[] {
+  if (!isRecord(body) || !Array.isArray(body["term_role_errors"])) {
+    return [];
+  }
+
+  return body["term_role_errors"].flatMap((entry: unknown): ServerIssue[] => {
+    if (!isRecord(entry)) {
+      return [];
+    }
+
+    const fieldId = typeof entry["field_id"] === "string" ? entry["field_id"] : null;
+
+    return [
+      {
+        path: fieldId === null ? "/term_roles" : `/term_roles/${fieldId.replace(/~/g, "~0").replace(/\//g, "~1")}`,
+        code: typeof entry["code"] === "string" ? entry["code"] : "",
+        message: typeof entry["message"] === "string" ? entry["message"] : "",
+      },
+    ];
+  });
+}
+
+function readFieldSchemaIssues(body: unknown): ServerIssue[] {
   if (!isRecord(body) || !Array.isArray(body["field_schema_errors"])) {
     return [];
   }

@@ -3474,6 +3474,21 @@
               "additionalProperties": true
             },
             "description": "The roles to be addressed. Each entry's `id` is the `recipients[].id` `POST /envelopes` expects."
+          },
+          "term_roles": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "effective_date",
+                "term_end",
+                "auto_renew",
+                "renewal_term_months",
+                "notice_period_days",
+                "termination_effective_date"
+              ]
+            },
+            "description": "Field id to the contract term that field's value becomes when an envelope sent from this version completes. `{}` when none. Frozen with the version."
           }
         }
       },
@@ -4881,6 +4896,24 @@
               "null"
             ],
             "description": "The reason given."
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "field_value",
+              null
+            ],
+            "description": "`field_value` when the value was read from a signed agreement's field through its template term role; null otherwise."
+          },
+          "source_field_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The field the value was read from, when `source` is `field_value`."
           },
           "set_at": {
             "type": "string",

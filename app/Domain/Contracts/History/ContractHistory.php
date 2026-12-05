@@ -13,6 +13,7 @@ use App\Domain\Contracts\Lifecycle\InstrumentMover;
 use App\Domain\Contracts\Models\Contract;
 use App\Domain\Contracts\Models\ContractInstrument;
 use App\Domain\Contracts\Models\ContractInstrumentMove;
+use App\Domain\Contracts\Models\ContractTerm;
 use App\Domain\Contracts\Status\ContractStatusRefresher;
 use App\Domain\Contracts\Terms\TermsRecorder;
 use App\Domain\Identity\Audit\AuditEvent;
@@ -119,6 +120,7 @@ final readonly class ContractHistory
                 'instrument_kind' => $payload['instrument_kind'] ?? null,
                 'changes' => self::termChanges($payload),
                 'note' => $payload['note'] ?? null,
+                ...(isset($payload['source']) ? ['source' => $payload['source'], 'fields' => (object) ((array) ($payload['fields'] ?? []))] : []),
             ]],
             'status_changed' => [$type, sprintf('Status changed from %s to %s.', $payload['from'] ?? '?', $payload['to'] ?? '?'), [
                 'from' => $payload['from'] ?? null,
@@ -162,11 +164,12 @@ final readonly class ContractHistory
                 'instrument_id' => $payload['instrument'] ?? null,
                 'kind' => $payload['kind'] ?? null,
             ]],
-            'terms_not_applied' => [$type, 'The termination was attached, but its effective date was not recorded as a term: the contract\'s terms make it impossible. Record it by hand.', [
+            'terms_not_applied' => [$type, self::notAppliedSummary($payload), [
                 'envelope_id' => $payload['envelope'] ?? null,
                 'instrument_id' => $payload['instrument'] ?? null,
                 'terms' => (object) ((array) ($payload['terms'] ?? [])),
                 'errors' => (object) ((array) ($payload['errors'] ?? [])),
+                ...(isset($payload['source']) ? ['source' => $payload['source'], 'skipped' => array_values((array) ($payload['skipped'] ?? []))] : []),
             ]],
             default => [$type, $event->action, []],
         };
@@ -266,9 +269,36 @@ final readonly class ContractHistory
         }
 
         return sprintf(
-            'Terms set on the %s: %s.',
+            'Terms set on the %s%s: %s.',
             mb_strtolower(self::kindLabel((string) ($payload['instrument_kind'] ?? 'other'))),
+            ($payload['source'] ?? null) === ContractTerm::SOURCE_FIELD_VALUE ? ' from signed field values' : '',
             $parts === [] ? 'no change' : implode(', ', $parts),
+        );
+    }
+
+    /**
+     * A term the recorder could not record: the termination date a sender gave, or (issue #230)
+     * values read from the signed agreement's fields.
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    private static function notAppliedSummary(array $payload): string
+    {
+        if (($payload['source'] ?? null) !== 'field_values') {
+            return 'The termination was attached, but its effective date was not recorded as a term: the contract\'s terms make it impossible. Record it by hand.';
+        }
+
+        $labels = array_map(
+            static fn (mixed $name): string => mb_strtolower(TermField::tryFrom((string) $name)?->label() ?? (string) $name),
+            array_keys((array) ($payload['terms'] ?? [])),
+        );
+
+        return sprintf(
+            'The agreement was attached, but %s from its signed fields %s not recorded. Record %s by hand if %s.',
+            $labels === [] ? 'some terms' : implode(', ', $labels),
+            count($labels) === 1 ? 'was' : 'were',
+            count($labels) === 1 ? 'it' : 'them',
+            count($labels) === 1 ? 'it applies' : 'they apply',
         );
     }
 

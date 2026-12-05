@@ -17,6 +17,7 @@ import {
   formatCalendarDate,
   formatTermValue,
   hasStatedDates,
+  inForceEntry,
   kindLabel,
   type KindOption,
   TERM_FIELDS,
@@ -204,6 +205,7 @@ function TermHistory({ contract, entries }: { contract: ContractDetailShape; ent
               {change.entries.map((entry) => (
                 <li key={entry.id}>
                   {termLabel(entry.field)}: {formatTermValue(entry.field, entry.value)}
+                  {entry.source === 'field_value' && entry.source_field_id ? ` (from field ${entry.source_field_id})` : ''}
                 </li>
               ))}
             </ul>
@@ -315,6 +317,7 @@ export default function ContractDetail({ payload: initial }: ContractDetailProps
             <dl className='grid gap-x-6 gap-y-2 rounded-lg border px-4 py-3 text-sm sm:grid-cols-[max-content_1fr]'>
               {TERM_FIELDS.map((field) => {
                 const term = contract.terms?.[field];
+                const fromFields = inForceEntry(history, field, term?.instrument_id ?? null)?.source === 'field_value';
 
                 return (
                   <div key={field} className='contents'>
@@ -322,7 +325,11 @@ export default function ContractDetail({ payload: initial }: ContractDetailProps
                     <dd>
                       {term?.instrument_id ? formatTermValue(field, term.value) : 'Not set'}
                       {term?.instrument_id ? (
-                        <span className='text-muted-foreground'> — from {instrumentName(contract, term.instrument_id)}</span>
+                        <span className='text-muted-foreground'>
+                          {' '}
+                          — from {instrumentName(contract, term.instrument_id)}
+                          {fromFields ? ', from signed field values' : ''}
+                        </span>
                       ) : null}
                     </dd>
                   </div>

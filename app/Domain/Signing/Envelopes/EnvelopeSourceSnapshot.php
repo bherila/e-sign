@@ -8,6 +8,8 @@ use App\Domain\Evidence\Sealing\AssuranceLevel;
 use App\Domain\Preparation\Documents\DocumentSet;
 use App\Domain\Preparation\Schema\FieldSchemaDocument;
 use App\Domain\Preparation\Schema\InvalidFieldSchemaException;
+use App\Domain\Preparation\Templates\InvalidTermRolesException;
+use App\Domain\Preparation\Templates\TermRoles;
 use App\Domain\Signing\Exceptions\InvalidEnvelopeSnapshot;
 
 /**
@@ -38,6 +40,7 @@ use App\Domain\Signing\Exceptions\InvalidEnvelopeSnapshot;
  * | `render_settings` | no, default `[]` | snapshotted rendering settings |
  * | `source_template_version_id` | no | the template version's **public** ULID; provenance only, no foreign key |
  * | `expiration_hours` | no | at most 8760 (a year); expiry is computed from this at send, never before |
+ * | `field_term_roles` | no, default none | field id to contract term role (issue #230), checked against `field_schema` |
  *
  * `assurance_level` uses {@see AssuranceLevel}, the Evidence module's enum, rather than a
  * private copy. Its values are `pades-b-b` and `pades-b-t`: one vocabulary for the level an
@@ -93,6 +96,11 @@ final readonly class EnvelopeSourceSnapshot
         public ?int $expirationHours = self::DEFAULT_EXPIRATION_HOURS,
         /** @var list<int> The set's members after the first (issue #163); empty for one document. */
         public array $additionalDocumentRevisionIds = [],
+        /**
+         * Which field's value is which contract term (issue #230). Copied, never read by this
+         * module: what a role means after signing is the Contracts module's business.
+         */
+        public TermRoles $fieldTermRoles = new TermRoles([]),
     ) {}
 
     /**
@@ -161,7 +169,22 @@ final readonly class EnvelopeSourceSnapshot
             ),
             expirationHours: self::expirationHours($snapshot),
             additionalDocumentRevisionIds: self::additionalDocumentRevisionIds($snapshot, $revisionId),
+            fieldTermRoles: self::fieldTermRoles($snapshot, $schema),
         );
+    }
+
+    /**
+     * @param  array<string, mixed>  $snapshot
+     *
+     * @throws InvalidEnvelopeSnapshot
+     */
+    private static function fieldTermRoles(array $snapshot, FieldSchemaDocument $schema): TermRoles
+    {
+        try {
+            return TermRoles::fromInput($snapshot['field_term_roles'] ?? null, $schema);
+        } catch (InvalidTermRolesException $e) {
+            throw InvalidEnvelopeSnapshot::invalidProperty('field_term_roles', $e->getMessage());
+        }
     }
 
     /**
@@ -230,6 +253,7 @@ final readonly class EnvelopeSourceSnapshot
             'field_schema' => $templateSnapshot['field_schema'] ?? null,
             'consent_policy_version' => $templateSnapshot['consent_policy_version'] ?? null,
             'render_settings' => $templateSnapshot['render_settings'] ?? [],
+            'field_term_roles' => $templateSnapshot['field_term_roles'] ?? [],
         ], $overrides));
     }
 

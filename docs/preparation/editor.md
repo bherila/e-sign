@@ -28,6 +28,10 @@ Implements issue #22. Read with [field-schema.md](field-schema.md) for the vocab
   clicking an empty part of a page.
 - **Describing.** Type (the schema's nine and no others), recipient, required, read-only,
   label, template alias, and prefill variable.
+- **Contract term.** On a field whose type can carry one — an `agreement_date`, a `checkbox`, a
+  `text` field read as a whole number — a *Contract term* select offering only the roles that
+  type can carry ([templates.md](templates.md#contract-term-roles)). A role is held by one field
+  at a time: choosing one another field holds moves it, and the option says *(moves from …)*.
 - **Recipients.** A fixed colour per recipient with a legend that also states each one's
   signing stage. Colour is never the only signal: every box names its recipient in its
   accessible name, and the table names it in a column.
@@ -132,14 +136,19 @@ second error vocabulary that drifts from the API's.
 ## Saving, and the concurrent-edit check
 
 Save is a `PATCH` to `/workspaces/{workspace}/templates/{template}/versions/{version}` carrying
-`field_schema`. There is deliberately **no editor-specific write endpoint**: one place validates
+`field_schema` and `term_roles`, so the two are validated against each other and stored together.
+Only the roles of fields still present and still able to carry them are sent; a role whose field
+was deleted or retyped stays in the editor's memory, so undo brings it back. There is deliberately **no editor-specific write endpoint**: one place validates
 and stores a field set, so there is one definition of what a valid one is.
 
 Before writing, the editor re-reads the version and compares `field_schema_sha256` with the
 digest it opened. If it moved, somebody else saved in the meantime and the editor stops and
 offers two honest choices — reload theirs, or overwrite with a second, forced save. There is no
 `If-Match` on that endpoint, so this is a check-then-write with a narrow race remaining rather
-than a lock, and the wording on screen says so.
+than a lock, and the wording on screen says so. The digest covers the field set only, and term
+roles are stored beside it, so the editor also compares the version's `term_roles` with the ones
+it last saved or opened: a change to someone else's roles alone stops the save the same way.
+Reloading theirs reloads their roles too.
 
 A published version answers `409 version_published`; the page is already read-only in that case,
 and the message is shown as sent.

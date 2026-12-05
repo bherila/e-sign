@@ -59,6 +59,14 @@ final readonly class TermsRecorder
 
     /**
      * @param  array<string, mixed>  $changes  Keyed by {@see TermField} value; null is a value.
+     * @param  array<string, string>  $fromFields  For values read from a signed envelope's fields
+     *                                             (issue #230): the field each came from, keyed by
+     *                                             {@see TermField} value. Those entries are stored
+     *                                             with source {@see ContractTerm::SOURCE_FIELD_VALUE}.
+     * @param  bool  $refresh  False for a caller that records more in the same transaction and then
+     *                         applies the flags and refreshes the status itself, once (the recorder
+     *                         attaching a signed agreement): a status reached only between two of its
+     *                         writes is never stored or published. The outcome is then null.
      *
      * @throws InvalidContractTerms
      * @throws ContractChangeRefused `instrument_moved` when the instrument left the contract it was found in.
@@ -69,11 +77,13 @@ final readonly class TermsRecorder
         ?string $note,
         AuditActor $actor,
         ?TermDate $today = null,
+        array $fromFields = [],
+        bool $refresh = true,
     ): TermsChange {
         $normalised = $this->normalise($instrument, $changes);
         $note = self::cleanNote($note);
 
-        return $this->db->transaction(function () use ($instrument, $normalised, $note, $actor, $today): TermsChange {
+        return $this->db->transaction(function () use ($instrument, $normalised, $note, $actor, $today, $fromFields, $refresh): TermsChange {
             // The contract first, then the instrument: the order every writer of a contract's
             // instruments takes them in ({@see \App\Domain\Contracts\Lifecycle\InstrumentMover}
             // locks both contracts, then the instrument). A move in progress holds the contract,
@@ -136,6 +146,8 @@ final readonly class TermsRecorder
                     'field' => $field,
                     'value' => $change['to'],
                     'note' => $note,
+                    'source' => isset($fromFields[$field]) ? ContractTerm::SOURCE_FIELD_VALUE : null,
+                    'source_field_id' => $fromFields[$field] ?? null,
                     'set_by_type' => $actor->type,
                     'set_by_id' => $actor->id,
                     'set_by_label' => $actor->label,
@@ -154,7 +166,15 @@ final readonly class TermsRecorder
                     'to' => $change['to'],
                 ], $applied),
                 'note' => $note,
+                ...(array_intersect_key($fromFields, $applied) !== [] ? [
+                    'source' => ContractTerm::SOURCE_FIELD_VALUE,
+                    'fields' => array_intersect_key($fromFields, $applied),
+                ] : []),
             ]);
+
+            if (! $refresh) {
+                return new TermsChange($changeId, $written, null);
+            }
 
             // A term can make a history impossible (a termination's date moving before an
             // amendment took effect) or possible again, so the flags follow every change.
@@ -246,6 +266,7 @@ final readonly class TermsRecorder
 
         $terms = TermsFold::fold($prospective);
         $errors = [];
+        $causes = [];
         $effective = $terms->effectiveDate();
         $end = $terms->termEnd();
         $termination = $terms->terminationEffectiveDate();
@@ -256,6 +277,7 @@ final readonly class TermsRecorder
                 $end->value,
                 $effective->value,
             );
+            self::cause($causes, TermField::TermEnd, TermField::EffectiveDate);
         }
 
         if ($effective !== null && $termination !== null && $termination->isBefore($effective)) {
@@ -264,19 +286,30 @@ final readonly class TermsRecorder
                 $termination->value,
                 $effective->value,
             );
+            self::cause($causes, TermField::TerminationEffectiveDate, TermField::EffectiveDate);
         }
 
         if ($terms->autoRenew() && $terms->renewalTermMonths() === null) {
             $errors[TermField::RenewalTermMonths->value][] = 'Auto-renew needs a renewal term: how many months each renewal runs.';
+            self::cause($causes, TermField::RenewalTermMonths, TermField::AutoRenew);
         }
 
         if ($terms->autoRenew() && $end === null) {
             $errors[TermField::TermEnd->value][] = 'Auto-renew needs a term end to renew from.';
+            self::cause($causes, TermField::TermEnd, TermField::AutoRenew);
         }
 
         if ($errors !== []) {
-            throw new InvalidContractTerms($errors);
+            throw new InvalidContractTerms($errors, $causes);
         }
+    }
+
+    /**
+     * @param  array<string, list<string>>  $causes
+     */
+    private static function cause(array &$causes, TermField $key, TermField $other): void
+    {
+        $causes[$key->value] = array_values(array_unique([...($causes[$key->value] ?? [$key->value]), $other->value]));
     }
 
     private static function cleanNote(?string $note): ?string

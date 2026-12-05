@@ -8,6 +8,7 @@ use App\Domain\Preparation\Anchoring\AnchorDocumentUnavailable;
 use App\Domain\Preparation\Anchoring\AnchorResolutionDefect;
 use App\Domain\Preparation\Schema\InvalidFieldSchemaException;
 use App\Domain\Preparation\Schema\ValidationError;
+use App\Domain\Preparation\Templates\InvalidTermRolesException;
 use App\Domain\Preparation\Templates\PublishedVersionIsImmutableException;
 use App\Domain\Preparation\Templates\TemplateStateException;
 use Illuminate\Http\JsonResponse;
@@ -22,6 +23,7 @@ use Illuminate\Support\Facades\Log;
  * | Domain failure | Status | Why |
  * |---|---|---|
  * | invalid field schema | 422 | the caller sent a document that cannot be imported |
+ * | invalid term roles | 422 | a term role names a field that is not there, or one whose type cannot carry it |
  * | `document_not_ready`, `document_in_another_workspace`, `document_has_no_review_revision` | 422 | the caller named an unusable document |
  * | `alias_already_taken` | 422 | the caller sent an alias somebody else holds |
  * | `alias_not_found` | 404 | there is nothing at the identifier the caller named |
@@ -56,6 +58,19 @@ trait TranslatesTemplateFailures
                 ),
             ],
             'field_schema_errors' => $e->result->toArray(),
+        ], 422);
+    }
+
+    /**
+     * Term roles (issue #230) the field set cannot carry: a 422 in the same two shapes, keyed
+     * `term_roles.<field id>` for a form and listed with a stable code for the editor.
+     */
+    protected function invalidTermRolesResponse(InvalidTermRolesException $e): JsonResponse
+    {
+        return response()->json([
+            'message' => 'The term roles were rejected. Nothing was saved.',
+            'errors' => $e->errors(),
+            'term_role_errors' => $e->problems,
         ], 422);
     }
 

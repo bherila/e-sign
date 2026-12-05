@@ -193,11 +193,13 @@ final readonly class TemplateService
      * @param  array<string, mixed>  $fieldSchema  A native field schema document (version 1.0).
      * @param  array<string, mixed>|null  $renderSettings  Null takes {@see RenderSettings::defaults()}.
      * @param  list<Document>  $additionalDocuments  A document set's further members, in order (issue #163).
+     * @param  mixed  $termRoles  Field id to contract term role (issue #230); null or `[]` for none.
      *
      * @throws TemplateStateException When the template is retired, the document belongs to
      *                                another workspace, or the document has no review
      *                                revision to snapshot.
      * @throws InvalidFieldSchemaException With every structural error in the field set.
+     * @throws InvalidTermRolesException With every problem in the term roles.
      * @throws InvalidArgumentException On an unknown or unsupported render setting.
      */
     public function createDraftVersion(
@@ -207,6 +209,7 @@ final readonly class TemplateService
         array $fieldSchema,
         ?array $renderSettings = null,
         array $additionalDocuments = [],
+        mixed $termRoles = null,
     ): TemplateVersion {
         if ($template->isRetired()) {
             throw TemplateStateException::templateRetired($template);
@@ -215,6 +218,7 @@ final readonly class TemplateService
         $revision = $this->reviewRevisionOf($template, $document);
         $set = $this->documentSetOf($template, $document, $revision, $additionalDocuments);
         $schema = $this->importSchemaFor($fieldSchema, $set);
+        $roles = TermRoles::fromInput($termRoles, $schema);
         $settings = $renderSettings === null ? RenderSettings::defaults() : RenderSettings::fromArray($renderSettings);
         // The notice this release shows. Publishing records it again, so a draft that waits
         // across an upgrade publishes under the text its agreements will display.
@@ -231,6 +235,7 @@ final readonly class TemplateService
             $settings,
             $consent,
             $canonical,
+            $roles,
         ): TemplateVersion {
             // Read the counter inside the transaction; the unique key on
             // (template_id, version) is what makes a lost race a database error rather than
@@ -249,6 +254,7 @@ final readonly class TemplateService
                 'recipients' => $this->recipientsOf($schema),
                 'consent_policy_version' => $consent,
                 'render_settings' => $settings->toArray(),
+                'term_roles' => $roles->toStored(),
                 'created_by' => $actor->getKey(),
             ]);
 
@@ -284,6 +290,7 @@ final readonly class TemplateService
                     'document_set_sha256' => $set->digest(),
                     'field_schema_sha256' => $version->field_schema_sha256,
                     'consent_policy_version' => $consent,
+                    'term_roles' => $roles->toArray(),
                 ],
             );
 
@@ -298,17 +305,26 @@ final readonly class TemplateService
      * caller gets a message that says what to do instead of a write that throws halfway
      * through a transaction.
      *
+     * Term roles (issue #230) are checked against the field set the version will have. `$termRoles`
+     * null leaves them alone — but a changed field set still keeps only the roles whose field is
+     * still there and can still carry them, and the audit event names the ones it let go, so a
+     * caller that edits only the fields never stores a role for a field that is gone. `[]` clears
+     * them.
+     *
      * @param  array<string, mixed>|null  $fieldSchema  Null leaves the stored field set alone.
      * @param  array<string, mixed>|null  $renderSettings
+     * @param  array<mixed>|null  $termRoles  Field id to role; null leaves them alone, `[]` clears them.
      *
      * @throws PublishedVersionIsImmutableException When the version is published.
      * @throws InvalidFieldSchemaException With every structural error in the field set.
+     * @throws InvalidTermRolesException With every problem in the term roles.
      */
     public function updateDraftVersion(
         TemplateVersion $version,
         User $actor,
         ?array $fieldSchema = null,
         ?array $renderSettings = null,
+        ?array $termRoles = null,
     ): TemplateVersion {
         if ($version->isPublished()) {
             throw new PublishedVersionIsImmutableException($version->public_id);
@@ -326,12 +342,28 @@ final readonly class TemplateService
 
         $settings = $renderSettings === null ? null : RenderSettings::fromArray($renderSettings);
 
+        $current = $version->termRoles();
+        $roles = null;
+        $dropped = [];
+
+        if ($termRoles !== null) {
+            $roles = TermRoles::fromInput($termRoles, $schema ?? $version->fieldSchemaDocument());
+        } elseif ($schema instanceof FieldSchemaDocument && ! $current->isEmpty()) {
+            [$roles, $dropped] = $current->keptFor($schema);
+        }
+
+        if ($roles instanceof TermRoles && $roles->equals($current)) {
+            $roles = null;
+        }
+
         return DB::transaction(function () use (
             $version,
             $actor,
             $template,
             $schema,
             $settings,
+            $roles,
+            $dropped,
         ): TemplateVersion {
             $changed = [];
 
@@ -345,6 +377,11 @@ final readonly class TemplateService
             if ($settings instanceof RenderSettings) {
                 $version->render_settings = $settings->toArray();
                 $changed[] = 'render_settings';
+            }
+
+            if ($roles instanceof TermRoles) {
+                $version->term_roles = $roles->toStored();
+                $changed[] = 'term_roles';
             }
 
             if ($changed === []) {
@@ -364,6 +401,8 @@ final readonly class TemplateService
                     'version' => $version->version,
                     'changed' => $changed,
                     'field_schema_sha256' => $version->field_schema_sha256,
+                    ...($roles instanceof TermRoles ? ['term_roles' => $roles->toArray()] : []),
+                    ...($dropped !== [] ? ['term_roles_dropped' => $dropped] : []),
                 ],
             );
 
@@ -482,6 +521,7 @@ final readonly class TemplateService
                     'document_revision_id' => $locked->documentRevision?->public_id,
                     'field_schema_sha256' => $locked->field_schema_sha256,
                     'consent_policy_version' => $locked->consent_policy_version,
+                    'term_roles' => $locked->termRoles()->toArray(),
                     'anchors_resolved' => count($resolution->resolved),
                     'anchor_fields_absent' => $resolution->omissionsToArray(),
                 ],

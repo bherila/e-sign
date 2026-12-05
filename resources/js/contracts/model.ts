@@ -22,6 +22,16 @@ export type TermFieldName =
   | 'notice_period_days'
   | 'termination_effective_date';
 
+/**
+ * The entry a term's effective value comes from: the latest one the crediting instrument wrote for
+ * that field. `term_history` is oldest first, so that is the last match.
+ */
+export function inForceEntry(history: TermEntry[], field: TermFieldName, instrumentId: string | null): TermEntry | undefined {
+  if (!instrumentId) return undefined;
+
+  return history.filter((entry) => entry.field === field && entry.instrument_id === instrumentId).at(-1);
+}
+
 export const TERM_FIELDS: TermFieldName[] = [
   'effective_date',
   'term_end',
@@ -49,6 +59,10 @@ export interface TermEntry {
   field: string;
   value: TermValue;
   note: string | null;
+  /** `field_value`: read from a signed agreement's field through its term role. Null: given by somebody. */
+  source?: 'field_value' | (string & {}) | null;
+  /** The field of the signed agreement the value was read from. */
+  source_field_id?: string | null;
   set_at: string;
   set_by: { type: string; label: string | null };
 }

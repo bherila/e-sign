@@ -7,6 +7,7 @@ namespace App\Http\Controllers\Templates;
 use App\Domain\Preparation\Anchoring\AnchorDocumentUnavailable;
 use App\Domain\Preparation\Anchoring\AnchorResolutionDefect;
 use App\Domain\Preparation\Schema\InvalidFieldSchemaException;
+use App\Domain\Preparation\Templates\InvalidTermRolesException;
 use App\Domain\Preparation\Templates\Models\TemplateVersion;
 use App\Domain\Preparation\Templates\PublishedVersionIsImmutableException;
 use App\Domain\Preparation\Templates\TemplateService;
@@ -53,9 +54,12 @@ class TemplateVersionController extends Controller
                 $request->fieldSchema() ?? [],
                 $request->renderSettings(),
                 $request->additionalDocuments(),
+                $request->termRoles(),
             );
         } catch (InvalidFieldSchemaException $e) {
             return $this->invalidFieldSchemaResponse($e);
+        } catch (InvalidTermRolesException $e) {
+            return $this->invalidTermRolesResponse($e);
         } catch (TemplateStateException $e) {
             return $this->templateStateResponse($e);
         }
@@ -79,11 +83,14 @@ class TemplateVersionController extends Controller
                 $request->currentUser(),
                 $request->fieldSchema(),
                 $request->renderSettings(),
+                $request->termRoles(),
             );
         } catch (PublishedVersionIsImmutableException $e) {
             return $this->publishedVersionResponse($e);
         } catch (InvalidFieldSchemaException $e) {
             return $this->invalidFieldSchemaResponse($e);
+        } catch (InvalidTermRolesException $e) {
+            return $this->invalidTermRolesResponse($e);
         } catch (TemplateStateException $e) {
             return $this->templateStateResponse($e);
         }
