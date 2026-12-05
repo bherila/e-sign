@@ -308,6 +308,12 @@ final readonly class SigningRequestDownloads
      * a set that has never been changed. `document_url` names the member's own sealed copy once it
      * is published (`signed`), and its reviewed revision before that (`stored`).
      *
+     * `document_only_hash` is the SHA-256 of the sealed copy a consumer downloads, so it can check
+     * the copy it keeps. For a set that is the member's own copy (`type=document`). A single
+     * document has no member copy: its sealed copy is the executed PDF `/download` serves once the
+     * request is finished, so the hash is that artifact's recorded digest. `document_url` for a
+     * single document stays the reviewed revision, as before.
+     *
      * @return list<array<string, mixed>>
      */
     public function documentSummaries(Envelope $envelope, CarbonImmutable $expiresAt): array
@@ -315,6 +321,9 @@ final readonly class SigningRequestDownloads
         $set = $envelope->documentSet();
         $summaries = [];
         $fileNames = self::uploadedFileNames($set);
+        $executed = ! $set->isMultiple() && $envelope->state === EnvelopeState::Completed
+            ? $this->artifacts->ofKind($envelope, ArtifactKind::ExecutedPdf)
+            : null;
 
         foreach ($set->entries as $entry) {
             $sealed = $set->isMultiple() && $envelope->state === EnvelopeState::Completed
@@ -335,7 +344,7 @@ final readonly class SigningRequestDownloads
                 'page_count' => $entry->pageCount,
                 'document_url' => $url,
                 'document_url_kind' => $sealed instanceof Artifact ? 'signed' : 'stored',
-                'document_only_hash' => $sealed?->sha256,
+                'document_only_hash' => $sealed?->sha256 ?? $executed?->sha256,
             ];
         }
 

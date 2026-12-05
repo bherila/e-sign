@@ -88,6 +88,39 @@ class FirmaDownloadTest extends TestCase
     }
 
     /**
+     * A consumer that keeps its own copy checks it against `documents[].document_only_hash`. For a
+     * single document that is the digest of exactly the bytes `/download` serves once finished,
+     * and it is null until then: there is no sealed copy to describe.
+     */
+    public function test_a_single_document_reports_the_hash_of_the_executed_pdf_once_finished(): void
+    {
+        $scenario = FirmaFacadeScenario::create();
+        $issued = $scenario->credential();
+        $headers = FirmaFacadeScenario::headers($issued);
+
+        $sent = $scenario->sent();
+        $this->getJson(self::BASE.'/'.$sent->public_id, $headers)
+            ->assertOk()
+            ->assertJsonPath('documents.0.document_id', null)
+            ->assertJsonPath('documents.0.document_only_hash', null);
+
+        $envelope = $scenario->completed();
+        $artifact = Artifact::query()
+            ->where('envelope_id', $envelope->getKey())
+            ->where('kind', ArtifactKind::ExecutedPdf->value)
+            ->sole();
+
+        $detail = $this->getJson(self::BASE.'/'.$envelope->public_id, $headers)->assertOk();
+        $this->assertSame($artifact->sha256, $detail->json('documents.0.document_only_hash'));
+        // The member link is still the reviewed revision; the hash describes the download.
+        $this->assertSame('stored', $detail->json('documents.0.document_url_kind'));
+
+        $download = $this->getJson(self::BASE.'/'.$envelope->public_id.'/download', $headers)->assertOk();
+        $bytes = $this->get((string) $download->json('download_url'))->assertOk()->streamedContent();
+        $this->assertSame($detail->json('documents.0.document_only_hash'), hash('sha256', $bytes));
+    }
+
+    /**
      * An unfinished request: the reviewed revision, flagged partial.
      *
      * The recorded fixtures show upstream answering HTTP 200 with `is_partial: true` and a
