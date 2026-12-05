@@ -103,14 +103,18 @@ final class BackfillContractsCommand extends Command
         return $failed === 0 ? self::SUCCESS : self::FAILURE;
     }
 
-    /** @return Builder<Envelope> */
+    /**
+     * No eager-loaded recipients: the recorder reads them itself, under a lock, inside its
+     * transaction, so an erasure between this chunk's read and the recording is honoured.
+     *
+     * @return Builder<Envelope>
+     */
     private function pendingEnvelopes(): Builder
     {
         return Envelope::query()
             ->where('state', EnvelopeState::Completed->value)
             ->whereNotNull('completed_at')
             ->whereNotExists(static fn (QueryBuilder $query) => $query->from('contract_instruments')
-                ->whereColumn('contract_instruments.envelope_id', 'envelopes.id'))
-            ->with('recipients');
+                ->whereColumn('contract_instruments.envelope_id', 'envelopes.id'));
     }
 }

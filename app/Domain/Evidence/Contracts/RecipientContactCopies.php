@@ -30,6 +30,12 @@ interface RecipientContactCopies
      * Matched on the address, case-insensitively, and only within copies taken from this one
      * envelope: a different party who shares the mailbox elsewhere keeps their own records.
      *
+     * Called inside the eraser's transaction, after the recipient row has been rewritten (so
+     * its row lock is held). A module that copies recipients must read them with a locking
+     * read in its own transaction, and find its copies here with locking reads, so that a copy
+     * made concurrently with an erasure is either made from the tombstones or found and
+     * rewritten here — never left with the erased details.
+     *
      * @return list<string> The columns that held a copy and were rewritten, named
      *                      `table.column`, for the audit event. Empty when nothing matched.
      */

@@ -4,9 +4,13 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Contracts;
 
+use App\Domain\Contracts\ContractRecorder;
+use App\Domain\Contracts\Models\Contract;
 use App\Domain\Evidence\Retention\RecipientEraser;
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditEvent;
+use App\Domain\Signing\Models\Envelope;
+use App\Domain\Signing\Models\EnvelopeRecipient;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\Support\ContractScenario;
 use Tests\Support\SigningScenario;
@@ -43,6 +47,50 @@ final class ContractPrivacyTest extends TestCase
         $event = AuditEvent::query()->where('action', RecipientEraser::ERASED)->sole();
         $this->assertContains('contracts.counterparties', $event->payload['erased_columns']);
         $this->assertStringNotContainsString($previousEmail, json_encode($event->payload, JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * The backfill loads a chunk of envelopes, recipients included, before it records any of
+     * them. An erasure that commits in between finds no contract to scrub, so the recorder must
+     * read the recipients itself, inside its own transaction, and never the copy the caller
+     * loaded earlier.
+     */
+    public function test_a_recipient_erased_after_the_envelope_was_loaded_is_not_copied_into_the_contract(): void
+    {
+        $scenario = SigningScenario::create();
+        $envelope = Envelope::query()->with('recipients')->findOrFail(ContractScenario::completed($scenario)->getKey());
+        $this->assertSame(0, Contract::query()->count(), 'The scenario must not have recorded the contract yet.');
+
+        $recipient = $envelope->recipients->firstOrFail();
+        $previousEmail = (string) $recipient->email;
+        app(RecipientEraser::class)->erase(EnvelopeRecipient::query()->findOrFail($recipient->getKey()), 'Erasure request', AuditActor::console('test'));
+
+        // The caller's copy still says what the row said before the erasure.
+        $this->assertSame($previousEmail, $envelope->recipients->firstOrFail()->email);
+
+        $contract = app(ContractRecorder::class)->recordCompletedEnvelope($envelope, AuditActor::console('test'))?->contract;
+
+        $this->assertNotNull($contract);
+        $this->assertStringNotContainsString(mb_strtolower($previousEmail), mb_strtolower(json_encode($contract->counterparties, JSON_THROW_ON_ERROR)));
+        $this->assertStringNotContainsString(mb_strtolower($previousEmail), (string) $contract->refresh()->counterparty_search);
+        $this->assertContains(
+            ['name' => RecipientEraser::NAME_TOMBSTONE, 'email' => RecipientEraser::tombstoneEmail($recipient->public_id)],
+            $contract->counterparties,
+        );
+    }
+
+    public function test_the_backfill_never_copies_a_recipient_erased_before_it_ran(): void
+    {
+        $scenario = SigningScenario::create();
+        $envelope = ContractScenario::completed($scenario);
+        $recipient = $envelope->recipients()->firstOrFail();
+        $previousEmail = (string) $recipient->email;
+        app(RecipientEraser::class)->erase($recipient, 'Erasure request', AuditActor::console('test'));
+
+        $this->artisan('esign:contracts:backfill')->assertSuccessful();
+
+        $contract = ContractScenario::contractFor($envelope);
+        $this->assertStringNotContainsString(mb_strtolower($previousEmail), (string) $contract->counterparty_search);
     }
 
     public function test_the_same_mailbox_on_an_unrelated_contract_is_left_alone(): void

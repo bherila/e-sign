@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\Contracts\Privacy;
 
 use App\Domain\Contracts\Models\Contract;
+use App\Domain\Contracts\Models\ContractInstrument;
 use App\Domain\Evidence\Contracts\RecipientContactCopies;
 
 /**
@@ -29,8 +30,23 @@ final readonly class ContractCounterpartyEraser implements RecipientContactCopie
             return [];
         }
 
+        // Two locking reads rather than one query with a subquery. A locking read returns the
+        // latest committed rows, but a subquery under FOR UPDATE is a plain snapshot read on
+        // MySQL and MariaDB, and could miss a contract the recorder committed while this
+        // erasure waited on the recipient row (see ContractRecorder::lockedRecipientsOf()).
+        $contractIds = ContractInstrument::query()
+            ->where('envelope_id', $envelopeId)
+            ->lockForUpdate()
+            ->pluck('contract_id')
+            ->all();
+
+        if ($contractIds === []) {
+            return [];
+        }
+
         $contracts = Contract::query()
-            ->whereHas('instruments', static fn ($instruments) => $instruments->where('envelope_id', $envelopeId))
+            ->whereKey(array_values(array_unique($contractIds)))
+            ->orderBy('id')
             ->lockForUpdate()
             ->get();
 

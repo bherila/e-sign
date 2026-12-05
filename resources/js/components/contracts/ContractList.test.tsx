@@ -83,4 +83,43 @@ describe('ContractList', () => {
     expect(screen.getByRole('button', { name: 'Active' })).toHaveAttribute('aria-pressed', 'true');
     await waitFor(() => expect(screen.getByText('No contracts match these filters.')).toBeInTheDocument());
   });
+  it('offers "Show more" again when a filter changes while a page is still loading', async () => {
+    // An earlier test leaves its filters in the address bar, and the list reads them on mount.
+    window.history.replaceState(null, '', '/');
+
+    // First page: one row and a cursor. The cursor request never answers, so "Show more" is
+    // still in flight when the filter changes. The filtered list then has its own cursor.
+    const fetchMock = jest.fn((input: unknown) => {
+      const url = String(input);
+
+      if (url.includes('cursor=')) {
+        return new Promise(() => {});
+      }
+
+      const filtered = url.includes('status=active');
+
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            data: [{ ...ROW, id: filtered ? 'C2' : 'C1', title: filtered ? 'Filtered agreement' : ROW.title }],
+            meta: { next_cursor: filtered ? 'next-filtered' : 'next-all' },
+          }),
+      });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch;
+
+    render(<ContractList page={page()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
+    expect(await screen.findByRole('button', { name: 'Loading…' })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Active' }));
+
+    await screen.findByRole('link', { name: 'Filtered agreement' });
+    const more = await screen.findByRole('button', { name: 'Show more' });
+    expect(more).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Loading…' })).not.toBeInTheDocument();
+  });
 });

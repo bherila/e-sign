@@ -9,6 +9,7 @@ use App\Domain\Contracts\Enums\InstrumentKind;
 use App\Domain\Contracts\Enums\InstrumentSource;
 use App\Domain\Contracts\Models\Contract;
 use App\Domain\Contracts\Models\ContractInstrument;
+use App\Domain\Evidence\Retention\RecipientEraser;
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditRecorder;
 use App\Domain\Preparation\Schema\RecipientDesignation;
@@ -96,7 +97,7 @@ final readonly class ContractRecorder
         $contract = new Contract([
             'workspace_id' => $envelope->workspace_id,
             'title' => $envelope->title,
-            'counterparties' => self::counterpartiesOf($envelope),
+            'counterparties' => self::counterpartiesOf($this->lockedRecipientsOf($envelope)),
             'status' => ContractStatus::Active,
             'flags' => null,
         ]);
@@ -141,17 +142,47 @@ final readonly class ContractRecorder
     }
 
     /**
+     * The envelope's recipients, read inside this transaction and locked until it commits.
+     *
+     * Never `$envelope->recipients`: a caller (the backfill loads a whole chunk at once) may
+     * have loaded that before a privacy erasure committed, and copying it would put the erased
+     * name and address back into the contract after the erasure looked for contracts to scrub
+     * and found none.
+     *
+     * The lock is what serializes this with {@see RecipientEraser},
+     * which rewrites the recipient row (taking its row lock) and then, in the same transaction,
+     * scrubs the contracts copied from that envelope:
+     *
+     * - If the erasure gets there first, this read waits for it to commit and then sees the
+     *   tombstones, because a locking read returns the latest committed row.
+     * - If this gets there first, the erasure's update waits until the contract and its
+     *   instrument are committed, and its scrub — locking reads too — then finds and rewrites
+     *   them.
+     *
+     * @return iterable<EnvelopeRecipient>
+     */
+    private function lockedRecipientsOf(Envelope $envelope): iterable
+    {
+        return EnvelopeRecipient::query()
+            ->where('envelope_id', $envelope->getKey())
+            ->orderBy('order_index')
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get();
+    }
+
+    /**
      * The signers and approvers, in signing order, as plain text. A party listed twice under
      * the same name and address is one counterparty.
      *
+     * @param  iterable<EnvelopeRecipient>  $recipients
      * @return list<array{name: string|null, email: string|null}>
      */
-    private static function counterpartiesOf(Envelope $envelope): array
+    private static function counterpartiesOf(iterable $recipients): array
     {
         $parties = [];
 
-        foreach ($envelope->recipients as $recipient) {
-            /** @var EnvelopeRecipient $recipient */
+        foreach ($recipients as $recipient) {
             if ($recipient->designation === RecipientDesignation::Cc) {
                 continue;
             }

@@ -83,6 +83,9 @@ export default function ContractList({ page }: ContractListProps) {
   useEffect(() => {
     const seq = ++requestSeq.current;
     setLoading(true);
+    // A "Show more" still in flight belongs to the old filters: its answer is dropped by the
+    // sequence check, so nothing else would ever clear its loading state.
+    setLoadingMore(false);
     setError(null);
 
     requestJson<Page<ContractSummary>>(urlFor(null))
