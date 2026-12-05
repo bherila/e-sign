@@ -763,6 +763,12 @@ document or `type=document` for its own sealed copy once the agreement is comple
 sealed copy ends with the completion report. Creating and editing a set: see
 [Uploading a document](#uploading-a-document-which-route) and [A draft's documents](#a-drafts-documents).
 
+**Checking a copy you keep.** Each `documents[]` entry carries `document_only_hash`, the SHA-256
+of the sealed copy you would download. For a set, that is the member's own copy
+(`type=document`). For a single document it is the executed PDF that `/download` serves once the
+request is finished. Either way it is null until the request is finished. Read it from
+`GET /signing-requests/{id}` after `signing_request.completed`; webhook bodies do not carry it.
+
 `GET /signing-requests/{id}/download` returns JSON, not bytes:
 
 ```json
