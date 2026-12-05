@@ -120,6 +120,9 @@ class OAuthLoginTest extends TestCase
         $this->assertNull(Cache::get($key));
         $this->assertSame($negative, Cache::get($otherKey));
         Http::assertSentCount(2);
+        // verify() stamps the check with Carbon::now(); without a frozen clock, a second
+        // boundary between that and the expected value below fails the comparison by one.
+        $this->freezeTime();
         Http::fake([self::BASE_URL.'/api/reconciliation/identity-status' => Http::response([
             'contract_version' => 1, 'active' => true, 'subject' => self::SUBJECT, 'credential_version' => 7])]);
         $this->assertSame(now()->getTimestamp(), app(ProviderIdentityPolicy::class)->verify(self::SUBJECT, 7));
