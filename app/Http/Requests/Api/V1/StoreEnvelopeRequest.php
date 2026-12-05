@@ -7,6 +7,7 @@ namespace App\Http\Requests\Api\V1;
 use App\Domain\Evidence\Sealing\AssuranceLevel;
 use App\Domain\Integration\Native\NewEnvelope;
 use App\Domain\Preparation\Documents\DocumentSet;
+use App\Domain\Signing\Capture\ConsentPolicy;
 use App\Domain\Signing\Envelopes\SigningMode;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Validator;
@@ -45,7 +46,8 @@ class StoreEnvelopeRequest extends ApiRequest
             'field_schema' => ['nullable', 'array'],
 
             'title' => ['nullable', 'string', 'max:255'],
-            'consent_policy_version' => ['nullable', 'string', 'max:64'],
+            // Recorded from the release, never chosen ({@see ConsentPolicy::VERSION}).
+            'consent_policy_version' => ['sometimes', 'nullable', 'string', Rule::in([ConsentPolicy::VERSION])],
             'assurance_level' => ['nullable', Rule::in(array_column(AssuranceLevel::cases(), 'value'))],
             'signing_mode' => ['nullable', Rule::in(SigningMode::values())],
 
@@ -64,6 +66,17 @@ class StoreEnvelopeRequest extends ApiRequest
             'recipients.*.email' => ['nullable', 'string', 'email', 'max:255'],
 
             'values' => ['sometimes', 'array'],
+        ];
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public function messages(): array
+    {
+        return [
+            'consent_policy_version.in' => 'The consent policy version is recorded from the notice this release shows ('
+                .ConsentPolicy::VERSION.'), not chosen. Leave it out.',
         ];
     }
 

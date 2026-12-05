@@ -585,30 +585,6 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Templates (Stage 2, issue #21)
-    |--------------------------------------------------------------------------
-    |
-    | The consent policy version a new template version records when the
-    | caller does not name one. A template version snapshots it, so the
-    | attestation can say which consent text the signer was shown even after
-    | this setting has moved on (docs/HANDOFF.md sections 6 and 8).
-    |
-    | It is deployment configuration rather than a table: the consent policy is
-    | drafted and approved outside this application, and its history outlives
-    | anything this schema owns. Changing it affects versions published after
-    | the change and nothing else — the point of the snapshot.
-    |
-    */
-
-    'templates' => [
-        'default_consent_policy_version' => (string) env(
-            'ESIGN_CONSENT_POLICY_VERSION',
-            '2026-12-01'
-        ),
-    ],
-
-    /*
-    |--------------------------------------------------------------------------
     | Drafting: Markdown and LaTeX rendered to PDF
     |--------------------------------------------------------------------------
     |
@@ -874,13 +850,6 @@ return [
         // Attempts to exchange an invitation for a session, per client address
         // per hour. A link that is being brute-forced is not a link anybody has.
         'start_per_ip_per_hour' => (int) env('ESIGN_SIGNING_START_PER_IP_PER_HOUR', 30),
-
-        // The consent policy version the text in resources/views/signing/consent.md
-        // states. An envelope snapshots its own version at creation, and the
-        // attestation records that snapshot; this value only lets the signing page
-        // say whether the text it is showing is the text that version named. When
-        // the two differ the page says so rather than implying otherwise.
-        'consent_policy_version' => (string) env('ESIGN_CONSENT_POLICY_VERSION', '2026-12-01'),
 
         // Captured signature and initials images. A submitted image is decoded
         // with GD, measured, and re-encoded as a PNG before it is stored, so what

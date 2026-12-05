@@ -46,7 +46,6 @@ use Illuminate\Testing\TestResponse;
 use RuntimeException;
 use Tests\Support\FirmaFacadeScenario;
 use Tests\Support\PdfFixtures;
-use Tests\Support\SigningFixtures;
 use Tests\Support\SyntheticImages;
 
 /**
@@ -670,20 +669,6 @@ final class SyntheticConsumer
      */
     private function bootApplicationUnderTest(): void
     {
-        // One consent version, everywhere.
-        //
-        // A deployment sets `ESIGN_CONSENT_POLICY_VERSION` once and both of these read it:
-        // `signing.*` is what the guest page declares the notice on disk to be, and
-        // `templates.*` is what a newly published version snapshots. The signing fixtures
-        // carry their own distinct-looking string — deliberately, to prove the envelope's copy
-        // is a snapshot rather than a live read — so a suite that publishes those templates
-        // *and* walks a person through the guest pages has to make the deployment agree with
-        // them, or every acceptance is refused for a mismatch that no real installation has
-        // (`docs/security/review-2026-09.md` finding S-3). A published version is immutable,
-        // so the configuration is what moves.
-        config()->set('esign.signing.consent_policy_version', SigningFixtures::CONSENT_VERSION);
-        config()->set('esign.templates.default_consent_policy_version', SigningFixtures::CONSENT_VERSION);
-
         // The facade scenario builds the workspace, the sender, the document and its review
         // revision with real fixture bytes behind them, and configures the fixture seal
         // material at B-B with no timestamp authority.

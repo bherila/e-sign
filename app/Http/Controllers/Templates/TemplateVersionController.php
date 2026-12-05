@@ -51,7 +51,6 @@ class TemplateVersionController extends Controller
                 $request->currentUser(),
                 $request->document(),
                 $request->fieldSchema() ?? [],
-                $request->consentPolicyVersion(),
                 $request->renderSettings(),
                 $request->additionalDocuments(),
             );
@@ -79,7 +78,6 @@ class TemplateVersionController extends Controller
                 $request->templateVersion(),
                 $request->currentUser(),
                 $request->fieldSchema(),
-                $request->consentPolicyVersion(),
                 $request->renderSettings(),
             );
         } catch (PublishedVersionIsImmutableException $e) {

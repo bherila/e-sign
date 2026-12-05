@@ -53,7 +53,6 @@ final readonly class NewEnvelope
         public ?string $assuranceLevel = null,
         public ?string $signingMode = null,
         public ?int $expiresInHours = null,
-        public ?string $consentPolicyVersion = null,
         public bool $expirySpecified = false,
         public ?bool $requireOtp = null,
         public ?bool $allowDecline = null,
@@ -94,7 +93,6 @@ final readonly class NewEnvelope
             expiresInHours: array_key_exists('expires_in_hours', $input) && $input['expires_in_hours'] !== null
                 ? (int) $input['expires_in_hours']
                 : null,
-            consentPolicyVersion: self::nullableString($input, 'consent_policy_version'),
             // An explicit `null` is "this envelope never expires", which is a different
             // instruction from omitting the key (take the seven-day default). Only the
             // presence of the key distinguishes them.

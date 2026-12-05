@@ -41,6 +41,20 @@ final class InvalidEnvelopeSnapshot extends SigningException
         );
     }
 
+    /**
+     * A template version published under an earlier consent notice. Its agreements would record
+     * that version while the signing page shows this release's text, and the page refuses an
+     * assent under a version it is not showing, so the agreement could never be signed.
+     */
+    public static function outdatedConsentPolicy(string $recorded, string $current): self
+    {
+        return new self(
+            'This template version was published under consent notice '.$recorded.', and this release shows '
+            .$current.'. Publish a new version of the template, then send from it.',
+            'consent_policy_outdated',
+        );
+    }
+
     public static function parallelWithMultipleStages(int $stages): self
     {
         return new self(

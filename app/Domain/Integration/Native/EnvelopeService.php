@@ -15,6 +15,7 @@ use App\Domain\Preparation\Schema\RecipientDesignation;
 use App\Domain\Preparation\Schema\SchemaVersion;
 use App\Domain\Preparation\Templates\Models\Template;
 use App\Domain\Preparation\Templates\Models\TemplateVersion;
+use App\Domain\Signing\Capture\ConsentPolicy;
 use App\Domain\Signing\Envelopes\DocumentSetChange;
 use App\Domain\Signing\Envelopes\EnvelopeFactory;
 use App\Domain\Signing\Envelopes\EnvelopeSourceSnapshot;
@@ -354,8 +355,7 @@ final readonly class EnvelopeService
             ))->digest(),
             'additional_document_revision_ids' => array_map(static fn (DocumentRevision $member): int => (int) $member->getKey(), $additional),
             'field_schema' => $schema,
-            'consent_policy_version' => $input->consentPolicyVersion
-                ?? (string) config('esign.templates.default_consent_policy_version'),
+            'consent_policy_version' => ConsentPolicy::VERSION,
         ], $this->overrides($input)));
     }
 
@@ -381,7 +381,6 @@ final readonly class EnvelopeService
             'title' => $input->title,
             'assurance_level' => $input->assuranceLevel,
             'signing_mode' => $input->signingMode,
-            'consent_policy_version' => $input->consentPolicyVersion,
         ] as $key => $value) {
             if ($value !== null) {
                 $overrides[$key] = $value;

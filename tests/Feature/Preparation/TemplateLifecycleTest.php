@@ -22,8 +22,11 @@ use App\Domain\Preparation\Templates\RenderSettings;
 use App\Domain\Preparation\Templates\TemplateAliasSource;
 use App\Domain\Preparation\Templates\TemplateService;
 use App\Domain\Preparation\Templates\TemplateStateException;
+use App\Domain\Signing\Capture\ConsentPolicy;
+use App\Domain\Signing\Exceptions\InvalidEnvelopeSnapshot;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\DocumentWorkspace;
 use Tests\Support\FieldSchemaFixture;
@@ -183,7 +186,7 @@ class TemplateLifecycleTest extends TestCase
 
         $this->assertDatabaseHas('template_versions', [
             'id' => $version->getKey(),
-            'consent_policy_version' => config('esign.templates.default_consent_policy_version'),
+            'consent_policy_version' => ConsentPolicy::VERSION,
         ]);
     }
 
@@ -216,7 +219,6 @@ class TemplateLifecycleTest extends TestCase
             $draft,
             $this->sender,
             $this->schemaWithout('counterparty_notes'),
-            'consent-2027-01-01',
             ['date_format' => 'long', 'include_certificate_page' => false],
         );
 
@@ -224,7 +226,7 @@ class TemplateLifecycleTest extends TestCase
 
         $this->assertSame(1, $draft->version, 'Editing a draft edits it; it does not create a version.');
         $this->assertNotSame($before, $draft->field_schema_sha256);
-        $this->assertSame('consent-2027-01-01', $draft->consent_policy_version);
+        $this->assertSame(ConsentPolicy::VERSION, $draft->consent_policy_version);
         $this->assertSame('long', $draft->renderSettings()->dateFormat);
         $this->assertFalse($draft->renderSettings()->includeCertificatePage);
         $this->assertNull($draft->fieldSchemaDocument()->field('counterparty_notes'));
@@ -262,7 +264,6 @@ class TemplateLifecycleTest extends TestCase
             $this->sender,
             $document,
             FieldSchemaFixture::asArray(),
-            'consent-2026-09-01',
             ['date_format' => 'us', 'timezone' => 'America/New_York'],
         );
         $this->templates->publish($version, $this->sender);
@@ -294,7 +295,7 @@ class TemplateLifecycleTest extends TestCase
         $this->assertSame($revision->getKey(), $snapshot['document_revision_id']);
         $this->assertSame($revision->public_id, $snapshot['document_revision_public_id']);
         $this->assertSame($revision->sha256, $snapshot['document_revision_sha256']);
-        $this->assertSame('consent-2026-09-01', $snapshot['consent_policy_version']);
+        $this->assertSame(ConsentPolicy::VERSION, $snapshot['consent_policy_version']);
         $this->assertSame('us', $snapshot['render_settings']['date_format']);
         $this->assertSame('America/New_York', $snapshot['render_settings']['timezone']);
         $this->assertNotNull($snapshot['published_at']);
@@ -398,7 +399,7 @@ class TemplateLifecycleTest extends TestCase
         );
     }
 
-    public function test_the_default_render_settings_and_consent_version_come_from_configuration(): void
+    public function test_a_draft_takes_the_default_render_settings_and_the_releases_consent_notice(): void
     {
         $document = $this->readyDocument();
         $version = $this->templates->createDraftVersion(
@@ -408,11 +409,64 @@ class TemplateLifecycleTest extends TestCase
             FieldSchemaFixture::asArray(),
         );
 
-        $this->assertSame(
-            (string) config('esign.templates.default_consent_policy_version'),
-            $version->consent_policy_version,
-        );
+        $this->assertSame(ConsentPolicy::VERSION, $version->consent_policy_version);
         $this->assertSame(RenderSettings::defaults()->toArray(), $version->render_settings);
+    }
+
+    public function test_a_draft_saved_under_an_earlier_notice_publishes_under_the_current_one(): void
+    {
+        $draft = $this->templates->createDraftVersion(
+            $this->newTemplate(),
+            $this->sender,
+            $this->readyDocument(),
+            FieldSchemaFixture::asArray(),
+        );
+        // A draft from before an upgrade. Nobody is shown anything under a draft.
+        TemplateVersion::query()->whereKey($draft->getKey())->toBase()->update(['consent_policy_version' => '2026-09-01']);
+
+        $published = $this->templates->publish($draft->fresh() ?? $draft, $this->sender);
+
+        $this->assertSame(ConsentPolicy::VERSION, $published->fresh()?->consent_policy_version);
+        $this->assertSame(
+            ConsentPolicy::VERSION,
+            AuditEvent::query()->where('action', 'preparation.template_version_published')->sole()->payload['consent_policy_version'],
+        );
+    }
+
+    public function test_the_upgrade_moves_template_versions_to_the_current_notice_and_leaves_agreements_alone(): void
+    {
+        $version = $this->publishedVersion();
+        $agreement = app(EnvelopeService::class)->create($this->workspace, new NewEnvelope(templateVersionId: $version->public_id));
+        // Both recorded under the earlier notice, as before the upgrade.
+        TemplateVersion::query()->whereKey($version->getKey())->toBase()->update(['consent_policy_version' => '2026-09-01']);
+        DB::table('envelopes')->where('id', $agreement->getKey())->update(['consent_policy_version' => '2026-09-01']);
+
+        $migration = require database_path('migrations/2026_12_07_000000_move_template_versions_to_consent_notice_2026_12_01.php');
+        $migration->up();
+
+        $this->assertSame('2026-12-01', $version->fresh()?->consent_policy_version);
+        $this->assertSame('2026-09-01', DB::table('envelopes')->where('id', $agreement->getKey())->value('consent_policy_version'));
+
+        // And the template can be sent from again without republishing.
+        $sent = app(EnvelopeService::class)->create($this->workspace, new NewEnvelope(templateVersionId: $version->public_id));
+        $this->assertSame(ConsentPolicy::VERSION, $sent->consent_policy_version);
+    }
+
+    public function test_an_agreement_is_not_created_from_a_version_published_under_an_earlier_notice(): void
+    {
+        $version = $this->publishedVersion();
+        // Published before an upgrade: what it recorded stays, as a published version's must.
+        TemplateVersion::query()->whereKey($version->getKey())->toBase()->update(['consent_policy_version' => '2026-09-01']);
+
+        try {
+            app(EnvelopeService::class)->create($this->workspace, new NewEnvelope(templateVersionId: $version->public_id));
+            $this->fail('An agreement was created that its signing page would refuse.');
+        } catch (InvalidEnvelopeSnapshot $e) {
+            $this->assertSame('consent_policy_outdated', $e->reason);
+            $this->assertStringContainsString('Publish a new version of the template', $e->getMessage());
+        }
+
+        $this->assertDatabaseCount('envelopes', 0);
     }
 
     // -------------------------------------------------------------- rejections

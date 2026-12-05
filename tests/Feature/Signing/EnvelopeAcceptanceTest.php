@@ -17,6 +17,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use InvalidArgumentException;
 use RuntimeException;
+use Tests\Support\SigningFixtures;
 use Tests\Support\SigningScenario;
 use Tests\TestCase;
 
@@ -182,7 +183,7 @@ class EnvelopeAcceptanceTest extends TestCase
         }
 
         $this->assertSame(
-            'consent-2026-01',
+            SigningFixtures::CONSENT_VERSION,
             RecipientAttestation::query()->sole()->consent_policy_version,
         );
     }
@@ -297,7 +298,7 @@ class EnvelopeAcceptanceTest extends TestCase
             $this->fail('A client flag about consent carries no authority.');
         } catch (ConsentMismatch $e) {
             $this->assertSame('consent-1999-01', $e->presented);
-            $this->assertSame('consent-2026-01', $e->expected);
+            $this->assertSame(SigningFixtures::CONSENT_VERSION, $e->expected);
         }
 
         $this->assertSame(0, RecipientAttestation::query()->count());

@@ -15,6 +15,7 @@ use App\Domain\Preparation\Documents\Models\DocumentRevision;
 use App\Domain\Preparation\Schema\FieldDefinition;
 use App\Domain\Preparation\Schema\FieldSchemaDocument;
 use App\Domain\Preparation\Schema\RecipientDesignation;
+use App\Domain\Signing\Capture\ConsentPolicy;
 use App\Domain\Signing\Contracts\AnchorResolution;
 use App\Domain\Signing\Contracts\AssurancePolicyCheck;
 use App\Domain\Signing\Contracts\EnvelopeEventSink;
@@ -1525,6 +1526,17 @@ final readonly class EnvelopeStateMachine
                         .'but its recipient only acts after the content is frozen. Supply a value before sending.',
                 ];
             }
+        }
+
+        // A draft saved before an upgrade recorded the previous notice. Nobody could sign it: the
+        // page refuses an assent under a version it is not showing. Its notice is fixed at
+        // creation, so the sender starts a new agreement.
+        if ($locked->consent_policy_version !== ConsentPolicy::VERSION) {
+            $problems[] = [
+                'code' => 'consent_policy_outdated',
+                'message' => 'This draft was saved under consent notice '.$locked->consent_policy_version
+                    .', and this release shows '.ConsentPolicy::VERSION.'. Start a new agreement to send it.',
+            ];
         }
 
         // docs/HANDOFF.md section 9: reject unusable or absent signing material before
