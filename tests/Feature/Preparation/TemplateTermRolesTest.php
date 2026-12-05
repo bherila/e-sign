@@ -174,10 +174,17 @@ final class TemplateTermRolesTest extends TestCase
         $this->actingAs($this->sender)->post($this->versionsUrl($template), [
             'document_id' => $this->document->public_id,
             'field_schema' => $schema,
-            'term_roles' => ['term_end', 'effective_date'],
+            'term_roles' => 'term_end',
         ], self::JSON)
-            ->assertStatus(422)
-            ->assertJsonPath('term_role_errors.0.code', 'invalid_term_roles');
+            ->assertStatus(422);
+
+        // A list reads as fields "0" and "1", which this field set does not have.
+        $list = $this->actingAs($this->sender)->post($this->versionsUrl($template), [
+            'document_id' => $this->document->public_id,
+            'field_schema' => $schema,
+            'term_roles' => ['term_end', 'effective_date'],
+        ], self::JSON)->assertStatus(422);
+        $this->assertEquals(['0' => 'unknown_field', '1' => 'unknown_field'], array_column((array) $list->json('term_role_errors'), 'code', 'field_id'));
 
         $this->assertSame(0, TemplateVersion::query()->count());
     }
@@ -233,6 +240,27 @@ final class TemplateTermRolesTest extends TestCase
             ->patch($this->versionsUrl($template).'/1', ['field_schema' => $schema], self::JSON)
             ->assertOk()
             ->assertJsonPath('term_roles', ['123' => 'effective_date']);
+    }
+
+    public function test_roles_on_fields_named_from_zero_are_accepted(): void
+    {
+        // {"0": ..., "1": ...} decodes to the same PHP array as a JSON list.
+        $schema = $this->rolesSchema();
+        $schema['fields'][1]['id'] = '0';
+        $schema['fields'][2]['id'] = '1';
+
+        $template = $this->template();
+
+        $created = $this->actingAs($this->sender)->postJson($this->versionsUrl($template), [
+            'document_id' => $this->document->public_id,
+            'field_schema' => $schema,
+            'term_roles' => ['0' => 'effective_date', '1' => 'notice_period_days'],
+        ])->assertCreated();
+
+        // Still an object on the way out.
+        $this->assertStringContainsString('"term_roles":{"0":"effective_date","1":"notice_period_days"}', (string) $created->getContent());
+
+        $this->assertEquals(['0' => 'effective_date', '1' => 'notice_period_days'], TemplateVersion::query()->sole()->termRoles()->toArray());
     }
 
     public function test_roles_are_part_of_the_published_version_and_cannot_change_after(): void

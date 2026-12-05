@@ -47,7 +47,10 @@ final readonly class TermRoles
             return self::none();
         }
 
-        if (! is_array($input) || array_is_list($input)) {
+        // Not `array_is_list()`: a JSON object whose keys are field ids "0", "1" decodes to the
+        // same PHP array as a JSON list, and both are valid field ids. A list sent by mistake
+        // still fails below, naming fields "0", "1" that the field set does not have.
+        if (! is_array($input)) {
             throw new InvalidTermRolesException([[
                 'field_id' => null,
                 'code' => 'invalid_term_roles',

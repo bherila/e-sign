@@ -255,7 +255,7 @@ A rejection is a 422 in the same two shapes as a field schema rejection, keyed
 
 | Code | When |
 |---|---|
-| `invalid_term_roles` | `term_roles` is not an object of field id to role |
+| `invalid_term_roles` | `term_roles` is not an object of field id to role (a JSON list reads as fields `"0"`, `"1"`… and fails as `unknown_field`) |
 | `unknown_field` | the field id is not in the field set |
 | `unknown_term_role` | the role is not one of the six above |
 | `term_role_field_type` | the field's type cannot carry the role |
