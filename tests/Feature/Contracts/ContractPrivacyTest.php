@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Tests\Feature\Contracts;
 
 use App\Domain\Contracts\ContractRecorder;
+use App\Domain\Contracts\Lifecycle\InstrumentMover;
 use App\Domain\Contracts\Models\Contract;
+use App\Domain\Contracts\Models\ContractInstrument;
 use App\Domain\Evidence\Retention\RecipientEraser;
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditEvent;
@@ -91,6 +93,33 @@ final class ContractPrivacyTest extends TestCase
 
         $contract = ContractScenario::contractFor($envelope);
         $this->assertStringNotContainsString(mb_strtolower($previousEmail), (string) $contract->counterparty_search);
+    }
+
+    public function test_an_erasure_reaches_the_contract_an_instrument_was_moved_out_of(): void
+    {
+        $scenario = SigningScenario::create();
+        $envelope = ContractScenario::completed($scenario);
+        $created = ContractScenario::contractFor($envelope);
+        $recipient = $envelope->recipients()->firstOrFail();
+        $previousEmail = mb_strtolower((string) $recipient->email);
+
+        // The envelope's instrument is moved to another contract; the one it created keeps the
+        // counterparties it copied from the envelope.
+        $elsewhere = ContractScenario::contractFor(ContractScenario::completed($scenario));
+        $instrument = ContractInstrument::query()->where('envelope_id', $envelope->getKey())->sole();
+        app(InstrumentMover::class)->move($instrument, $elsewhere, 'Synthetic: filed under the wrong contract', AuditActor::console('test'));
+        $this->assertSame($elsewhere->getKey(), $instrument->refresh()->contract_id);
+        $this->assertStringContainsString($previousEmail, (string) $created->refresh()->counterparty_search);
+
+        $result = app(RecipientEraser::class)->erase($recipient, 'Erasure request', AuditActor::console('test'));
+
+        $this->assertStringNotContainsString($previousEmail, mb_strtolower(json_encode($created->refresh()->counterparties, JSON_THROW_ON_ERROR)));
+        $this->assertStringNotContainsString($previousEmail, (string) $created->counterparty_search);
+        $this->assertContains(
+            ['name' => RecipientEraser::NAME_TOMBSTONE, 'email' => RecipientEraser::tombstoneEmail($recipient->public_id)],
+            $created->counterparties,
+        );
+        $this->assertContains('contracts.counterparties', $result['columns']);
     }
 
     public function test_the_same_mailbox_on_an_unrelated_contract_is_left_alone(): void
