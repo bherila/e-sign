@@ -426,6 +426,93 @@ class FirmaCreateAndSendTest extends TestCase
     }
 
     /**
+     * An anchored field with no `page_number` is looked for in the whole document, as upstream's
+     * `anchor_tags[]` are, and stored on the page its text is on.
+     *
+     * `multi-page-mixed-size.pdf` has "Initials:" once, on page 2 (A4, 595 × 842 pt), at
+     * x = 60, y = 722.4. The size is a percentage of the page the text was found on.
+     */
+    public function test_an_anchored_field_without_a_page_is_placed_on_the_page_its_text_is_on(): void
+    {
+        [, $issued] = $this->scenario();
+
+        $response = $this->postJson(self::BASE.'/create-and-send', [
+            'name' => 'Synthetic page-free anchor',
+            'document' => base64_encode(PdfFixtures::bytes('multi-page-mixed-size')),
+            'recipients' => [['first_name' => 'Dana', 'email' => 'dana@buyer.example.test', 'order' => 1]],
+            'fields' => [[
+                'type' => 'signature',
+                'anchor' => ['text' => 'Initials:', 'occurrence' => 'sole', 'offset_y' => 1.0],
+                'position' => ['x' => 0.0, 'y' => 0.0, 'width' => 20.0, 'height' => 2.0],
+            ]],
+        ], FirmaFacadeScenario::headers($issued))->assertStatus(201);
+
+        // Sending re-resolves the anchor on the stored page; the field is where creation put it.
+        $envelope = Envelope::query()->where('public_id', $response->json('id'))->firstOrFail();
+        $field = $envelope->fieldSchema()->fields[0];
+
+        $this->assertSame(2, $field->page);
+        $this->assertEqualsWithDelta(60.0, $field->rect->x, 0.01);
+        $this->assertEqualsWithDelta(722.4 + 8.42, $field->rect->y, 0.01);
+        $this->assertEqualsWithDelta(119.0, $field->rect->width, 0.01);
+        $this->assertEqualsWithDelta(16.84, $field->rect->height, 0.01);
+
+        $this->getJson(self::BASE.'/'.$envelope->public_id.'/fields', FirmaFacadeScenario::headers($issued))
+            ->assertOk()
+            ->assertJsonPath('results.0.page_number', 2);
+    }
+
+    /**
+     * Without a page, the text has to be sole in the whole document: text on two lines of one page
+     * says nothing about which line the field belongs to.
+     */
+    public function test_an_anchor_without_a_page_whose_text_repeats_is_refused(): void
+    {
+        [, $issued] = $this->scenario();
+
+        $this->postJson(self::BASE.'/create-and-send', [
+            'name' => 'Synthetic ambiguous anchor',
+            'document' => base64_encode(PdfFixtures::bytes('nda-two-signers')),
+            'recipients' => [['first_name' => 'Dana', 'email' => 'dana@buyer.example.test', 'order' => 1]],
+            'fields' => [[
+                'type' => 'signature',
+                'anchor' => ['text' => 'Notes:'],
+                'position' => ['x' => 0.0, 'y' => 0.0, 'width' => 20.0, 'height' => 2.0],
+            ]],
+        ], FirmaFacadeScenario::headers($issued))
+            ->assertStatus(400)
+            ->assertJsonPath('error', 'invalid_request');
+
+        $this->assertSame(0, Envelope::query()->count());
+    }
+
+    /**
+     * A numbered occurrence is counted on one page, so it still needs that page. Refused before
+     * the document is stored, like every other refusal that needs no document.
+     */
+    public function test_a_numbered_occurrence_without_a_page_is_refused(): void
+    {
+        [, $issued] = $this->scenario();
+
+        $this->postJson(self::BASE.'/create-and-send', [
+            'name' => 'Synthetic numbered anchor',
+            'document' => base64_encode(PdfFixtures::bytes('nda-two-signers')),
+            'recipients' => [['first_name' => 'Dana', 'email' => 'dana@buyer.example.test', 'order' => 1]],
+            'fields' => [[
+                'type' => 'signature',
+                'anchor' => ['text' => 'Notes:', 'occurrence' => 2],
+                'position' => ['x' => 0.0, 'y' => 0.0, 'width' => 20.0, 'height' => 2.0],
+            ]],
+        ], FirmaFacadeScenario::headers($issued))
+            ->assertStatus(400)
+            ->assertJsonPath('error', 'invalid_request')
+            ->assertJsonPath('details.field_index', 1);
+
+        $this->assertSame(0, Envelope::query()->count());
+        $this->assertSame(0, $this->ingestedCount());
+    }
+
+    /**
      * An anchor that matches nothing is an error, not a fallback position.
      */
     public function test_an_anchor_that_matches_nothing_is_refused(): void

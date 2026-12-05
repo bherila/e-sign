@@ -304,6 +304,11 @@ coordinate system with a second unit switch is how a signature ends up in the wr
 Here there is one unit — the profile's own, percentages of the page.
 
 - `text` is located by a real PDF content-stream parse, not a regex over the file.
+- `page_number` may be left out, as upstream's anchor tags have none. The text is then looked
+  for in the **whole document**, must appear there exactly once, and the field is stored on the
+  page it was found on. That needs `occurrence: "sole"` (the default). A numbered occurrence is
+  counted on one page, so it still needs `page_number`. Not on a multi-document request, where
+  anchors are not accepted at creation.
 - `occurrence` is `"sole"` (the text appears exactly once) or a 1-based number. `"all"` is
   refused: one field cannot be in two places.
 - `origin` is `top_left` (default), `top_right`, `bottom_left`, or `bottom_right`.
