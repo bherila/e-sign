@@ -3139,7 +3139,7 @@
             }
           },
           "409": {
-            "description": "`conflict` with `details.reason`: `legal_hold` (either contract is under legal hold; `details.contract_id` names it) or `same_contract`.",
+            "description": "`conflict` with `details.reason`: `legal_hold` (either contract is under legal hold; `details.contract_id` names it) `same_contract`, or `instrument_moved` (someone else moved the document out of that contract first).",
             "content": {
               "application/json": {
                 "schema": {

@@ -28,12 +28,17 @@ class RecordContractNoticeRequest extends WorkspaceScopedRequest
      */
     public function rules(): array
     {
+        // The same server-side allowlist as every other upload, checked here before the domain
+        // reads the bytes; the domain still checks they are a PDF.
+        /** @var array<int, string> $mimetypes */
+        $mimetypes = config('esign.documents.allowed_mimetypes', ['application/pdf']);
+
         return [
             'kind' => ['required', 'string', 'max:32'],
             'effective_date' => ['required', 'string', 'max:10'],
             'given_date' => ['sometimes', 'nullable', 'string', 'max:10'],
             'reason' => ['required', 'string', 'max:'.NoticeRequest::MAX_REASON_LENGTH],
-            'file' => ['sometimes', 'nullable', 'file', 'max:'.intdiv(ImportedDocuments::MAX_BYTES, 1024)],
+            'file' => ['sometimes', 'nullable', 'file', 'mimetypes:'.implode(',', $mimetypes), 'max:'.intdiv(ImportedDocuments::MAX_BYTES, 1024)],
         ];
     }
 
@@ -46,6 +51,7 @@ class RecordContractNoticeRequest extends WorkspaceScopedRequest
             'reason.required' => 'Say why the notice was given; it is shown in the contract\'s history.',
             'effective_date.required' => 'Give the day the notice takes effect.',
             'file.max' => 'The PDF is over the 50 MB limit.',
+            'file.mimetypes' => 'Only a PDF can be attached as the notice letter. The file you sent is not a PDF.',
         ];
     }
 

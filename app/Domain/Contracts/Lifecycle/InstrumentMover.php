@@ -81,12 +81,27 @@ final readonly class InstrumentMover
         }
 
         return $this->db->transaction(function () use ($instrument, $target, $reason, $actor): ContractInstrumentMove {
+            // Contracts first, in id order, and only then instrument rows: the order every writer
+            // of a contract's instruments takes them in (terms, attaching, renumbering). Moving
+            // renumbers instruments in both contracts, so two moves in opposite directions that
+            // each held their own instrument first could wait on each other forever.
+            $named = (int) $instrument->contract_id;
+            $ids = [$named, (int) $target->getKey()];
+            sort($ids);
+            $contracts = Contract::query()->whereKey($ids)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+
             /** @var ContractInstrument $locked */
             $locked = ContractInstrument::query()->whereKey($instrument->getKey())->lockForUpdate()->firstOrFail();
 
-            $ids = [(int) $locked->contract_id, (int) $target->getKey()];
-            sort($ids);
-            $contracts = Contract::query()->whereKey($ids)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+            // Moved by someone else since the caller found it: this request was about the
+            // contract it named, so it is refused rather than applied from another one.
+            if ((int) $locked->contract_id !== $named) {
+                throw new ContractChangeRefused(
+                    ContractChangeRefused::MOVED,
+                    'This document was moved to another contract while this move was being made. Open the contract it is in now and move it from there.',
+                    ['instrument_id' => $locked->public_id],
+                );
+            }
 
             /** @var Contract|null $from */
             $from = $contracts->get((int) $locked->contract_id);

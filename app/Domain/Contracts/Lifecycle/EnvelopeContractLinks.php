@@ -113,13 +113,16 @@ final readonly class EnvelopeContractLinks
     public function unlink(Envelope $envelope, AuditActor $actor): void
     {
         $this->db->transaction(function () use ($envelope, $actor): void {
+            // The envelope's lock first, as link() takes it, so the link read below is the one a
+            // concurrent change committed: the row deleted and the contract audited are the same.
+            $state = $this->lockEnvelope($envelope);
             $link = ContractEnvelopeLink::query()->where('envelope_id', $envelope->getKey())->first();
 
             if ($link === null) {
                 return;
             }
 
-            $this->assertDraft($envelope);
+            $this->refuseUnlessDraft($envelope, $state);
             $this->auditUnlinked($link, $envelope, $actor);
             $link->delete();
         });
@@ -162,8 +165,20 @@ final readonly class EnvelopeContractLinks
      */
     private function assertDraft(Envelope $envelope): void
     {
-        $state = Envelope::query()->withTrashed()->whereKey($envelope->getKey())->lockForUpdate()->value('state');
+        $this->refuseUnlessDraft($envelope, $this->lockEnvelope($envelope));
+    }
 
+    /** Lock the envelope's row and read its state as committed. */
+    private function lockEnvelope(Envelope $envelope): mixed
+    {
+        return Envelope::query()->withTrashed()->whereKey($envelope->getKey())->lockForUpdate()->value('state');
+    }
+
+    /**
+     * @throws ContractChangeRefused
+     */
+    private function refuseUnlessDraft(Envelope $envelope, mixed $state): void
+    {
         if ($state !== EnvelopeState::Draft) {
             throw new ContractChangeRefused(
                 ContractChangeRefused::NOT_DRAFT,

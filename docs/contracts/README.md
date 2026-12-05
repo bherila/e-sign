@@ -499,7 +499,7 @@ A document filed under the wrong contract is moved, not deleted and re-imported:
 - Only within the workspace; a contract in another workspace does not exist here.
 - **Refused while either contract is under legal hold** (`409 legal_hold`, naming it): a hold
   keeps documents where they are. Moving to the contract it is already in is `409
-  same_contract`.
+  same_contract`; `409 instrument_moved` when someone else moved it out of that contract first.
 - The instrument takes its terms with it. A term entry belongs to the instrument that set it,
   so both contracts' effective terms, `term_history`, status and flags are worked out again
   from what each holds now; the entry still records the contract it was set in.

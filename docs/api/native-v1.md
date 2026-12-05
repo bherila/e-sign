@@ -560,7 +560,8 @@ Content-Type: application/json
 workspace (`422` otherwise), and `reason` is required. The instrument takes the terms it set
 with it; both contracts are renumbered in date order and their terms, status and flags worked
 out again. `409` with `details.reason` `legal_hold` while either contract is under legal hold
-(`details.contract_id` names it), or `same_contract`. A contract left with no documents is kept
+(`details.contract_id` names it), `same_contract`, or `instrument_moved` when someone else moved the
+document out of that contract first. A contract left with no documents is kept
 and flagged `no_documents`. The answer is `{move, from, to}`: the move (id, sequences before and
 after, reason, time) and both contracts as `GET /contracts/{id}` returns them. A move is never
 undone in place; moving it back is another move, and both stay in the history.

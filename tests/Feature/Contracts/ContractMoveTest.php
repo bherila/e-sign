@@ -144,6 +144,19 @@ final class ContractMoveTest extends TestCase
         $this->assertSame(0, AuditEvent::query()->where('action', TermsRecorder::TERMS_SET)->count());
         $this->assertNull($to->refresh()->ends_on);
 
+        // A second move made from the contract it has already left is refused the same way.
+        $third = $this->contract('R-C', '2025-02-01');
+
+        try {
+            app(InstrumentMover::class)->move($found, $third, 'Synthetic', AuditActor::console('test'));
+            $this->fail('A move from a contract the instrument has left must be refused.');
+        } catch (ContractChangeRefused $refused) {
+            $this->assertSame(ContractChangeRefused::MOVED, $refused->reason);
+        }
+
+        $this->assertSame(1, ContractInstrumentMove::query()->count());
+        $this->assertSame($to->getKey(), $found->refresh()->contract_id);
+
         // Asked of the contract it is in now, the same terms are accepted.
         $this->postJson('/api/v1/contracts/'.$to->public_id.'/instruments/'.$moving.'/terms', [
             'terms' => ['term_end' => '2026-07-01'],

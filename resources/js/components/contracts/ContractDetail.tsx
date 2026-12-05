@@ -434,9 +434,8 @@ export default function ContractDetail({ payload: initial }: ContractDetailProps
                         <>
                           {' · Effective '}
                           <time dateTime={instrument.effective_at}>
-                            {hasStatedDates(instrument)
-                              ? calendarDayOf(instrument.effective_at)
-                              : formatDate(instrument.effective_at)}
+                            {/* An effective date is always a calendar day, whatever the source. */}
+                            {calendarDayOf(instrument.effective_at)}
                           </time>
                         </>
                       ) : null}

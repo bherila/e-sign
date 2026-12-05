@@ -74,17 +74,21 @@ final readonly class TermsRecorder
         $note = self::cleanNote($note);
 
         return $this->db->transaction(function () use ($instrument, $normalised, $note, $actor, $today): TermsChange {
-            // The instrument first, then its contract: the order {@see \App\Domain\Contracts\Lifecycle\InstrumentMover} takes them
-            // in. A move holds the instrument until it commits, so this waits for it and then
-            // reads the contract the instrument is in now — never the one it was resolved in. The
-            // terms are checked against, written to and audited on that contract, and its status
-            // and flags are the ones refreshed.
+            // The contract first, then the instrument: the order every writer of a contract's
+            // instruments takes them in ({@see \App\Domain\Contracts\Lifecycle\InstrumentMover}
+            // locks both contracts, then the instrument). A move in progress holds the contract,
+            // so this waits for it and then reads where the instrument is now.
             $named = (int) $instrument->contract_id;
+
+            /** @var Contract $contract */
+            $contract = Contract::query()->whereKey($named)->lockForUpdate()->firstOrFail();
+
             /** @var ContractInstrument $instrument */
             $instrument = ContractInstrument::query()->whereKey($instrument->getKey())->lockForUpdate()->firstOrFail();
 
             // Moved since the caller found it in the contract it named: the request was about
-            // that contract's history, so it is refused rather than applied to another one.
+            // that contract's history, so it is refused rather than applied to another one —
+            // whose checks, status and flags this transaction has not taken.
             if ((int) $instrument->contract_id !== $named) {
                 throw new ContractChangeRefused(
                     ContractChangeRefused::MOVED,
@@ -92,9 +96,6 @@ final readonly class TermsRecorder
                     ['instrument_id' => $instrument->public_id],
                 );
             }
-
-            /** @var Contract $contract */
-            $contract = Contract::query()->whereKey($instrument->contract_id)->lockForUpdate()->firstOrFail();
 
             $instruments = ContractInstrument::query()->where('contract_id', $contract->getKey())->orderBy('sequence')->get();
             $entries = ContractTerm::forContract($contract->getKey())->get();

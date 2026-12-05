@@ -248,6 +248,14 @@ final class ContractNoticesTest extends TestCase
 
         $this->actingAs($auditor)->post($url, $body, ['Accept' => 'application/json'])->assertForbidden();
 
+        // A letter that is not a PDF is refused by the request's allowlist before any bytes are
+        // read, and nothing is recorded.
+        $this->actingAs($sender)
+            ->post($url, ['file' => DocumentWorkspace::uploadOfBytes('Synthetic plain text, not a PDF', 'synthetic-letter.txt')] + $body, ['Accept' => 'application/json'])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['file' => 'Only a PDF can be attached as the notice letter. The file you sent is not a PDF.']);
+        $this->assertSame(1, $contract->instruments()->count());
+
         $this->actingAs($sender)
             ->post($url, $body, ['Accept' => 'application/json'])
             ->assertCreated()
