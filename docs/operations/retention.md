@@ -162,7 +162,8 @@ envelope, so the sweep never sees them. `esign:contracts:purge-imported` applies
 to them: never without `executed_documents_days`, never while the contract has not ended or is
 held, and otherwise once its `ended_at` is older than the window plus `purge_grace_days` (there
 is no soft-delete stage to wait through, so the grace is added to the window). It reports by
-default and removes with `--apply`; the record of each document, digest included, is kept
+default and removes with `--apply`; a PDF that several records share is deleted only with the
+last of them; the record of each document, digest included, is kept
 ([`docs/contracts/README.md`](../contracts/README.md#retention-of-imported-documents)).
 
 The Evidence module asks through a port, `App\Domain\Evidence\Contracts\RetentionAnchors`,

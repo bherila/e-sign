@@ -554,6 +554,38 @@ final class ContractImportApiTest extends TestCase
         $this->assertSame(1, ImportedRecord::query()->where('source_id', 'RACE-original')->count());
     }
 
+    public function test_an_identical_upload_first_retry_racing_the_first_is_a_repeat(): void
+    {
+        $pdf = ImportScenario::pdf('racing upload');
+        $issued = $this->postJson('/api/v1/contracts/import/uploads', ['file_name' => 'race.pdf', 'file_size' => strlen($pdf)], $this->headers([Scope::ContractsWrite]));
+        $this->call('PUT', (string) $issued->json('upload_url'), [], [], [], ['CONTENT_TYPE' => 'application/pdf'], $pdf)->assertOk();
+
+        $body = ['document_id' => $issued->json('document_id')] + array_diff_key(ImportScenario::body('RACE-upload'), ['document' => true]);
+        $importer = app(ContractImporter::class);
+        $request = ImportRequestParser::parse($body);
+        $actor = AuditActor::system('tests');
+        $workspace = $this->scenario->workspace;
+        $first = null;
+
+        // The first import commits after the second has found the upload usable and before it
+        // claims it: the second starts its own contract, then cannot have the upload.
+        DB::listen(function (QueryExecuted $query) use (&$first, $importer, $request, $workspace, $actor): void {
+            if ($first === null && str_contains($query->sql, 'contract_import_uploads') && str_starts_with(strtolower($query->sql), 'select')) {
+                $first = false;
+                $first = $importer->import($workspace, $request, $actor);
+            }
+        });
+
+        $second = $importer->import($workspace, $request, $actor);
+
+        $this->assertInstanceOf(ImportOutcome::class, $first);
+        $this->assertSame(ImportOutcome::CREATED, $first->outcome);
+        $this->assertSame(ImportOutcome::ALREADY_IMPORTED, $second->outcome);
+        $this->assertSame($first->contract->public_id, $second->contract->public_id);
+        $this->assertSame(1, Contract::query()->count(), 'The losing attempt\'s contract was rolled back.');
+        $this->assertSame(1, ImportedRecord::query()->count());
+    }
+
     public function test_an_instrument_has_exactly_one_source(): void
     {
         $this->import(ImportScenario::body('INV-1'))->assertCreated();

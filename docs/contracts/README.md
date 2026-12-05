@@ -394,11 +394,14 @@ php artisan esign:contracts:purge-imported --apply  # remove
 ```
 
 With no `esign.retention.executed_documents_days` nothing is ever removed. Eligibility is
-checked again, under the contract's lock, at the moment of removal; an object another kept
-record, or an upload that can still be imported, names is left in place (and an import checks
-that the object is still there, with its digest, before recording it); and the record — digest, source, importer — survives
-with `bytes_purged_at` set and is still shown. Each removal is audited as
-`contracts.imported_document.purged`.
+checked again at the moment of removal, holding the locks of every contract whose records name
+the same object. Because storage is content-addressed, one PDF can back several records: each
+record is marked purged when its own check passes, but the object is deleted only by the last
+reference — while any other record still holds it, or an upload that can still be imported
+names it, it stays. An import checks that the object is still there, with its digest, before
+recording it. A purged record keeps its digest, source and importer, is still shown, and reads
+as removed (its download is a 404 saying so) even while its bytes remain for another record.
+Each purge is audited as `contracts.imported_document.purged`.
 
 ## Retention and legal hold
 

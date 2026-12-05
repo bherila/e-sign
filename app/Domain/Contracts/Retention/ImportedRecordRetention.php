@@ -31,12 +31,16 @@ use Illuminate\Database\Query\Builder;
  *   one step, at the point an envelope's would. A contract that has not ended keeps every
  *   imported document, however old, and a correction that clears `ended_at` keeps them again.
  * - **Never while held.** A legal hold on the contract covers every imported document in it.
- * - **Re-checked at the moment of removal**, under the contract's row lock, because the plan is
- *   printed to a human first and a hold or a correction can arrive in between.
- * - **Set membership, not ownership.** Keys are content-addressed per workspace, so two records
- *   can name one object, and so can an upload-first upload waiting to be imported. It is removed
- *   only when every record naming it is being purged or already was, and no upload that can
- *   still be used names it. (An import also checks the object is there before recording it.)
+ * - **Re-checked at the moment of removal**, under the row locks of every contract whose records
+ *   name the object (taken in id order), because the plan is printed to a human first and a hold
+ *   or a correction can arrive in between.
+ * - **Only the last reference removes the object.** Keys are content-addressed per workspace, so
+ *   several records can name one object, and so can an upload-first upload waiting to be
+ *   imported. A record whose own re-check passes is marked purged, but the object is deleted
+ *   only when no other record still holds it and no usable upload names it; otherwise it stays
+ *   (`shared_kept`) for the reference that does, even one that is itself eligible, because its
+ *   own re-check may still find a hold. (An import also checks the object is there before
+ *   recording it.)
  * - **The row survives.** `bytes_purged_at` is set and the digest, source and importer stay: the
  *   document is destroyed, not the evidence that there was one.
  */
@@ -103,8 +107,13 @@ final readonly class ImportedRecordRetention
 
         foreach ($plan['records'] as $planned) {
             $this->db->transaction(function () use ($planned, $cutoff, $actor, &$result): void {
-                // The contract's row lock serializes this with a hold being placed and with the
-                // status refresh moving `ended_at`.
+                // Every contract with a record naming this object, locked in id order. That
+                // serializes this with a hold being placed on, or a correction moving `ended_at`
+                // of, any of them — so the "last reference" decision below cannot be overtaken.
+                $this->lockContractsNaming($planned['disk'], $planned['path']);
+
+                // Locking reads from here on: they see the latest committed rows, not a snapshot
+                // taken before the locks were granted.
                 $still = $this->ended($cutoff)
                     ->whereNull('contracts.legal_hold_at')
                     ->where('contract_imported_records.id', $planned['id'])
@@ -117,34 +126,28 @@ final readonly class ImportedRecordRetention
                     return;
                 }
 
-                $sharedWithKept = $this->db->table('contract_imported_records')
+                // Any other record still holding these bytes — eligible or not, since its own
+                // re-check may yet refuse — or an upload that can still be imported keeps the
+                // object. Only the last reference to go removes it.
+                $keptFor = $this->db->table('contract_imported_records')
                     ->where('disk', $planned['disk'])
                     ->where('path', $planned['path'])
                     ->where('id', '!=', $planned['id'])
                     ->whereNull('bytes_purged_at')
-                    ->get(['id'])
-                    ->pluck('id')
-                    ->map(static fn (mixed $id): int => (int) $id)
-                    ->diff($this->ended($cutoff)
-                        ->whereNull('contracts.legal_hold_at')
-                        ->where('contract_imported_records.path', $planned['path'])
-                        ->pluck('contract_imported_records.id')
-                        ->map(static fn (mixed $id): int => (int) $id))
-                    ->isNotEmpty();
+                    ->sharedLock()
+                    ->first(['id']) !== null
+                    || $this->db->table('contract_import_uploads')
+                        ->where('disk', $planned['disk'])
+                        ->where('path', $planned['path'])
+                        ->whereNotNull('uploaded_at')
+                        ->whereNull('consumed_at')
+                        ->where('expires_at', '>', CarbonImmutable::now()->toDateTimeString())
+                        ->sharedLock()
+                        ->first(['id']) !== null;
 
                 $removed = false;
 
-                // An upload that received these bytes and can still be imported names the same
-                // object; its import would otherwise record a document that is gone.
-                $sharedWithKept = $sharedWithKept || $this->db->table('contract_import_uploads')
-                    ->where('disk', $planned['disk'])
-                    ->where('path', $planned['path'])
-                    ->whereNotNull('uploaded_at')
-                    ->whereNull('consumed_at')
-                    ->where('expires_at', '>', CarbonImmutable::now()->toDateTimeString())
-                    ->exists();
-
-                if ($sharedWithKept) {
+                if ($keptFor) {
                     $result['shared_kept']++;
                 } else {
                     try {
@@ -162,6 +165,8 @@ final readonly class ImportedRecordRetention
                     }
                 }
 
+                // Marked either way: this record's document is gone as far as anyone reading it is
+                // concerned, even while the object stays for another reference.
                 $record = ImportedRecord::query()->findOrFail($planned['id']);
                 $record->bytes_purged_at = CarbonImmutable::now();
                 $record->save();
@@ -174,13 +179,32 @@ final readonly class ImportedRecordRetention
                     'sha256' => $record->sha256,
                     'bytes' => $record->bytes,
                     'object_removed' => $removed,
-                    'object_shared_with_a_kept_record' => $sharedWithKept,
+                    'object_kept_for_another_reference' => $keptFor,
                     'cutoff' => $cutoff->toIso8601String(),
                 ]);
             });
         }
 
         return $result;
+    }
+
+    /**
+     * Lock, in id order, every contract that has a record naming this object.
+     */
+    private function lockContractsNaming(string $disk, string $path): void
+    {
+        $contractIds = $this->db->table('contract_imported_records')
+            ->join('contract_instruments', 'contract_instruments.imported_record_id', '=', 'contract_imported_records.id')
+            ->where('contract_imported_records.disk', $disk)
+            ->where('contract_imported_records.path', $path)
+            ->pluck('contract_instruments.contract_id')
+            ->map(static fn (mixed $id): int => (int) $id)
+            ->unique()
+            ->sort()
+            ->values()
+            ->all();
+
+        $this->db->table('contracts')->whereIn('id', $contractIds)->orderBy('id')->lockForUpdate()->get(['id']);
     }
 
     /**

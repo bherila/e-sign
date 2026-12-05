@@ -87,19 +87,7 @@ final readonly class ContractImporter
         [$stored, $upload] = $this->document($workspace, $request);
 
         try {
-            $outcome = $this->db->transaction(fn (): ImportOutcome => $this->create($workspace, $request, $stored, $upload, $actor));
-
-            if ($request->inlineBytes !== null) {
-                // The bytes were written before the record existed, so a retention purge of an
-                // ended contract naming the same content-addressed object could have removed
-                // them in between. Now the record holds the object; put it back if it went.
-                $this->documents->ensureStored($workspace, $request->inlineBytes);
-            }
-
-            return $outcome;
-        } catch (ImportedMeanwhile $meanwhile) {
-            // Nothing this attempt would have written was written: the check runs before any write.
-            return $this->repeat($workspace, $meanwhile->record, $request);
+            $outcome = $this->attempt($workspace, $request, $stored, $upload, $actor);
         } catch (UniqueConstraintViolationException $race) {
             // Another import of the same source, or one starting a contract under the same new
             // reference, committed between the lookups and the inserts. Everything this attempt
@@ -110,7 +98,37 @@ final readonly class ContractImporter
                 return $this->repeat($workspace, $existing, $request);
             }
 
+            $outcome = $this->attempt($workspace, $request, $stored, $upload, $actor);
+        }
+
+        if ($outcome->outcome !== ImportOutcome::ALREADY_IMPORTED && $request->inlineBytes !== null) {
+            // The bytes were written before the record existed, so a retention purge of an ended
+            // contract naming the same content-addressed object could have removed them in
+            // between. Now the record holds the object; put it back if it went.
+            $this->documents->ensureStored($workspace, $request->inlineBytes);
+        }
+
+        return $outcome;
+    }
+
+    /**
+     * One transaction. A concurrent import of the same source found inside it ({@see
+     * ImportedMeanwhile}) rolls it back, whatever it had started, and is answered as a repeat.
+     *
+     * @throws InvalidImport
+     * @throws ImportRefused
+     */
+    private function attempt(
+        Workspace $workspace,
+        ImportRequest $request,
+        StoredDocument $stored,
+        ?ContractImportUpload $upload,
+        AuditActor $actor,
+    ): ImportOutcome {
+        try {
             return $this->db->transaction(fn (): ImportOutcome => $this->create($workspace, $request, $stored, $upload, $actor));
+        } catch (ImportedMeanwhile $meanwhile) {
+            return $this->repeat($workspace, $meanwhile->record, $request);
         }
     }
 
@@ -205,7 +223,20 @@ final readonly class ContractImporter
         [$contract, $created] = $this->contractFor($workspace, $request, $actor);
 
         if ($upload !== null) {
-            $this->documents->consume($upload);
+            try {
+                $this->documents->consume($upload);
+            } catch (ImportRefused $taken) {
+                // Another request claimed the upload after this one found it usable. If that was
+                // an import of this same source, this is a repeat: leave the transaction, rolling
+                // back anything this attempt started (a provisional contract), and answer it as one.
+                $already = $this->existing($workspace, $request, locking: true);
+
+                if ($already !== null) {
+                    throw new ImportedMeanwhile($already);
+                }
+
+                throw $taken;
+            }
         }
 
         $now = CarbonImmutable::now();

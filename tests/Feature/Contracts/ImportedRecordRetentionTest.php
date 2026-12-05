@@ -131,6 +131,46 @@ final class ImportedRecordRetentionTest extends TestCase
         $this->assertTrue(Storage::disk('documents')->exists($kept->path));
     }
 
+    public function test_a_shared_object_stays_until_its_last_reference_is_purged_and_a_later_hold_keeps_it(): void
+    {
+        $pdf = ImportScenario::pdf('shared by two ended contracts');
+        $first = $this->importEnding('SHARED-A', '2025-03-31', $pdf);
+        $second = $this->importEnding('SHARED-B', '2025-04-30', $pdf);
+        $plan = $this->retention()->plan($this->policy());
+        $this->assertSame([$first->public_id, $second->public_id], array_column($plan['records'], 'record'));
+
+        // The first record goes on its own: the second still names the object, so it stays.
+        $onlyFirst = ['records' => array_values(array_filter($plan['records'], static fn (array $planned): bool => $planned['record'] === $first->public_id))] + $plan;
+        $result = $this->retention()->purge($onlyFirst, $this->policy(), AuditActor::console('test'));
+
+        $this->assertSame(['purged' => 1, 'objects_removed' => 0, 'shared_kept' => 1, 'skipped' => 0, 'failed' => 0], $result);
+        $this->assertNotNull($first->refresh()->bytes_purged_at);
+        $this->assertTrue(Storage::disk('documents')->exists($second->path));
+
+        // A purged record reads as purged even though its bytes are still there for another one.
+        $instrument = $first->instrument()->firstOrFail();
+        $headers = NativeApiScenario::headers($this->scenario->credential([Scope::ContractsRead]));
+        $this->get('/api/v1/contracts/'.$instrument->contract()->firstOrFail()->public_id.'/instruments/'.$instrument->public_id.'/document', $headers)
+            ->assertNotFound()
+            ->assertJsonPath('error.message', 'Retention removed this imported document after its contract ended. Its record, digest included, remains.');
+
+        // A hold arrives on the second contract before its own purge: its bytes survive.
+        app(ContractLegalHold::class)->place($this->contract('SHARED-B'), 'Synthetic hold', AuditActor::console('test'));
+        $result = $this->retention()->purge($plan, $this->policy(), AuditActor::console('test'));
+
+        $this->assertSame(2, $result['skipped']);
+        $this->assertSame(0, $result['objects_removed']);
+        $this->assertNull($second->refresh()->bytes_purged_at);
+        $this->assertSame($pdf, Storage::disk('documents')->get($second->path));
+
+        // Released, the last reference goes and takes the object with it.
+        app(ContractLegalHold::class)->release($this->contract('SHARED-B'), 'Released', AuditActor::console('test'));
+        $result = $this->retention()->purge($this->retention()->plan($this->policy()), $this->policy(), AuditActor::console('test'));
+
+        $this->assertSame(['purged' => 1, 'objects_removed' => 1, 'shared_kept' => 0, 'skipped' => 0, 'failed' => 0], $result);
+        $this->assertFalse(Storage::disk('documents')->exists($second->path));
+    }
+
     public function test_an_object_a_usable_upload_still_needs_is_not_removed(): void
     {
         $pdf = ImportScenario::pdf('uploaded and imported');
