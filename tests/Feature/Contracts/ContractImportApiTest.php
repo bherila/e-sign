@@ -586,6 +586,47 @@ final class ContractImportApiTest extends TestCase
         $this->assertSame(1, ImportedRecord::query()->count());
     }
 
+    public function test_source_ids_that_differ_only_by_case_are_different_documents(): void
+    {
+        $this->import(ImportScenario::body('Doc-AbC'))->assertCreated();
+        $this->import(ImportScenario::body('doc-abc'))->assertCreated()->assertJsonPath('outcome', 'created');
+        $this->import(ImportScenario::body('DOC-ABC', ['source_system' => 'LEGACY-DMS']))->assertCreated();
+
+        // Each is still its own repeat.
+        $this->import(ImportScenario::body('doc-abc'))->assertOk()->assertJsonPath('outcome', 'already_imported');
+
+        $this->assertSame(
+            ['DOC-ABC', 'Doc-AbC', 'doc-abc'],
+            ImportedRecord::query()->orderBy('source_id')->pluck('source_id')->sort()->values()->all(),
+        );
+
+        // On MySQL and MariaDB the default collation folds case; the key columns are binary.
+        if (in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], true)) {
+            foreach (['source_system', 'source_id'] as $column) {
+                $collation = DB::selectOne(
+                    'select COLLATION_NAME as collation_name from information_schema.COLUMNS where TABLE_SCHEMA = database() and TABLE_NAME = ? and COLUMN_NAME = ?',
+                    ['contract_imported_records', $column],
+                );
+                $this->assertSame('utf8mb4_bin', $collation?->collation_name, $column);
+            }
+        }
+    }
+
+    public function test_no_temporary_copy_is_left_behind_after_checking_a_non_sha256_source_hash(): void
+    {
+        $pdf = ImportScenario::pdf('digested with sha1 and md5');
+        $before = $this->temporaryCopies();
+
+        $this->import(ImportScenario::body('TMP-sha1', ['source_hash' => hash('sha1', $pdf), 'source_hash_algorithm' => 'sha1'], $pdf))
+            ->assertCreated()
+            ->assertJsonPath('instrument.imported_record.verification', 'matched');
+        $this->import(ImportScenario::body('TMP-md5', ['source_hash' => hash('md5', 'other'), 'source_hash_algorithm' => 'md5'], $pdf))
+            ->assertCreated()
+            ->assertJsonPath('instrument.imported_record.verification', 'mismatched');
+
+        $this->assertSame($before, $this->temporaryCopies());
+    }
+
     public function test_an_instrument_has_exactly_one_source(): void
     {
         $this->import(ImportScenario::body('INV-1'))->assertCreated();
@@ -621,5 +662,16 @@ final class ContractImportApiTest extends TestCase
     private function headers(array $scopes): array
     {
         return NativeApiScenario::headers($this->scenario->credential($scopes));
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function temporaryCopies(): array
+    {
+        $found = glob(sys_get_temp_dir().'/esign-import-*') ?: [];
+        sort($found);
+
+        return $found;
     }
 }

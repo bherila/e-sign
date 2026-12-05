@@ -513,7 +513,8 @@ from, and whether the source's digest matched (`matched`, `mismatched` — impor
   `history_needs_review` on the contract, with the reason, instead of refusing.
 - **Terms** are recorded exactly as the terms endpoint records them; terms that do not make
   sense together refuse the whole import.
-- **Idempotency.** Keyed on `source_system` and `source_id`. The same request again answers
+- **Idempotency.** Keyed on `source_system` and `source_id`, both compared exactly: ids that
+  differ only in case are different documents. The same request again answers
   `200` with `outcome: "already_imported"` and writes nothing (a different `note` counts as
   the same request). Different details are `409 import_conflict`; `details.differences` lists
   them. A new import answers `201` with `outcome` `created` or `attached`, the `instrument`, and

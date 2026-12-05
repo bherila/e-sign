@@ -11,7 +11,9 @@ use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Tests\Support\ContractScenario;
 use Tests\Support\DocumentWorkspace;
 use Tests\Support\ImportScenario;
@@ -71,6 +73,46 @@ final class ContractImportPagesTest extends TestCase
             ->assertJsonPath('importUrl', url($url));
         $this->actingAs($this->auditor)->getJson($this->base().'/'.$contract->public_id)
             ->assertJsonPath('importUrl', null);
+    }
+
+    public function test_the_contract_the_page_was_opened_from_is_offered_even_beyond_the_most_recent(): void
+    {
+        $old = ContractScenario::contractFor(ContractScenario::completed($this->scenario->signing));
+        $now = now()->toDateTimeString();
+
+        DB::table('contracts')->insert(array_map(fn (int $index): array => [
+            'public_id' => (string) Str::ulid(),
+            'workspace_id' => $this->scenario->workspace->getKey(),
+            'title' => 'Synthetic later contract '.$index,
+            'counterparties' => '[]',
+            'status' => 'active',
+            'created_at' => $now,
+            'updated_at' => $now,
+        ], range(1, 500)));
+
+        $theirs = ContractScenario::contractFor(ContractScenario::completed(NativeApiScenario::create()->signing));
+
+        $page = $this->importPage('?contract='.$old->public_id);
+        $this->assertSame($old->public_id, $page['preselectedContract']);
+        $this->assertCount(501, $page['contracts']);
+        $this->assertContains($old->public_id, array_column($page['contracts'], 'id'));
+
+        // Another workspace's contract is never offered, preselected or not.
+        $page = $this->importPage('?contract='.$theirs->public_id);
+        $this->assertNull($page['preselectedContract']);
+        $this->assertCount(500, $page['contracts']);
+        $this->assertNotContains($theirs->public_id, array_column($page['contracts'], 'id'));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function importPage(string $query): array
+    {
+        $html = (string) $this->actingAs($this->sender)->get($this->base().'/import'.$query)->assertOk()->getContent();
+        $this->assertSame(1, preg_match('/data-page="([^"]*)"/D', $html, $match));
+
+        return json_decode(html_entity_decode($match[1], ENT_QUOTES | ENT_HTML5), true, flags: JSON_THROW_ON_ERROR);
     }
 
     public function test_a_sender_imports_a_pdf_and_the_contract_page_shows_it_as_imported(): void

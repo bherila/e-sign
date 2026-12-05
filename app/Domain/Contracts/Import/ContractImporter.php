@@ -26,6 +26,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\UniqueConstraintViolationException;
+use RuntimeException;
 
 /**
  * Imports one document executed somewhere else into a contract's history. The one way an
@@ -461,40 +462,39 @@ final readonly class ContractImporter
 
         $ours = $request->sourceHashAlgorithm === 'sha256'
             ? $stored->sha256
-            : hash_file($request->sourceHashAlgorithm, $this->temporaryCopyPath($stored));
+            : $this->digestOfStored($stored, $request->sourceHashAlgorithm);
 
-        return hash_equals((string) $ours, $request->sourceHash) ? SourceVerification::Matched : SourceVerification::Mismatched;
+        return hash_equals($ours, $request->sourceHash) ? SourceVerification::Matched : SourceVerification::Mismatched;
     }
 
     /**
-     * The stored bytes in a temporary file, to digest with an algorithm other than SHA-256. Read
-     * back through the store, so what is compared is what is kept.
+     * The stored bytes digested with another algorithm, streamed from the store: nothing is
+     * copied to disk, so a manifest of large documents leaves nothing behind. A read that ends
+     * short of the recorded size fails loudly rather than comparing the digest of part of it.
+     *
+     * @throws RuntimeException
      */
-    private function temporaryCopyPath(StoredDocument $stored): string
+    private function digestOfStored(StoredDocument $stored, string $algorithm): string
     {
-        $path = tempnam(sys_get_temp_dir(), 'esign-import-');
+        $stream = $this->documents->readStream($stored);
+        $context = hash_init($algorithm);
 
-        if ($path === false) {
-            throw new \RuntimeException('A temporary file for the imported document could not be created.');
+        try {
+            $read = hash_update_stream($context, $stream);
+        } finally {
+            fclose($stream);
         }
 
-        $source = $this->documents->readStream($stored);
-        $target = fopen($path, 'wb');
-
-        if ($target === false) {
-            throw new \RuntimeException('A temporary file for the imported document could not be opened.');
+        if ($read !== $stored->bytes) {
+            throw new RuntimeException(sprintf(
+                'Imported document %s read back %d of its %d bytes; its %s digest was not compared.',
+                $stored->sha256,
+                $read,
+                $stored->bytes,
+                $algorithm,
+            ));
         }
 
-        stream_copy_to_stream($source, $target);
-        fclose($source);
-        fclose($target);
-
-        register_shutdown_function(static function () use ($path): void {
-            if (is_file($path)) {
-                @unlink($path);
-            }
-        });
-
-        return $path;
+        return hash_final($context);
     }
 }

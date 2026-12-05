@@ -61,8 +61,13 @@ return new class extends Migration
             $table->char('sha256', 64);
             $table->unsignedBigInteger('bytes');
             $table->string('file_name', 255)->nullable();
-            $table->string('source_system', 100);
-            $table->string('source_id', 191);
+            // The idempotency key, compared byte for byte on every engine. MySQL and MariaDB
+            // default to a case-folding collation, under which `AbC` and `abc` — two documents in
+            // a case-sensitive source system — would collide in the unique index and in the
+            // importer's look-up. The system name is exact too, so the whole key means the same
+            // thing on SQLite and on a server. See binaryCollation() below.
+            $table->string('source_system', 100)->collation($this->binaryCollation());
+            $table->string('source_id', 191)->collation($this->binaryCollation());
             $table->string('source_hash', 128)->nullable();
             $table->string('source_hash_algorithm', 16)->nullable();
             $table->string('verification', 16);
@@ -106,6 +111,18 @@ return new class extends Migration
                 ->constrained('contract_imported_records')
                 ->restrictOnDelete();
         });
+    }
+
+    /**
+     * Byte-for-byte comparison on MySQL and MariaDB, as for the other opaque ids
+     * (2026_09_09_000002_create_envelope_recipients_table.php). SQLite already compares text
+     * with BINARY by default, and has no utf8mb4_bin to name.
+     */
+    private function binaryCollation(): ?string
+    {
+        return in_array(Schema::getConnection()->getDriverName(), ['mysql', 'mariadb'], true)
+            ? 'utf8mb4_bin'
+            : null;
     }
 
     public function down(): void

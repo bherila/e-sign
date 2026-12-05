@@ -335,7 +335,8 @@ contracts pages (owner, admin, sender; the auditor reads what was imported and n
   Imported dates are calendar days, stored at midnight UTC and read as such.
 - **Terms** the document sets may be sent with it; they go through `TermsRecorder::set()`
   exactly as the terms endpoint would, so an incoherent set refuses the whole import.
-- **Idempotent on (workspace, source system, source id).** The same details again answer
+- **Idempotent on (workspace, source system, source id),** compared exactly on every database:
+  `Doc-1` and `doc-1` are two documents. The same details again answer
   `already_imported` and write nothing; the note is commentary and is not compared. Different
   details — another document, date, kind or contract — are refused with `409 import_conflict`
   naming what differs, and the first import stands. To correct an import, import again under a

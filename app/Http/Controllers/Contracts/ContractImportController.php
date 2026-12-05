@@ -42,11 +42,28 @@ class ContractImportController extends Controller
     {
         $workspace = $request->workspace();
 
-        $contracts = Contract::query()
+        $recent = Contract::query()
             ->where('workspace_id', $workspace->getKey())
             ->orderByDesc('id')
             ->limit(self::CONTRACT_CHOICES)
-            ->get(['id', 'public_id', 'title', 'reference'])
+            ->get(['id', 'public_id', 'title', 'reference']);
+
+        // The contract the page was opened from is always offered, however old: the link on its
+        // own page must preselect it. Looked up inside the workspace, so another's is ignored.
+        $requested = $request->preselectedContract();
+
+        if ($requested !== null && ! $recent->contains('public_id', $requested)) {
+            $preselected = Contract::query()
+                ->where('workspace_id', $workspace->getKey())
+                ->where('public_id', $requested)
+                ->first(['id', 'public_id', 'title', 'reference']);
+
+            if ($preselected !== null) {
+                $recent->prepend($preselected);
+            }
+        }
+
+        $contracts = $recent
             ->map(static fn (Contract $contract): array => [
                 'id' => $contract->public_id,
                 'title' => $contract->title,
@@ -61,7 +78,8 @@ class ContractImportController extends Controller
                 'importUrl' => route('contracts.import.store', ['workspace' => $workspace->public_id]),
                 'listUrl' => route('contracts.index', ['workspace' => $workspace->public_id]),
                 'contracts' => $contracts,
-                'preselectedContract' => $request->preselectedContract(),
+                // Only a contract that is on offer; another workspace's id is dropped.
+                'preselectedContract' => in_array($requested, array_column($contracts, 'id'), true) ? $requested : null,
                 'kinds' => array_map(
                     static fn (InstrumentKind $kind): array => ['value' => $kind->value, 'label' => $kind->label()],
                     InstrumentKind::cases(),
