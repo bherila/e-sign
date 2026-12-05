@@ -209,6 +209,38 @@ describe('ContractDetail', () => {
     expect(within(documents).getByText(/Executed/).textContent).toContain('2025');
   });
 
+  it("shows a signed instrument's effective date as the calendar day it names, in any zone", () => {
+    // A viewer west of UTC: anything formatted without an explicit zone is read in Los Angeles.
+    const spy = jest
+      .spyOn(Date.prototype, 'toLocaleDateString')
+      .mockImplementation(function (this: Date, locales?: Intl.LocalesArgument, options?: Intl.DateTimeFormatOptions) {
+        return new Intl.DateTimeFormat(locales, { timeZone: 'America/Los_Angeles', ...options }).format(this);
+      });
+
+    try {
+      const base = payload();
+      const [first] = base.contract.instruments;
+
+      if (!first) throw new Error('The payload has an instrument.');
+
+      const signed = {
+        ...base,
+        contract: {
+          ...base.contract,
+          instruments: [{ ...first, source: 'envelope' as const, effective_at: '2026-06-15T00:00:00+00:00' }],
+        },
+      };
+
+      const { container } = render(<ContractDetail payload={signed} />);
+      const effective = container.querySelector('time[datetime="2026-06-15T00:00:00+00:00"]')?.textContent ?? '';
+
+      expect(effective).toContain('15');
+      expect(effective).not.toContain('14');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('says when retention removed an imported document and offers no import to a read-only role', () => {
     const base = payload();
     const instrument = base.contract.instruments[0];

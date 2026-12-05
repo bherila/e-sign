@@ -13,6 +13,7 @@ use App\Domain\Contracts\Models\ContractTerm;
 use App\Domain\Contracts\Terms\ContractClock;
 use App\Domain\Contracts\Terms\InstrumentTerms;
 use App\Domain\Contracts\Terms\TermDate;
+use App\Domain\Contracts\Terms\TermsRecorder;
 use App\Domain\Contracts\Terms\TermsSnapshot;
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditRecorder;
@@ -25,6 +26,8 @@ use Carbon\CarbonImmutable;
  * pure, and {@see apply()} writes what it finds, keeping the time a flag that is still raised was
  * first raised, and audits any change.
  *
+ * - `no_documents` — the contract holds no instrument at all: every one was moved to another
+ *   contract. The contract is kept, with its history; attaching anything clears it.
  * - `original_not_on_file` — no instrument is an original. Cleared as soon as one is attached.
  * - `history_needs_review` — an ordering that cannot have happened:
  *   - an amendment, renewal or non-renewal notice that takes effect on or after the day a
@@ -56,7 +59,10 @@ final readonly class HistoryFlags
     public static function reasons(array $instruments): array
     {
         if ($instruments === []) {
-            return [];
+            return [
+                ContractFlag::NoDocuments->value => 'No document is on file: every document this contract held was moved to '
+                    .'another contract. The contract and its history are kept.',
+            ];
         }
 
         $flags = [];
@@ -129,13 +135,15 @@ final readonly class HistoryFlags
 
     /**
      * Work out the contract's flags from what is recorded now and write them. Call inside the
-     * transaction that changed the history, holding the contract's row lock.
+     * transaction that changed the history or the terms, holding the contract's row lock. Every
+     * writer calls it — import, the recorder, a recorded notice, a move and
+     * {@see TermsRecorder} — so this is the one computation of the flags.
      */
     public function apply(Contract $contract, AuditActor $actor): void
     {
         $snapshot = TermsSnapshot::of(
             ContractInstrument::query()->where('contract_id', $contract->getKey())->orderBy('sequence')->get(),
-            ContractTerm::query()->where('contract_id', $contract->getKey())->orderBy('id')->get(),
+            ContractTerm::forContract($contract->getKey())->get(),
             $this->clock->timezone(),
         );
 

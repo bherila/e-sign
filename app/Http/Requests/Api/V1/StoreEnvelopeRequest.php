@@ -9,6 +9,7 @@ use App\Domain\Integration\Native\NewEnvelope;
 use App\Domain\Preparation\Documents\DocumentSet;
 use App\Domain\Signing\Capture\ConsentPolicy;
 use App\Domain\Signing\Envelopes\SigningMode;
+use App\Http\Requests\Api\V1\Concerns\SendsAgainstContract;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Validator;
 
@@ -31,6 +32,8 @@ use Illuminate\Validation\Validator;
  */
 class StoreEnvelopeRequest extends ApiRequest
 {
+    use SendsAgainstContract;
+
     /**
      * @return array<string, mixed>
      */
@@ -66,7 +69,7 @@ class StoreEnvelopeRequest extends ApiRequest
             'recipients.*.email' => ['nullable', 'string', 'email', 'max:255'],
 
             'values' => ['sometimes', 'array'],
-        ];
+        ] + $this->contractRules();
     }
 
     /**

@@ -17,8 +17,8 @@ use Illuminate\Validation\Validator;
  *
  * The same shape as `POST /api/v1/envelopes` (exactly one source: a published template version,
  * or documents plus the field schema to place on them), plus `copies` (people to send the
- * completed agreement to, added to a template's parties) and `send`, which sends the draft as
- * soon as it is created. The field schema itself is validated where it always is, by the
+ * completed agreement to, added to a template's parties), `send`, which sends the draft as
+ * soon as it is created, and `contract`, which sends it against an existing contract. The field schema itself is validated where it always is, by the
  * snapshot, so there is one answer to "is this schema valid".
  */
 class StoreAgreementRequest extends WorkspaceScopedRequest
@@ -59,7 +59,25 @@ class StoreAgreementRequest extends WorkspaceScopedRequest
             'values' => ['sometimes', 'array'],
             'send' => ['sometimes', 'boolean'],
             'one_off' => ['sometimes', 'boolean'],
+
+            // Sent against an existing contract (docs/contracts/README.md). Parsed by the
+            // Contracts module, exactly as `contract` on POST /api/v1/envelopes is.
+            'contract' => ['sometimes', 'nullable', 'array'],
+            'contract.id' => ['sometimes', 'nullable', 'string', 'max:64'],
+            'contract.kind' => ['sometimes', 'nullable', 'string', 'max:32'],
+            'contract.restates' => ['sometimes', 'nullable', 'boolean'],
+            'contract.effective_date' => ['sometimes', 'nullable', 'string', 'max:10'],
         ];
+    }
+
+    /**
+     * Creating an agreement is `createEnvelopes`; sending one against a contract writes to that
+     * contract's history, which is `manageContracts` as well.
+     */
+    public function authorize(): bool
+    {
+        return parent::authorize()
+            && (! is_array($this->input('contract')) || $this->can(WorkspacePermission::ManageContracts));
     }
 
     /**

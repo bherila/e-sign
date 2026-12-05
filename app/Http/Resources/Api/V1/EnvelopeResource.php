@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Resources\Api\V1;
 
+use App\Domain\Contracts\Lifecycle\EnvelopeContractLinks;
 use App\Domain\Preparation\Documents\DocumentSetEntry;
 use App\Domain\Signing\Models\Envelope;
 use App\Domain\Signing\Models\EnvelopeRecipient;
@@ -87,6 +88,12 @@ class EnvelopeResource extends JsonResource
             // intentionally left out because its optional anchor was not in the document — the one
             // narrow compatibility option in docs/HANDOFF.md section 7 (docs/preparation/anchors.md).
             'omitted_anchor_fields' => $envelope->omittedAnchorFields(),
+
+            // The existing contract this envelope was sent against, if any, and — once it has
+            // completed — the instrument it became there (docs/contracts/README.md). Kept by the
+            // Contracts module, never on the envelope; null for an envelope that starts a contract
+            // of its own.
+            'contract' => app(EnvelopeContractLinks::class)->describe($envelope),
 
             'created_at' => $envelope->created_at?->toIso8601String(),
             'sent_at' => $envelope->sent_at?->toIso8601String(),

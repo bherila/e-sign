@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Api\V1;
 
+use App\Http\Requests\Api\V1\Concerns\SendsAgainstContract;
+
 /**
  * `PATCH /api/v1/envelopes/{envelope}` — drafts only.
  *
@@ -19,6 +21,8 @@ namespace App\Http\Requests\Api\V1;
  */
 class UpdateEnvelopeRequest extends EnvelopeRequest
 {
+    use SendsAgainstContract;
+
     /**
      * @return array<string, mixed>
      */
@@ -31,7 +35,7 @@ class UpdateEnvelopeRequest extends EnvelopeRequest
             'recipients.*.id' => ['required', 'string', 'max:128'],
             'recipients.*.name' => ['nullable', 'string', 'max:255'],
             'recipients.*.email' => ['nullable', 'string', 'email', 'max:255'],
-        ];
+        ] + $this->contractRules();
     }
 
     /**

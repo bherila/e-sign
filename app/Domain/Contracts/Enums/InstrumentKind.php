@@ -7,8 +7,9 @@ namespace App\Domain\Contracts\Enums;
 /**
  * What one executed document does to a contract.
  *
- * Every completed envelope is recorded as an `original` today; an import may be any kind. Envelopes
- * sent against an existing contract will use the rest. An `amendment` with `restates` set
+ * A completed envelope is recorded as an `original` unless it was sent against an existing contract,
+ * when it is the kind it was sent as; an import may be any kind; a recorded notice is a
+ * `termination`, `non_renewal_notice` or `notice`. An `amendment` with `restates` set
  * supersedes all earlier terms; that flag lives on the instrument, not in this enum.
  */
 enum InstrumentKind: string
@@ -20,6 +21,19 @@ enum InstrumentKind: string
     case NonRenewalNotice = 'non_renewal_notice';
     case Notice = 'notice';
     case Other = 'other';
+
+    /** The kinds an envelope may be sent as against an existing contract: anything but an original. */
+    public const SENDABLE_AGAINST = [
+        self::Amendment,
+        self::Renewal,
+        self::Termination,
+        self::NonRenewalNotice,
+        self::Notice,
+        self::Other,
+    ];
+
+    /** The kinds a notice nobody signed may be recorded as. */
+    public const RECORDABLE = [self::Termination, self::NonRenewalNotice, self::Notice];
 
     public function label(): string
     {

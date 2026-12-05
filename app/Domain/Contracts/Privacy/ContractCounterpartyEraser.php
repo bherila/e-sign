@@ -6,6 +6,7 @@ namespace App\Domain\Contracts\Privacy;
 
 use App\Domain\Contracts\Models\Contract;
 use App\Domain\Contracts\Models\ContractInstrument;
+use App\Domain\Contracts\Models\ContractInstrumentMove;
 use App\Domain\Evidence\Contracts\RecipientContactCopies;
 
 /**
@@ -13,8 +14,8 @@ use App\Domain\Evidence\Contracts\RecipientContactCopies;
  *
  * A contract's counterparties are copied, as plain text, from the signers of the envelope that
  * created it. When one of those signers is erased the copy is the same personal data under
- * another name, so it gets the same tombstones as the recipient row. Only contracts with an
- * instrument from that envelope are touched, and only the entry whose address matches: the
+ * another name, so it gets the same tombstones as the recipient row. Only contracts that hold, or
+ * held before a move, an instrument from that envelope are touched, and only the entry whose address matches: the
  * other parties, and the same mailbox on unrelated contracts, are left alone.
  *
  * The contract's own history (instruments, audit events) carries no contact details, so there
@@ -30,25 +31,11 @@ final readonly class ContractCounterpartyEraser implements RecipientContactCopie
             return [];
         }
 
-        // Two locking reads rather than one query with a subquery. A locking read returns the
-        // latest committed rows, but a subquery under FOR UPDATE is a plain snapshot read on
-        // MySQL and MariaDB, and could miss a contract the recorder committed while this
-        // erasure waited on the recipient row (see ContractRecorder::lockedRecipientsOf()).
-        $contractIds = ContractInstrument::query()
-            ->where('envelope_id', $envelopeId)
-            ->lockForUpdate()
-            ->pluck('contract_id')
-            ->all();
+        $contracts = $this->lockedContractsOf($envelopeId);
 
-        if ($contractIds === []) {
+        if ($contracts === []) {
             return [];
         }
-
-        $contracts = Contract::query()
-            ->whereKey(array_values(array_unique($contractIds)))
-            ->orderBy('id')
-            ->lockForUpdate()
-            ->get();
 
         $rewritten = false;
 
@@ -75,5 +62,81 @@ final readonly class ContractCounterpartyEraser implements RecipientContactCopie
         }
 
         return $rewritten ? ['contracts.counterparties', 'contracts.counterparty_search'] : [];
+    }
+
+    /**
+     * Every contract that holds, or once held, an instrument from this envelope, locked in id
+     * order. A contract created by the envelope keeps its copy of the counterparties when its
+     * instrument is moved elsewhere, so the move history is followed as well as where the
+     * instrument is now.
+     *
+     * Contracts are locked before instrument rows, the order a move takes them in, so the two
+     * cannot wait on each other. The contracts are found first without locks, then the
+     * instruments and moves are read again with locking reads, which return the latest committed
+     * rows (a subquery under FOR UPDATE would be a plain snapshot read on MySQL and MariaDB, and
+     * could miss a contract the recorder committed while this erasure waited on the recipient
+     * row; see ContractRecorder::lockedRecipientsOf()). A contract that only that second read
+     * reveals is locked too, and the reads repeat until they name nothing new.
+     *
+     * @return list<Contract>
+     */
+    private function lockedContractsOf(int $envelopeId): array
+    {
+        $locked = [];
+        $wanted = $this->contractIdsOf($envelopeId, false);
+
+        // At least one locking read, even when the first read found nothing.
+        do {
+            $new = array_values(array_diff($wanted, array_keys($locked)));
+            sort($new);
+
+            if ($new !== []) {
+                foreach (Contract::query()->whereKey($new)->orderBy('id')->lockForUpdate()->get() as $contract) {
+                    $locked[(int) $contract->getKey()] = $contract;
+                }
+
+                // Ids that no longer resolve to a contract are not waited on again.
+                foreach ($new as $id) {
+                    $locked[$id] ??= null;
+                }
+            }
+
+            $wanted = array_values(array_unique([...$wanted, ...$this->contractIdsOf($envelopeId, true)]));
+        } while (array_diff($wanted, array_keys($locked)) !== []);
+
+        ksort($locked);
+
+        return array_values(array_filter($locked));
+    }
+
+    /**
+     * @return list<int>
+     */
+    private function contractIdsOf(int $envelopeId, bool $locking): array
+    {
+        $instruments = ContractInstrument::query()->where('envelope_id', $envelopeId);
+
+        if ($locking) {
+            $instruments->lockForUpdate();
+        }
+
+        $rows = $instruments->get(['id', 'contract_id']);
+
+        if ($rows->isEmpty()) {
+            return [];
+        }
+
+        $moves = ContractInstrumentMove::query()->whereIn('instrument_id', $rows->pluck('id')->all());
+
+        if ($locking) {
+            $moves->sharedLock();
+        }
+
+        $ids = [
+            ...$rows->pluck('contract_id')->all(),
+            ...$moves->pluck('from_contract_id')->all(),
+        ];
+
+        return array_values(array_unique(array_map(static fn (mixed $id): int => (int) $id, $ids)));
     }
 }

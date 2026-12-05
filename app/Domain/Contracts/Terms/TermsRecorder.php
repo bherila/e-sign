@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Domain\Contracts\Terms;
 
 use App\Domain\Contracts\Enums\TermField;
+use App\Domain\Contracts\History\HistoryFlags;
+use App\Domain\Contracts\Lifecycle\ContractChangeRefused;
 use App\Domain\Contracts\Models\Contract;
 use App\Domain\Contracts\Models\ContractInstrument;
 use App\Domain\Contracts\Models\ContractTerm;
@@ -35,8 +37,9 @@ use InvalidArgumentException;
  *   auto-renew needs a renewal term. Every problem is reported at once, keyed by field, and
  *   nothing is written.
  * - **Audited and applied at once.** One `contracts.terms_set` audit event per change, then the
- *   status is recomputed by {@see ContractStatusRefresher} inside the same transaction — the same
- *   code path as the daily job, so the status read back after saving is the one the change caused.
+ *   history flags are re-evaluated ({@see HistoryFlags}) and the status is recomputed by
+ *   {@see ContractStatusRefresher} inside the same transaction — the same code path as the daily
+ *   job, so the status read back after saving is the one the change caused.
  *
  * Authorization is the caller's: this service trusts that whoever it is told is acting may.
  */
@@ -50,6 +53,7 @@ final readonly class TermsRecorder
         private ConnectionInterface $db,
         private ContractClock $clock,
         private ContractStatusRefresher $refresher,
+        private HistoryFlags $flags,
         private AuditRecorder $audit,
     ) {}
 
@@ -57,6 +61,7 @@ final readonly class TermsRecorder
      * @param  array<string, mixed>  $changes  Keyed by {@see TermField} value; null is a value.
      *
      * @throws InvalidContractTerms
+     * @throws ContractChangeRefused `instrument_moved` when the instrument left the contract it was found in.
      */
     public function set(
         ContractInstrument $instrument,
@@ -69,11 +74,31 @@ final readonly class TermsRecorder
         $note = self::cleanNote($note);
 
         return $this->db->transaction(function () use ($instrument, $normalised, $note, $actor, $today): TermsChange {
+            // The contract first, then the instrument: the order every writer of a contract's
+            // instruments takes them in ({@see \App\Domain\Contracts\Lifecycle\InstrumentMover}
+            // locks both contracts, then the instrument). A move in progress holds the contract,
+            // so this waits for it and then reads where the instrument is now.
+            $named = (int) $instrument->contract_id;
+
             /** @var Contract $contract */
-            $contract = Contract::query()->whereKey($instrument->contract_id)->lockForUpdate()->firstOrFail();
+            $contract = Contract::query()->whereKey($named)->lockForUpdate()->firstOrFail();
+
+            /** @var ContractInstrument $instrument */
+            $instrument = ContractInstrument::query()->whereKey($instrument->getKey())->lockForUpdate()->firstOrFail();
+
+            // Moved since the caller found it in the contract it named: the request was about
+            // that contract's history, so it is refused rather than applied to another one —
+            // whose checks, status and flags this transaction has not taken.
+            if ((int) $instrument->contract_id !== $named) {
+                throw new ContractChangeRefused(
+                    ContractChangeRefused::MOVED,
+                    'This document was moved to another contract while its terms were being saved. Open that contract and set them there.',
+                    ['instrument_id' => $instrument->public_id],
+                );
+            }
 
             $instruments = ContractInstrument::query()->where('contract_id', $contract->getKey())->orderBy('sequence')->get();
-            $entries = ContractTerm::query()->where('contract_id', $contract->getKey())->orderBy('id')->get();
+            $entries = ContractTerm::forContract($contract->getKey())->get();
 
             $current = [];
 
@@ -130,6 +155,10 @@ final readonly class TermsRecorder
                 ], $applied),
                 'note' => $note,
             ]);
+
+            // A term can make a history impossible (a termination's date moving before an
+            // amendment took effect) or possible again, so the flags follow every change.
+            $this->flags->apply($contract, $actor);
 
             $outcome = $this->refresher->refresh($contract, $today ?? $this->clock->today(), $actor);
 

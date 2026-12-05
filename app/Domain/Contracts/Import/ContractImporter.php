@@ -10,21 +10,18 @@ use App\Domain\Contracts\Enums\InstrumentKind;
 use App\Domain\Contracts\Enums\InstrumentSource;
 use App\Domain\Contracts\Enums\SourceVerification;
 use App\Domain\Contracts\History\HistoryFlags;
+use App\Domain\Contracts\History\InstrumentPlacement;
 use App\Domain\Contracts\Models\Contract;
 use App\Domain\Contracts\Models\ContractImportUpload;
 use App\Domain\Contracts\Models\ContractInstrument;
 use App\Domain\Contracts\Models\ImportedRecord;
 use App\Domain\Contracts\Status\ContractStatusRefresher;
-use App\Domain\Contracts\Terms\ContractClock;
-use App\Domain\Contracts\Terms\TermDate;
 use App\Domain\Contracts\Terms\TermsRecorder;
-use App\Domain\Contracts\Terms\TermsSnapshot;
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditRecorder;
 use App\Domain\Identity\Models\Workspace;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\ConnectionInterface;
-use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\UniqueConstraintViolationException;
 use RuntimeException;
 
@@ -40,9 +37,9 @@ use RuntimeException;
  * 2. Uses the upload, if the document was uploaded first, and writes the {@see ImportedRecord}:
  *    our own SHA-256 over the bytes, the source system and id, the source's digest and what
  *    comparing it found.
- * 3. Attaches the instrument **in date order** — after every instrument executed (then effective)
- *    on or before it, renumbering the later ones — because the terms fold reads instruments in
- *    `sequence` order, and an original found after its amendments must still come first.
+ * 3. Attaches the instrument **in date order** ({@see InstrumentPlacement}), renumbering the later
+ *    ones, because the terms fold reads instruments in `sequence` order, and an original found
+ *    after its amendments must still come first.
  * 4. Records any terms through {@see TermsRecorder}, the one writer of terms.
  * 5. Raises or clears the history flags ({@see HistoryFlags}) and refreshes the status.
  *
@@ -69,7 +66,7 @@ final readonly class ContractImporter
         private TermsRecorder $terms,
         private ContractStatusRefresher $refresher,
         private HistoryFlags $flags,
-        private ContractClock $clock,
+        private InstrumentPlacement $placement,
         private AuditRecorder $audit,
     ) {}
 
@@ -263,7 +260,7 @@ final readonly class ContractImporter
         ]);
         $record->save();
 
-        [$sequence, $renumbered] = $this->makeRoom($contract, $request->executedOn, $request->effectiveOn);
+        [$sequence, $renumbered] = $this->placement->makeRoom($contract, $request->executedOn, $request->effectiveOn);
 
         $instrument = new ContractInstrument([
             'contract_id' => $contract->getKey(),
@@ -409,49 +406,6 @@ final readonly class ContractImporter
         ]);
 
         return [$contract, true];
-    }
-
-    /**
-     * Where the new instrument goes in date order, renumbering the instruments after it.
-     *
-     * After every instrument executed earlier — or on the same day and effective no later — so
-     * documents imported in any order read back in the order they were executed, and a tie keeps
-     * the order they were attached in. The later instruments move up one, highest first, so the
-     * unique `(contract_id, sequence)` index never sees two equal.
-     *
-     * @return array{int, array<string, array{from: int, to: int}>}
-     */
-    private function makeRoom(Contract $contract, TermDate $executed, ?TermDate $effective): array
-    {
-        /** @var Collection<int, ContractInstrument> $instruments */
-        $instruments = ContractInstrument::query()->where('contract_id', $contract->getKey())->orderBy('sequence')->get();
-        $timezone = $this->clock->timezone();
-        $key = [$executed->value, ($effective ?? $executed)->value];
-        $after = 0;
-
-        foreach ($instruments as $instrument) {
-            $executedOn = TermsSnapshot::executedDateOf($instrument, $timezone);
-            $effectiveOn = TermsSnapshot::effectiveDateOf($instrument, $timezone) ?? $executedOn;
-            $theirs = [$executedOn->value ?? '', $effectiveOn->value ?? ''];
-
-            if ($theirs <= $key) {
-                $after = max($after, $instrument->sequence);
-            }
-        }
-
-        $position = $after + 1;
-        $renumbered = [];
-
-        foreach ($instruments->sortByDesc('sequence') as $instrument) {
-            if ($instrument->sequence < $position) {
-                continue;
-            }
-
-            ContractInstrument::query()->whereKey($instrument->getKey())->update(['sequence' => $instrument->sequence + 1]);
-            $renumbered[$instrument->public_id] = ['from' => $instrument->sequence, 'to' => $instrument->sequence + 1];
-        }
-
-        return [$position, $renumbered];
     }
 
     private function verify(ImportRequest $request, StoredDocument $stored): SourceVerification

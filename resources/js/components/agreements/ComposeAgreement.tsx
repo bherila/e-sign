@@ -52,6 +52,11 @@ export interface ComposePage {
   preselectTemplate?: string | null;
   /** A one-off template the upload flow just prepared: published here, retired once sent. */
   oneOffTemplate?: string | null;
+  /**
+   * The contract this agreement is being prepared against (`?contract=` from a contract's page):
+   * once signed it is attached there as the kind chosen, instead of starting a new contract.
+   */
+  contract?: ContractToSendAgainst | null;
   draft?: {
     envelope: {
       id: string;
@@ -65,6 +70,37 @@ export interface ComposePage {
     updateUrl: string;
     detailUrl: string;
   };
+}
+
+export interface ContractToSendAgainst {
+  id: string;
+  title: string;
+  reference: string | null;
+  kinds: { value: string; label: string }[];
+}
+
+/** What the agreement will be in the contract's history, as `contract` on the request. */
+export interface ContractLinkChoice {
+  attach: boolean;
+  kind: string;
+  restates: boolean;
+  effectiveDate: string;
+}
+
+/** The `contract` object to send, or null when the agreement is to start a contract of its own. */
+export function contractPayload(contract: ContractToSendAgainst | null | undefined, choice: ContractLinkChoice): Record<string, unknown> | null {
+  if (!contract || !choice.attach) return null;
+
+  return {
+    id: contract.id,
+    kind: choice.kind,
+    restates: choice.kind === 'amendment' && choice.restates,
+    ...(choice.effectiveDate === '' ? {} : { effective_date: choice.effectiveDate }),
+  };
+}
+
+function kindLabelOf(contract: ContractToSendAgainst, kind: string): string {
+  return contract.kinds.find((option) => option.value === kind)?.label ?? kind;
 }
 
 interface ComposeAgreementProps {
@@ -191,6 +227,13 @@ export default function ComposeAgreement({ page }: ComposeAgreementProps) {
   const [requireOtp, setRequireOtp] = useState<Tristate>('inherit');
   const [allowDecline, setAllowDecline] = useState<Tristate>('inherit');
   const [saveForLater, setSaveForLater] = useState<Tristate>('inherit');
+  const againstContract = !editing ? (page.contract ?? null) : null;
+  const [link, setLink] = useState<ContractLinkChoice>(() => ({
+    attach: againstContract !== null,
+    kind: againstContract?.kinds[0]?.value ?? 'amendment',
+    restates: false,
+    effectiveDate: '',
+  }));
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [problems, setProblems] = useState<Problem[]>([]);
@@ -203,6 +246,8 @@ export default function ComposeAgreement({ page }: ComposeAgreementProps) {
   const otpId = useId();
   const declineId = useId();
   const laterId = useId();
+  const linkKindId = useId();
+  const linkDateId = useId();
 
   const schema: FieldSchemaDocument | null = editing ? (page.draft?.fieldSchema ?? null) : (source?.version.field_schema ?? null);
   const signingMode = editing && page.draft ? page.draft.envelope.signing_mode : 'sequential';
@@ -325,6 +370,9 @@ export default function ComposeAgreement({ page }: ComposeAgreementProps) {
       if (source.oneOff) body.one_off = true;
     }
 
+    const contract = contractPayload(againstContract, link);
+    if (contract) body.contract = contract;
+
     return body;
   }
 
@@ -373,6 +421,11 @@ export default function ComposeAgreement({ page }: ComposeAgreementProps) {
           </a>
         </p>
         <h1 className='text-2xl font-semibold tracking-tight'>{editing ? 'Edit draft' : 'New agreement'}</h1>
+        {againstContract ? (
+          <p className='text-muted-foreground text-sm'>
+            For the contract “{againstContract.title}”{againstContract.reference ? ` (ref. ${againstContract.reference})` : ''}.
+          </p>
+        ) : null}
         <ol className='flex flex-wrap gap-x-4 gap-y-1 text-sm' aria-label='Steps'>
           {visibleSteps.map((candidate) => {
             const index = STEPS.findIndex((s) => s.key === candidate.key);
@@ -544,6 +597,65 @@ export default function ComposeAgreement({ page }: ComposeAgreementProps) {
             </fieldset>
           ) : null}
 
+          {againstContract ? (
+            <fieldset className='grid gap-4'>
+              <legend className='mb-2 font-medium'>Contract</legend>
+              <label className='flex items-center gap-2 text-sm'>
+                <input
+                  type='checkbox'
+                  className='h-4 w-4'
+                  checked={link.attach}
+                  onChange={(event) => setLink((current) => ({ ...current, attach: event.target.checked }))}
+                />
+                When signed, add it to “{againstContract.title}”
+              </label>
+              {link.attach ? (
+                <div className='grid gap-4 sm:grid-cols-2'>
+                  <div className='grid gap-1.5'>
+                    <Label htmlFor={linkKindId}>As</Label>
+                    <select
+                      id={linkKindId}
+                      className={selectClass}
+                      value={link.kind}
+                      onChange={(event) => setLink((current) => ({ ...current, kind: event.target.value }))}
+                    >
+                      {againstContract.kinds.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                    {link.kind === 'amendment' ? (
+                      <label className='flex items-center gap-2 text-sm'>
+                        <input
+                          type='checkbox'
+                          className='h-4 w-4'
+                          checked={link.restates}
+                          onChange={(event) => setLink((current) => ({ ...current, restates: event.target.checked }))}
+                        />
+                        Restates the whole agreement
+                      </label>
+                    ) : null}
+                  </div>
+                  <div className='grid gap-1.5'>
+                    <Label htmlFor={linkDateId}>Takes effect (optional)</Label>
+                    <Input
+                      id={linkDateId}
+                      type='date'
+                      value={link.effectiveDate}
+                      onChange={(event) => setLink((current) => ({ ...current, effectiveDate: event.target.value }))}
+                    />
+                    {link.kind === 'termination' ? (
+                      <p className='text-muted-foreground text-xs'>Once signed, the contract ends on this date.</p>
+                    ) : null}
+                  </div>
+                </div>
+              ) : (
+                <p className='text-muted-foreground text-sm'>Once signed, it starts a contract of its own.</p>
+              )}
+            </fieldset>
+          ) : null}
+
           {!editing ? (
             <fieldset className='grid gap-4'>
               <legend className='mb-2 font-medium'>Settings</legend>
@@ -677,6 +789,16 @@ export default function ComposeAgreement({ page }: ComposeAgreementProps) {
                       </li>
                     ))}
                   </ul>
+                </dd>
+              </>
+            ) : null}
+            {againstContract ? (
+              <>
+                <dt className='text-muted-foreground'>Contract</dt>
+                <dd>
+                  {link.attach
+                    ? `${kindLabelOf(againstContract, link.kind)}${link.kind === 'amendment' && link.restates ? ' (restates the whole agreement)' : ''} of “${againstContract.title}”${link.effectiveDate ? `, taking effect ${link.effectiveDate}` : ''}`
+                    : 'Starts a contract of its own'}
                 </dd>
               </>
             ) : null}

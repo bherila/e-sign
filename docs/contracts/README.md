@@ -6,7 +6,8 @@ layer without changing how anything is signed.
 
 Issues [#226](https://github.com/bherila/e-sign/issues/226) (the record),
 [#227](https://github.com/bherila/e-sign/issues/227) (terms and derived status) and
-[#228](https://github.com/bherila/e-sign/issues/228) (import), part of
+[#228](https://github.com/bherila/e-sign/issues/228) (import) and
+[#229](https://github.com/bherila/e-sign/issues/229) (amendments, renewals, terminations), part of
 [#225](https://github.com/bherila/e-sign/issues/225). The code is `app/Domain/Contracts/`.
 
 ## The model
@@ -17,15 +18,16 @@ Issues [#226](https://github.com/bherila/e-sign/issues/226) (the record),
   them, see [`docs/operations/retention.md`](../operations/retention.md#what-is-erased)), an optional
   reference chosen by the workspace and unique within it, a status, flags, an optional
   contract-level legal hold, and `ended_at`.
-- **Instrument** — one executed document in a contract's history, numbered by `sequence`
-  from 1. Its `kind` is `original`, `amendment`, `renewal`, `termination`,
-  `non_renewal_notice`, `notice` or `other`; `restates` marks an amendment that replaces all
-  earlier terms. Its `source` is `envelope` (signed here; `envelope_id` names it, and one
-  envelope belongs to at most one instrument) or `imported` (executed elsewhere;
-  `imported_record_id` names what was received, [below](#importing)). Exactly one of the two
-  references is set, and it is the one `source` names; the model refuses to save anything else.
-  It carries the executed and effective dates and who attached it (actor kind, id and label —
-  the API shows the kind and label only).
+- **Instrument** — one document in a contract's history, numbered by `sequence` from 1. Its
+  `kind` is `original`, `amendment`, `renewal`, `termination`, `non_renewal_notice`, `notice`
+  or `other`; `restates` marks an amendment that replaces all earlier terms. Its `source` is
+  `envelope` (signed here; `envelope_id` names it, and one envelope belongs to at most one
+  instrument), `imported` (executed elsewhere; `imported_record_id` names what was received,
+  [below](#importing)) or `recorded` (a notice that was given but never signed;
+  `imported_record_id` names the letter when there is one, [below](#recorded-notices)). The
+  model refuses an envelope on anything but `envelope`, and an imported record missing from
+  `imported`. It carries the executed and effective dates, an optional `note`, and who
+  attached it (actor kind, id and label — the API shows the kind and label only).
 
 **Status** is derived from the terms and the date, never set by a person: `pending`,
 `active`, `expiring`, `expired` or `terminated` ([below](#how-status-is-derived)). There is no
@@ -34,9 +36,10 @@ another and is not derived yet. The column is a string, so a later status needs 
 a client should treat a status it does not recognise as informational.
 
 **Flags** are a JSON object keyed by flag, each with the reason and when it was raised. A messy
-history is flagged rather than refused. Import raises and clears them
-([below](#history-flags)): `original_not_on_file` while no original is on file, and
-`history_needs_review` for an ordering that cannot have happened.
+history is flagged rather than refused. Every change to the history or its terms raises and
+clears them ([below](#history-flags)): `no_documents` once every document has been moved out,
+`original_not_on_file` while no original is on file, and `history_needs_review` for an
+ordering that cannot have happened.
 
 **`ended_at`** is null while a contract is in force. The status refresh sets it when the
 contract becomes `expired` (to the last term end) or `terminated` (to the termination's
@@ -263,6 +266,9 @@ know this happens:
 Each contract created writes `contracts.contract_created` and each instrument
 `contracts.instrument_attached` to the audit trail, with the actor that caused it.
 
+An envelope [sent against a contract](#sending-against-a-contract) is the exception: the
+recorder attaches it to that contract instead of starting one.
+
 The safety net is the backfill.
 
 ## The backfill
@@ -381,10 +387,15 @@ Recomputed from the whole history on every import, raised rather than refused, a
 
 | Flag | Raised while |
 |---|---|
+| `no_documents` | Every document the contract held was moved to another contract. The contract and its history are kept; attaching or moving anything back clears it. |
 | `original_not_on_file` | No original is on file. Cleared when one is imported into the contract. |
 | `history_needs_review` | The history cannot be right as recorded: more than one original; a later document taking effect before the original did; an amendment, renewal or non-renewal notice taking effect on or after a termination took effect. The reason names the instruments and dates. |
 
-Recording terms through the terms endpoint does not re-evaluate them yet.
+`HistoryFlags::apply()` is the one computation, and every writer calls it under the contract's
+lock: import, the recorder (an original or an envelope sent against a contract), a recorded
+notice, a move (for both contracts) and `TermsRecorder` — so setting a termination date that
+falls before a later amendment raises `history_needs_review` at once, and correcting it clears
+it.
 
 ### Retention of imported documents
 
@@ -411,6 +422,114 @@ recording it. A purged record keeps its digest, source and importer, is still sh
 as removed (its download is a 404 saying so) even while its bytes remain for another record.
 Each purge is audited as `contracts.imported_document.purged`.
 
+## Changing a contract
+
+Issue [#229](https://github.com/bherila/e-sign/issues/229). Three ways a contract's history
+grows or changes after it starts, besides importing: an agreement signed here against it, a
+notice recorded without a signature, and a document moved from one contract to another. Each
+places the instrument **in date order** — after every instrument executed earlier, or on the
+same day and effective no later — renumbering the ones after it one row at a time
+(`History/InstrumentPlacement`), then works out the flags and the status again. Every one is a
+write: owners, admins and senders (`manageContracts`, `contracts:write`).
+
+### Sending against a contract
+
+An envelope can be sent as an `amendment` (optionally `restates`), `renewal`, `termination`,
+`non_renewal_notice`, `notice` or `other` instrument of an existing contract, with an optional
+effective date. Never `original`: an envelope sent against nothing already starts a contract
+of its own.
+
+- **Where it is said.** `contract` on `POST /api/v1/envelopes` and `PATCH
+  /api/v1/envelopes/{id}` (`{"id"|"reference", "kind", "restates", "effective_date"}`; `null`
+  on the patch clears it), and *Send an agreement against this contract* on the contract page,
+  which opens the new-agreement page with the contract chosen. It needs `contracts:write` on
+  top of `envelopes:write` (`403 insufficient_scope` otherwise), and `manageContracts` on the
+  web. A contract outside the envelope's workspace is `422` on `contract.id` or
+  `contract.reference`.
+- **Where it is kept.** `contract_envelope_links`, owned by this module and keyed by envelope.
+  Signing and Preparation never read it, so an envelope carries no trace of contracts, and the
+  Firma-compatible facade is unchanged. The link can be set, changed or cleared only while the
+  envelope is a draft (`409 envelope_not_draft` after), and every change is audited
+  (`contracts.envelope_linked`, `contracts.envelope_unlinked`). Retention's hard-delete of an
+  abandoned draft takes the link with it (the foreign key cascades).
+- **On completion.** The recorder reads the link inside its transaction and, holding the
+  contract's lock, attaches the envelope there as that kind, executed when it completed and
+  effective on the date given. The envelope's API resource shows `contract.instrument_id`
+  from then on. It stays idempotent: an envelope already attached is returned as it is.
+- **A termination with an effective date** also records `termination_effective_date` on the
+  new instrument through `TermsRecorder`, so `terminates_on` and the status follow at once. If
+  the contract's terms make that date impossible by then (before the contract took effect),
+  the document is still attached, the term is not, and `contracts.envelope_terms_not_applied`
+  says so in the history; record the date by hand.
+- **Legal hold** does not keep a signed document out: holding a contract preserves it, and the
+  new instrument is preserved with it.
+- **If the contract is gone.** Contracts are never deleted and never change workspace, but the
+  recorder does not assume it: if the linked contract is not in the envelope's workspace when
+  it completes, the envelope starts a contract of its own as the kind it was sent as, with a
+  note on the instrument saying why, `contracts.envelope_link_fell_back` in the history, and
+  `original_not_on_file` raised. Move it if it belongs elsewhere.
+
+### Recorded notices
+
+A termination, non-renewal notice or other notice that was given — by letter, by email — but
+never signed here: `POST /api/v1/contracts/{contract}/notices`, or *Record a notice* on the
+contract page.
+
+- `kind` (`termination`, `non_renewal_notice` or `notice`), `effective_date`, `reason`, an
+  optional `given_date` (defaults to today in the contracts timezone; it places the notice in
+  the history) and an optional PDF of the letter.
+- The instrument's `source` is `recorded`, labelled **"Recorded — not signed"** everywhere,
+  never "Signed here". The reason is its `note`.
+- The letter is stored like an imported document (an `ImportedRecord` with source system
+  `#recorded-notice`, which no import can use) — byte for byte, readable through the same
+  download, and kept, held and purged by the same rules as imported documents.
+- A **termination**'s effective date is recorded as its `termination_effective_date` term, so
+  `terminates_on` and the status follow at once, and an impossible date is refused (`422`,
+  nothing written). A **non-renewal notice** needs no term: the fold already stops an
+  auto-renewing contract at the end of the term the notice falls in. A **notice** changes no
+  term.
+- A legal hold does not prevent recording one.
+
+### Moving a document
+
+A document filed under the wrong contract is moved, not deleted and re-imported:
+`POST /api/v1/contracts/{contract}/instruments/{instrument}/move` with `to_contract_id` or
+`to_contract_reference` and a `reason`, or *Move* beside each document on the contract page.
+
+- Only within the workspace; a contract in another workspace does not exist here.
+- **Refused while either contract is under legal hold** (`409 legal_hold`, naming it): a hold
+  keeps documents where they are. Moving to the contract it is already in is `409
+  same_contract`; `409 instrument_moved` when someone else moved it out of that contract first.
+- The instrument takes its terms with it. A term entry belongs to the instrument that set it,
+  so both contracts' effective terms, `term_history`, status and flags are worked out again
+  from what each holds now; the entry still records the contract it was set in.
+- Both histories are renumbered from 1 — the target makes room in date order, the source
+  closes the gap — one row at a time, because MySQL and MariaDB check the unique
+  `(contract_id, sequence)` index row by row.
+- Each move is a row in `contract_instrument_moves`, which is append-only (the model throws on
+  update and delete): who, when, why, and the sequence before and after. A move back is
+  another move. It is audited on both sides (`contracts.instrument_moved_out`,
+  `contracts.instrument_moved_in`).
+- A contract left with no documents is kept, with its history, and flagged `no_documents`. Its
+  status reads `active` until something is attached or moved back.
+
+## History
+
+`GET /api/v1/contracts/{contract}/history` (`contracts:read`), and the *History* section of the
+contract page for every role: every change, oldest first, paged by cursor like every list.
+
+It is read from the audit trail, not kept a second time: contract created; each document
+signed here, imported or recorded; agreements prepared against the contract and withdrawn;
+terms set; a termination date that could not be applied; status changed; flags raised and
+cleared; documents moved out and in; legal hold placed and released. Each entry has a `type`,
+`at`, the actor's kind and label, a one-line `summary` and the machine-readable `details`.
+
+A document's arrival belongs to the contract it first arrived in. When it is moved, the source
+keeps its arrival and shows the move out; the target shows the move in. The query takes two
+small reads (the instruments here and the moves touching them) and then one query over the
+audit events, keyset-paged on the event id, and each entry is presented from its own payload —
+the number of queries does not grow with the page.
+
 ## Retention and legal hold
 
 - A contract that has not ended keeps the envelope of every instrument, however old. **That
@@ -425,8 +544,11 @@ Each purge is audited as `contracts.imported_document.purged`.
 - `ended_at` follows the status: set when a contract expires or is terminated, cleared again if a
   correction puts it back in force — at which point its envelopes are protected again.
 - An envelope that belongs to no contract is retained exactly as before.
-- Imported documents follow the same window, end and hold through their own command
-  ([above](#retention-of-imported-documents)).
+- Imported documents, and the letters attached to recorded notices, follow the same window,
+  end and hold through their own command ([above](#retention-of-imported-documents)).
+- A legal hold also keeps every document where it is: moving one into or out of a held
+  contract is refused ([above](#moving-a-document)). Attaching a newly signed document or
+  recording a notice is not.
 
 ```bash
 php artisan esign:contracts:hold place   <contract> --reason="Preservation notice 2026-14"
@@ -452,28 +574,30 @@ existed.
   that matters. The detail page shows the status, the effective terms and which document set
   each, what happens next (the term end, notice deadline or termination), the counterparties,
   each document with a link to the agreement that executed it — or, for an imported one, its
-  label, verification state and a download of the PDF as received — and the term history.
+  label, verification state and a download of the PDF as received; for a recorded notice, its
+  label, reason and letter — the term history, and the contract's history. Someone who may
+  write contracts also sees *Send an agreement against this contract*, *Record a notice*, and
+  *Move* beside each document.
 - **API:** `GET /api/v1/contracts` (with `?expiring_before=YYYY-MM-DD`),
-  `GET /api/v1/contracts/{contract}` and
+  `GET /api/v1/contracts/{contract}`, `GET /api/v1/contracts/{contract}/history` and
   `GET /api/v1/contracts/{contract}/instruments/{instrument}/document`, scope `contracts:read`;
-  recording terms and importing need `contracts:write`. See [`docs/api/native-v1.md`](../api/native-v1.md#listing-contracts).
+  recording terms, importing, recording a notice and moving a document need `contracts:write`,
+  and so does sending an envelope against a contract. See [`docs/api/native-v1.md`](../api/native-v1.md#listing-contracts).
 
 `expiring_before=D` lists contracts not yet ended whose `ends_on` is on or before D, or whose
 notice deadline falls between today and D: everything that needs a decision by then.
 
 ## What comes next
 
-The record, terms and import are three of five pieces. The seams the rest build on:
+The record, terms, import and changes are four of five pieces. The seam the last builds on:
 
 | Piece | Builds on |
 |---|---|
-| Amendments, renewals, terminations | `InstrumentKind` already has every kind, and `sequence` orders the history. An envelope sent against a contract attaches on completion instead of creating a new one — the recorder is the one place that decides. The fold already honours `restates`, `termination_effective_date` on a termination, and the effective date of a `non_renewal_notice`; attaching one and calling `ContractStatusRefresher::refresh()` (or `TermsRecorder::set()` for its terms) is all status needs. `HistoryFlags::apply()` re-evaluates the flags for any history. |
-| Template field term roles | Reads values from the completed envelope when the recorder attaches it. |
+| Template field term roles | Reads values from the completed envelope when the recorder attaches it — as an original, or to the contract it was sent against — and records them through `TermsRecorder::set()`. |
 
-Not yet done: moving an instrument between contracts, re-evaluating flags when terms change,
-pruning upload-first uploads that were never used, and covering imported documents in
-`esign:artifacts:verify`.
+Not yet done: pruning upload-first uploads that were never used, covering imported documents
+in `esign:artifacts:verify`, and a status of its own for a contract left with no documents.
 
 Writing a contract is for owners, admins and senders (`manageContracts` on the web,
-`contracts:write` on the API); the auditor stays read-only. Recording terms and importing are
-such writes; recording a notice and moving an instrument will use the same permission.
+`contracts:write` on the API); the auditor stays read-only. Recording terms, importing,
+sending against a contract, recording a notice and moving a document are such writes.

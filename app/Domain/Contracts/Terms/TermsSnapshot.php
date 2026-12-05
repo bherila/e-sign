@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Domain\Contracts\Terms;
 
 use App\Domain\Contracts\Enums\InstrumentKind;
-use App\Domain\Contracts\Enums\InstrumentSource;
 use App\Domain\Contracts\Models\ContractInstrument;
 use App\Domain\Contracts\Models\ContractTerm;
 
@@ -100,9 +99,9 @@ final readonly class TermsSnapshot
      * When an instrument was executed, as a calendar date.
      *
      * For one signed here that is the instant the envelope completed, read in the contracts zone
-     * like every other "today". For an imported one it is a date the importer stated, stored at
-     * midnight UTC like `effective_at`, so its UTC date is read back unchanged — reading it in a
-     * zone west of UTC would move it to the day before.
+     * like every other "today". For an imported one, or a recorded notice, it is a date someone
+     * stated, stored at midnight UTC like `effective_at`, so its UTC date is read back unchanged —
+     * reading it in a zone west of UTC would move it to the day before.
      */
     public static function executedDateOf(ContractInstrument $instrument, string $timezone): ?TermDate
     {
@@ -112,7 +111,7 @@ final readonly class TermsSnapshot
 
         return TermDate::fromInstant(
             $instrument->executed_at,
-            $instrument->source === InstrumentSource::Imported ? 'UTC' : $timezone,
+            $instrument->source->hasStatedDates() ? 'UTC' : $timezone,
         );
     }
 }
