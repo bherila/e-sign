@@ -96,6 +96,21 @@ class BackupRestoreDrillTest extends TestCase
         $this->assertSame([], $manifests->differencesFrom($manifest));
     }
 
+    public function test_the_bounded_worker_lease_is_counted_but_never_compared(): void
+    {
+        $manifests = app(BackupManifest::class);
+        $manifest = $manifests->build();
+
+        $this->assertArrayHasKey('worker_leases', $manifest['tables']);
+        $this->assertContains('worker_leases', $manifest['volatile_tables']);
+
+        // A cron tick held the lease when the dump was taken and had released it by the time
+        // the manifest was written, or the reverse.
+        $manifest['tables']['worker_leases'] = 1;
+
+        $this->assertSame([], $manifests->differencesFrom($manifest));
+    }
+
     public function test_a_missing_or_wrong_version_manifest_is_refused(): void
     {
         $manifests = app(BackupManifest::class);

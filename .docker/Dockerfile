@@ -15,8 +15,10 @@
 # Base images are pinned by multi-arch index digest, the tag kept beside it for readers (issue
 # #37). A tag moves; a digest does not, so two builds of one commit start from the same bytes.
 # Refresh deliberately: scripts/refresh-base-image-digests.sh prints the current digest of each
-# tag, and tests/Unit/Docker/BaseImagePinTest fails if a FROM loses its pin. What a digest does not
-# fix is the apt-get layer below, which installs the distribution's current packages at build time.
+# tag, and tests/Unit/Docker/BaseImagePinTest fails if a FROM loses its pin. The apt-get layer below
+# is pinned the same way: it reads Debian from one dated snapshot.debian.org timestamp
+# (DEBIAN_SNAPSHOT), never the moving mirrors, so it installs the same package versions on every
+# build. The same script prints the snapshot to move to, and the same test fails if the pin is lost.
 #
 # Runtime policy (docs/HANDOFF.md §13): PHP only. No Node, Python, Java, Chromium, or Redis in the
 # production image. Signing key material is never copied into a layer; mount it into the worker.
@@ -24,6 +26,31 @@
 # ---------- base: PHP 8.5 FPM + nginx + extensions ----------
 FROM php:8.5-fpm@sha256:baf3ea13a8207fa18e1011bad1016e8b5e59fc974c6966d0efa6f36a16f875f0 AS base
 WORKDIR /var/www/html
+# Debian packages come from one dated snapshot.debian.org timestamp, not the moving mirrors, so the
+# apt layer is as fixed as the base digest above (issue #37). Move it only together with that
+# digest and never to a time before the base image was built, or apt would have to downgrade the
+# libraries the base already carries: scripts/refresh-base-image-digests.sh prints both. A
+# snapshot's Release files are past their Valid-Until by design, hence Check-Valid-Until=false;
+# the archive signatures are still verified against the image's own Debian keyring.
+ARG DEBIAN_SNAPSHOT=20261201T000000Z
+RUN . /etc/os-release \
+    && printf '%s\n' \
+        'Types: deb' \
+        "URIs: http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}" \
+        "Suites: ${VERSION_CODENAME} ${VERSION_CODENAME}-updates" \
+        'Components: main' \
+        'Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp' \
+        '' \
+        'Types: deb' \
+        "URIs: http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}" \
+        "Suites: ${VERSION_CODENAME}-security" \
+        'Components: main' \
+        'Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp' \
+        > /etc/apt/sources.list.d/debian.sources \
+    && printf '%s\n' \
+        'Acquire::Check-Valid-Until "false";' \
+        'Acquire::Retries "5";' \
+        > /etc/apt/apt.conf.d/99esign-snapshot
 RUN apt-get update && apt-get install -y --no-install-recommends \
         nginx curl unzip procps \
         libpng-dev libonig-dev libxml2-dev libzip-dev libicu-dev libjpeg-dev libfreetype6-dev \

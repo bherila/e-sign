@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""HTTP driver for the Compose end-to-end smoke test (issue #37). See scripts/e2e/compose-smoke.sh.
+"""HTTP driver for the end-to-end smoke tests (issue #37). See scripts/e2e/scenario.sh.
 
 Plays the two outside parties the stack serves, over real HTTP and nothing else:
 
@@ -113,7 +113,7 @@ def send(args) -> None:
         document = base64.b64encode(handle.read()).decode()
 
     status, _, payload = api(args.base, args.key, "POST", "/signing-requests/create-and-send", {
-        "name": "Synthetic Compose end-to-end agreement",
+        "name": "Synthetic end-to-end agreement",
         "document": document,
         "recipients": [{
             "first_name": "Dana", "last_name": "Signer", "email": args.email,

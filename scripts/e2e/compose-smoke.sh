@@ -7,27 +7,24 @@
 #
 # 1. Start MySQL and Garage; give Garage a layout, a bucket and a key; write the env file.
 # 2. Run the release migration against the disposable database (the `esign-migrate` step a
-#    deployment runs), start the web and worker roles, create an owner and an API credential.
-# 3. scripts/e2e/drive.py creates and sends a signing request through the Firma facade, follows
-#    the invitation the worker queued, and signs as the guest over HTTP — CSRF, cookies and all.
-# 4. With the worker stopped, the signature leaves the envelope `finalizing`. A held row lock on
-#    the envelope freezes the restarted worker inside the finalization job; the worker is then
-#    killed with SIGKILL. A fresh worker and `esign:finalization:resume` — the product's own
-#    recovery for a crashed finalization — must complete it exactly once.
-# 5. The sealed PDF downloaded through the facade must hash to the published artifact's digest,
-#    and `esign:artifacts:verify` must re-read every artifact from Garage and validate its seal.
+#    deployment runs), start the web and worker roles behind TLS.
+# 3. The scenario both profiles share (scripts/e2e/scenario.sh): create and send through the
+#    facade, sign as the guest, kill the worker with SIGKILL inside the finalization job, recover,
+#    download the sealed PDF and re-verify every artifact. Here recovery is a fresh worker and
+#    `esign:finalization:resume`, the product's own recovery for a crashed finalization, and the
+#    artifacts are re-read from Garage by the worker, the only role with the seal material.
 #
 # Needs: docker compose, python3, an image tagged $ESIGN_IMAGE (default bwh-esign:ci).
 # Usage: scripts/e2e/compose-smoke.sh
 set -euo pipefail
 
+# shellcheck source=scripts/e2e/scenario.sh
+source "$(dirname "$0")/scenario.sh"
 cd "$(dirname "$0")/../../tests/EndToEnd/compose"
 
 export ESIGN_IMAGE="${ESIGN_IMAGE:-bwh-esign:ci}"
 COMPOSE=(docker compose -f docker-compose.yml)
 DB_ROOT=(-uroot -pesign-e2e-synthetic-root esign)
-
-log() { printf '\n==> %s\n' "$*"; }
 
 dump() {
     log "Failure: container logs"
@@ -38,6 +35,10 @@ trap 'status=$?; [ "$status" -ne 0 ] && dump; "${COMPOSE[@]}" --profile release 
 
 sql() {
     "${COMPOSE[@]}" exec -T mysql mysql -N -B "${DB_ROOT[@]}" -e "$1" 2>/dev/null
+}
+
+sql_session() {
+    "${COMPOSE[@]}" exec -T mysql mysql "${DB_ROOT[@]}" -e "$1"
 }
 
 # --- 1. Storage and database --------------------------------------------------------------
@@ -100,114 +101,50 @@ ESIGN_FINALIZATION_RESUME_AFTER_MINUTES=1
 ESIGN_SEAL_READINESS=attested
 ENV
 
-# --- 2. Release, roles, identities ---------------------------------------------------------
+# --- 2. Release, roles ------------------------------------------------------------------------
 log "Running the release migration"
 "${COMPOSE[@]}" --profile release run --rm esign-migrate
 
 log "Starting the web and worker roles behind TLS"
 "${COMPOSE[@]}" up -d esign esign-worker proxy
-ca="$PWD/caddy-root.crt"
+CA="$PWD/caddy-root.crt"
 for i in $(seq 1 60); do
-    "${COMPOSE[@]}" cp proxy:/data/caddy/pki/authorities/local/root.crt "$ca" >/dev/null 2>&1 \
-        && curl -fsS --cacert "$ca" https://localhost:8443/up >/dev/null 2>&1 \
+    "${COMPOSE[@]}" cp proxy:/data/caddy/pki/authorities/local/root.crt "$CA" >/dev/null 2>&1 \
+        && curl -fsS --cacert "$CA" https://localhost:8443/up >/dev/null 2>&1 \
         && { echo "web up behind TLS after ${i}s"; break; }
     sleep 1
 done
-curl -fsS --cacert "$ca" https://localhost:8443/up >/dev/null
+curl -fsS --cacert "$CA" https://localhost:8443/up >/dev/null
 BASE=https://localhost:8443
 
+# --- 3. The shared scenario -----------------------------------------------------------------------
 artisan() { "${COMPOSE[@]}" exec -T esign php artisan "$@"; }
-artisan esign:create-user --name='E2E Owner' --email=owner@e2e.example.test --password='synthetic-e2e-password' >/dev/null
-artisan esign:bootstrap-owner --user=owner@e2e.example.test --workspace=e2e --name='E2E Workspace' >/dev/null
-api_key=$(artisan esign:credential:issue --workspace=e2e --label='compose e2e' \
-    --scope=compat:firma-v1 --scope=envelopes:read --scope=envelopes:write \
-    | grep -oE 'esk_[A-Za-z0-9]+_[A-Za-z0-9]+' | head -1)
-[ -n "$api_key" ] || { echo "No credential was issued"; exit 1; }
 
 # The web role holds no key: it sends on the worker's attestation that the key is usable.
-attested=""
-for _ in $(seq 1 30); do
-    [ "$(sql "SELECT COUNT(*) FROM seal_readiness_attestations WHERE key_id='fixture-seal-2026-a'")" = 1 ] && { attested=1; break; }
-    sleep 1
-done
-[ -n "$attested" ] || { echo "The worker never attested seal readiness"; exit 1; }
-"${COMPOSE[@]}" exec -T esign test ! -e /keys/seal.test.pkey || { echo "The web role can see the private key"; exit 1; }
+profile_ready() {
+    local attested=""
+    for _ in $(seq 1 30); do
+        [ "$(sql "SELECT COUNT(*) FROM seal_readiness_attestations WHERE key_id='fixture-seal-2026-a'")" = 1 ] && { attested=1; break; }
+        sleep 1
+    done
+    [ -n "$attested" ] || die "The worker never attested seal readiness"
+    "${COMPOSE[@]}" exec -T esign test ! -e /keys/seal.test.pkey || die "The web role can see the private key"
+}
 
-# --- 3. Create, send, sign -------------------------------------------------------------------
-log "Creating and sending through the facade"
-signer=signer@e2e.example.test
-envelope=$(python3 ../../../scripts/e2e/drive.py send \
-    --base "$BASE" --ca "$ca" --key "$api_key" \
-    --pdf ../../Fixtures/pdf/single-page-letter.pdf --email "$signer")
-echo "envelope ${envelope}"
+worker_stop() { "${COMPOSE[@]}" stop esign-worker >/dev/null; }
+worker_start() { "${COMPOSE[@]}" start esign-worker >/dev/null; }
+worker_kill() { "${COMPOSE[@]}" kill -s SIGKILL esign-worker; }
 
-# The worker schedules the invitation; its URL is read from the queued message, as a mail
-# client reads it from the message it receives (MAIL_MAILER=log sends nothing anywhere).
-invitation=""
-for _ in $(seq 1 60); do
-    invitation=$(sql "SELECT JSON_UNQUOTE(JSON_EXTRACT(context, '\$.action_url')) FROM outbound_mails WHERE kind='invitation' AND to_email='${signer}' ORDER BY id DESC LIMIT 1")
-    [ -n "$invitation" ] && [ "$invitation" != NULL ] && break
-    sleep 1
-done
-[ -n "$invitation" ] && [ "$invitation" != NULL ] || { echo "No invitation was queued"; exit 1; }
+# A fresh worker, then the resume command once the envelope counts as stalled
+# (ESIGN_FINALIZATION_RESUME_AFTER_MINUTES=1).
+worker_recover() {
+    "${COMPOSE[@]}" start esign-worker >/dev/null
+    sleep 65
+    artisan esign:finalization:resume
+}
 
-# Stopped before the signature, so the finalization the signature queues waits for step 4.
-"${COMPOSE[@]}" stop esign-worker >/dev/null
+verify_artifacts() { "${COMPOSE[@]}" exec -T esign-worker php artisan esign:artifacts:verify; }
 
-log "Signing as the guest, over HTTP"
-python3 ../../../scripts/e2e/drive.py sign --base "$BASE" --ca "$ca" --url "$invitation"
-
-state=$(sql "SELECT state FROM envelopes WHERE public_id='${envelope}'")
-[ "$state" = finalizing ] || { echo "Expected finalizing after the last signature, got '${state}'"; exit 1; }
-[ "$(sql "SELECT COUNT(*) FROM artifacts a JOIN envelopes e ON e.id = a.envelope_id WHERE e.public_id='${envelope}'")" = 0 ] \
-    || { echo "An artifact exists before the worker ran"; exit 1; }
-
-# --- 4. Kill the worker mid-finalization ----------------------------------------------------
-log "Holding the envelope lock and starting the worker"
-"${COMPOSE[@]}" exec -T mysql mysql "${DB_ROOT[@]}" -e \
-    "BEGIN; SELECT id FROM envelopes WHERE public_id='${envelope}' FOR UPDATE; SELECT SLEEP(40); COMMIT;" >/dev/null 2>&1 &
-holder=$!
-sleep 2
-"${COMPOSE[@]}" start esign-worker >/dev/null
-
-blocked=""
-for _ in $(seq 1 60); do
-    waits=$(sql "SELECT COUNT(*) FROM performance_schema.data_lock_waits")
-    reserved=$(sql "SELECT COUNT(*) FROM jobs WHERE reserved_at IS NOT NULL AND payload LIKE '%FinalizeEnvelope%'")
-    if [ "${waits:-0}" -gt 0 ] && [ "${reserved:-0}" -gt 0 ]; then blocked=1; break; fi
-    sleep 0.5
-done
-[ -n "$blocked" ] || { echo "The worker never blocked inside the finalization job"; exit 1; }
-
-log "Killing the worker with SIGKILL while it is inside the job"
-"${COMPOSE[@]}" kill -s SIGKILL esign-worker
-wait "$holder" || true
-
-state=$(sql "SELECT state FROM envelopes WHERE public_id='${envelope}'")
-[ "$state" = finalizing ] || { echo "Expected the envelope still finalizing after the kill, got '${state}'"; exit 1; }
-
-# --- Recovery -----------------------------------------------------------------------------------
-log "Recovering: a fresh worker, then the resume command once the envelope counts as stalled"
-"${COMPOSE[@]}" start esign-worker >/dev/null
-sleep 65
-artisan esign:finalization:resume
-
-finished=""
-for _ in $(seq 1 90); do
-    [ "$(sql "SELECT state FROM envelopes WHERE public_id='${envelope}'")" = completed ] && { finished=1; break; }
-    sleep 1
-done
-[ -n "$finished" ] || { echo "The envelope never completed after recovery"; exit 1; }
-
-executed=$(sql "SELECT COUNT(*) FROM artifacts a JOIN envelopes e ON e.id = a.envelope_id WHERE e.public_id='${envelope}' AND a.kind='executed_pdf'")
-[ "$executed" = 1 ] || { echo "Expected exactly one executed PDF, found ${executed}"; exit 1; }
-
-# --- 5. The sealed PDF, from Garage, through the facade ---------------------------------------
-log "Downloading and verifying the sealed PDF"
-digest=$(sql "SELECT a.sha256 FROM artifacts a JOIN envelopes e ON e.id = a.envelope_id WHERE e.public_id='${envelope}' AND a.kind='executed_pdf'")
-python3 ../../../scripts/e2e/drive.py download --base "$BASE" --ca "$ca" --key "$api_key" \
-    --envelope "$envelope" --sha256 "$digest"
-
-"${COMPOSE[@]}" exec -T esign-worker php artisan esign:artifacts:verify
+e2e_run
 
 log "Compose end-to-end smoke test passed"

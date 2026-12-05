@@ -38,9 +38,28 @@ Every external base image is pinned by multi-arch index digest beside its tag
 re-pointed upstream and a digest cannot. `tests/Unit/Docker/BaseImagePinTest` fails if a `FROM`
 loses its pin. Refresh deliberately: `scripts/refresh-base-image-digests.sh` prints each tag's
 current digest beside the pinned one, and a refresh is a reviewed commit like any other dependency
-bump. The pin covers the base layers only: the `apt-get install` layer still installs whatever the
-distribution's mirrors serve at build time, so the image is pinned in its inputs, not bit-for-bit
-reproducible.
+bump.
+
+The `apt-get install` layer is pinned the same way. The base stage replaces the image's Debian
+sources with one dated [snapshot.debian.org](https://snapshot.debian.org/) timestamp
+(`ARG DEBIAN_SNAPSHOT`, for both `debian` and `debian-security`), so every build of one commit
+installs the same package versions rather than whatever the mirrors serve that day. Snapshot
+`Release` files are past their `Valid-Until` by design, so the layer sets
+`Acquire::Check-Valid-Until=false`; the archive signatures are still verified against the image's
+own Debian keyring. The same test fails if the snapshot pin is lost, and the refresh script prints
+the pinned snapshot beside a suggested new one. Move the snapshot together with the `php` base
+digest, and never to a time before that base image was built (the script prints when it was):
+apt would then have to downgrade libraries the base already carries. A one-off build can try
+another snapshot with `--build-arg DEBIAN_SNAPSHOT=<YYYYMMDDTHHMMSSZ>`. The pin also holds back
+Debian security updates published after the snapshot, so refresh it on the same cadence as the
+other dependencies, and promptly for a Debian security advisory that affects a package the image
+installs.
+
+Pinned inputs are not the same as a bit-for-bit reproducible image: file timestamps and layer
+metadata are not normalised, so two builds of one commit install the same packages and code but
+need not produce the same digest. What a published digest was built from is recorded by its
+provenance attestation (below). The `dev` target also adds the NodeSource apt repository, which
+is not pinned; it never reaches the production image.
 
 ## Published image
 

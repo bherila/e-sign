@@ -609,6 +609,84 @@ jobs:
         env:
           ESIGN_IMAGE: bwh-esign:ci
 
+  cpanel-e2e:
+    name: cPanel end-to-end and restore drill (release bundle, PHP-FPM, cron)
+    needs: changes
+    if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    # Issue #37: the other deployment profile, as docs/operations/cpanel.md installs it. The release
+    # bundle scripts/build-release.sh produces is unpacked under a stand-in hosting account, served by
+    # PHP-FPM behind a TLS front, and worked by the two documented cron lines (`schedule:run` and the
+    # leased `esign:queue:work-bounded`) against MySQL 8.4, with documents on the local disk. It runs
+    # the same scenario as `compose-e2e` (scripts/e2e/scenario.sh): the bounded worker is killed with
+    # SIGKILL inside the finalization job, and cron alone must recover it. Then the backup that
+    # docs/operations/backups.md describes is taken, the instance destroyed, and the restore drill run
+    # in a fresh environment. Both databases live only in the throwaway service container.
+    services:
+      mysql:
+        image: mysql:8.4@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902
+        env:
+          # A throwaway container torn down with the job; the password has no value outside it.
+          MYSQL_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      # SMTP capture: the production mail guard refuses a mailer that cannot deliver.
+      mailpit:
+        image: axllent/mailpit:v1.33.1@sha256:aef2aacc11f075ec0fb6874275ee4a421e688e11a96ebb296134d1735c7761ce
+        ports:
+          - 1025:1025
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          # docs/operations/cpanel.md's prerequisite list, plus what the CLI and FPM share.
+          extensions: dom, curl, libxml, mbstring, zip, pdo, pdo_mysql, bcmath, intl, gd, exif, iconv, openssl, sodium
+          coverage: none
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: pnpm
+
+      # The account's web handler: PHP-FPM of the CLI's own version, and nginx as the TLS vhost.
+      # rsync copies the documents directory in the backup, as docs/operations/backups.md does.
+      - name: Install PHP-FPM and nginx
+        run: |
+          missing=()
+          command -v php-fpm8.5 >/dev/null || missing+=(php8.5-fpm)
+          command -v nginx >/dev/null || missing+=(nginx)
+          command -v rsync >/dev/null || missing+=(rsync)
+          if [ "${#missing[@]}" -gt 0 ]; then
+            sudo apt-get update -q
+            sudo apt-get install -yq --no-install-recommends "${missing[@]}"
+          fi
+          php-fpm8.5 -v
+          nginx -v
+
+      - name: Build the release bundle
+        timeout-minutes: 10
+        run: scripts/build-release.sh e2e
+
+      - name: Run the cPanel end-to-end smoke test and restore drill
+        env:
+          E2E_BUNDLE: dist/bwh-esign-e2e.tar.gz
+          # MySQL's own client tools, run where the server runs: the dump and restore use the
+          # server's mysqldump, and the lock the scenario holds needs root.
+          E2E_MYSQL: docker exec -i ${{ job.services.mysql.id }}
+          E2E_WORK: ${{ runner.temp }}/cpanel-e2e
+        run: scripts/e2e/cpanel-smoke.sh
+
   validation:
     name: Independent seal validation (pyHanko)
     needs: changes
@@ -865,7 +943,7 @@ jobs:
 
   result:
     name: CI result
-    needs: [changes, test, database, auth-manager-integration, licenses, audit, image, compose-e2e, validation, pades-profile]
+    needs: [changes, test, database, auth-manager-integration, licenses, audit, image, compose-e2e, cpanel-e2e, validation, pades-profile]
     if: always()
     runs-on: ubuntu-24.04-arm
     steps:
@@ -893,6 +971,9 @@ jobs:
             exit 1
           fi
           if [[ "${{ needs['compose-e2e'].result }}" == "failure" || "${{ needs['compose-e2e'].result }}" == "cancelled" ]]; then
+            exit 1
+          fi
+          if [[ "${{ needs['cpanel-e2e'].result }}" == "failure" || "${{ needs['cpanel-e2e'].result }}" == "cancelled" ]]; then
             exit 1
           fi
           if [[ "${{ needs.validation.result }}" == "failure" || "${{ needs.validation.result }}" == "cancelled" ]]; then

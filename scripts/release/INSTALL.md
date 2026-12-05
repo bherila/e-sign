@@ -12,7 +12,7 @@ checklist in full. Read it before a production install; what follows is the shor
 
 ## 1. Prerequisites
 
-- PHP 8.4 or newer, **both** the CLI binary and the account's web vhost handler, with:
+- PHP 8.5 or newer, **both** the CLI binary and the account's web vhost handler, with:
   `pdo_mysql`, `mbstring`, `gd`, `zip`, `intl`, `bcmath`, `openssl`, `exif`.
 - MySQL 8 or MariaDB 10.6+, a dedicated database and user for this instance.
 - `public/` as the document root. Everything else (`app/`, `config/`, `storage/`, `.env`,
@@ -69,9 +69,13 @@ Two lines, edited into a **file** and installed with `crontab <file>` — never
 account if anything about that pipeline goes wrong:
 
 ```cron
-* * * * * cd /home/USER/bwh-esign && php artisan schedule:run >> /dev/null 2>&1
-* * * * * cd /home/USER/bwh-esign && php artisan esign:queue:work-bounded >> /dev/null 2>&1
+* * * * * cd /home/USER/bwh-esign && /path/to/php -d memory_limit=1G artisan schedule:run > /dev/null 2>&1 # JOB:bwh-esign-scheduler
+* * * * * cd /home/USER/bwh-esign && /path/to/php -d memory_limit=1G artisan esign:queue:work-bounded > /dev/null 2>&1 # JOB:bwh-esign-queue-worker
 ```
+
+Each line carries its own memory limit, because no ini file next to the application reaches the
+CLI. `/path/to/php` is the full path of the PHP 8.5 CLI; the first `php` on a cPanel account's
+path is often an older version.
 
 ## 8. Smoke test
 
