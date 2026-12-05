@@ -14,6 +14,7 @@ controllers translate shapes, they never hold state or rules.
 | `Signing` | envelopes, recipients, signing sessions, consent, submitted values, immutable attestations, ordering and transition guards |
 | `Evidence` | audit events, digests, rendering and sealing, staged artifact publication, evidence export, retention and legal hold |
 | `Delivery` | mail outbox, webhook outbox, retries, attempt logs, operational health |
+| `Contracts` | contracts and their instruments (the executed documents in an agreement's history), recording every completed envelope as a contract, the contract-level legal hold, and the retention anchor Evidence asks about — [docs/contracts/README.md](contracts/README.md) |
 | `Integration` | native API, Firma facade and capability matrix, import and migration adapters |
 
 The dependency direction is fixed: `Integration` consumes the other modules and none of them
@@ -22,6 +23,12 @@ that reaches into one — including through a `{@see}` in a docblock, which reso
 same `use` statement — puts a policy where the adapter can define it. That is the shape "one
 state machine" exists to prevent, and `tests/Unit/Preparation/ModuleDirectionTest.php` pins it
 for every module rather than for the file that last broke it.
+
+`Contracts` sits above the modules that make an agreement and below `Integration`: it reads
+Signing's completed envelopes and writes Evidence's audit trail, and no module below it names
+it. It learns of a completion through Signing's `EnvelopeEventSink` port, composed in by its
+service provider, and answers Evidence's retention questions through the `RetentionAnchors`
+port that Evidence declares and Contracts implements. The same test pins that direction.
 
 `Identity` also holds the append-only `esign_audit_events` store, because provisioning is
 the first thing that happens on a new instance and it happens before there is anything to

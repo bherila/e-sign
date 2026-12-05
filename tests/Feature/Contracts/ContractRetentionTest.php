@@ -1,0 +1,240 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Feature\Contracts;
+
+use App\Domain\Contracts\ContractLegalHold;
+use App\Domain\Contracts\Models\Contract;
+use App\Domain\Evidence\Retention\BlobPurger;
+use App\Domain\Evidence\Retention\Exceptions\LegalHoldActive;
+use App\Domain\Evidence\Retention\Exceptions\RetentionRefused;
+use App\Domain\Evidence\Retention\LegalHold;
+use App\Domain\Evidence\Retention\RecipientEraser;
+use App\Domain\Evidence\Retention\RetentionPolicy;
+use App\Domain\Evidence\Retention\RetentionSweeper;
+use App\Domain\Identity\Audit\AuditActor;
+use App\Domain\Identity\Audit\AuditEvent;
+use App\Domain\Signing\Models\Envelope;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Tests\Support\ContractScenario;
+use Tests\Support\RetentionScenario;
+use Tests\Support\SigningScenario;
+use Tests\TestCase;
+
+/**
+ * Retention for executed agreements that belong to a contract (docs/operations/retention.md).
+ *
+ * The window counts from the contract's end, not from the envelope's completion; a contract that
+ * has not ended keeps every instrument's envelope; a hold on the contract covers them all; and an
+ * envelope that belongs to no contract is swept exactly as before.
+ */
+final class ContractRetentionTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private SigningScenario $scenario;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        config(['esign.retention.executed_documents_days' => 365]);
+        $this->scenario = SigningScenario::create();
+    }
+
+    public function test_an_old_executed_envelope_of_an_active_contract_is_never_a_candidate(): void
+    {
+        $envelope = $this->completedDaysAgo(4_000);
+        ContractScenario::contractFor($envelope);
+
+        $plan = $this->sweeper()->plan($this->policy());
+
+        $this->assertSame([], $plan->executedEnvelopes);
+        $this->assertSame(1, $plan->anchoredEnvelopesRetained);
+        $this->assertSame(0, $plan->heldEnvelopesExcluded);
+
+        $outcome = $this->sweeper()->apply($plan, $this->policy(), AuditActor::console('test'));
+
+        $this->assertSame(0, $outcome->executedEnvelopesSoftDeleted);
+        $this->assertNotNull(Envelope::query()->find($envelope->getKey()));
+    }
+
+    public function test_an_envelope_without_a_contract_is_swept_as_before(): void
+    {
+        $standalone = $this->completedDaysAgo(400);
+        $recent = $this->completedDaysAgo(100);
+
+        $plan = $this->sweeper()->plan($this->policy());
+
+        $this->assertSame([$standalone->public_id], array_column($plan->executedEnvelopes, 'public_id'));
+        $this->assertSame(0, $plan->anchoredEnvelopesRetained);
+
+        $this->sweeper()->apply($plan, $this->policy(), AuditActor::console('test'));
+
+        $this->assertNull(Envelope::query()->find($standalone->getKey()));
+        $this->assertNotNull(Envelope::query()->find($recent->getKey()));
+    }
+
+    public function test_the_window_counts_from_the_contracts_end(): void
+    {
+        $endedLongAgo = $this->completedDaysAgo(4_000);
+        $this->endContract(ContractScenario::contractFor($endedLongAgo), 400);
+
+        $endedRecently = $this->completedDaysAgo(4_000);
+        $this->endContract(ContractScenario::contractFor($endedRecently), 100);
+
+        $plan = $this->sweeper()->plan($this->policy());
+
+        $this->assertSame([$endedLongAgo->public_id], array_column($plan->executedEnvelopes, 'public_id'));
+        $this->assertSame(1, $plan->anchoredEnvelopesRetained);
+
+        $this->sweeper()->apply($plan, $this->policy(), AuditActor::console('test'));
+
+        $this->assertNull(Envelope::query()->find($endedLongAgo->getKey()));
+        $this->assertNotNull(Envelope::query()->find($endedRecently->getKey()));
+    }
+
+    public function test_a_hold_on_the_contract_protects_its_envelope_even_after_the_contract_ended(): void
+    {
+        $envelope = $this->completedDaysAgo(4_000);
+        $contract = ContractScenario::contractFor($envelope);
+        $this->endContract($contract, 4_000);
+
+        app(ContractLegalHold::class)->place($contract->refresh(), 'Dispute pending', AuditActor::console('test'));
+
+        $plan = $this->sweeper()->plan($this->policy());
+
+        $this->assertSame([], $plan->executedEnvelopes);
+        $this->assertSame(1, $plan->heldEnvelopesExcluded);
+        $this->assertTrue(app(LegalHold::class)->isHeld($envelope));
+
+        $this->sweeper()->apply($plan, $this->policy(), AuditActor::console('test'));
+        $this->assertNotNull(Envelope::query()->find($envelope->getKey()));
+    }
+
+    public function test_a_hold_on_the_contract_refuses_a_privacy_erasure_of_its_parties(): void
+    {
+        $envelope = $this->completedDaysAgo(10);
+        $contract = ContractScenario::contractFor($envelope);
+        app(ContractLegalHold::class)->place($contract, 'Preservation notice', AuditActor::console('test'));
+
+        $recipient = $envelope->recipients()->firstOrFail();
+
+        try {
+            app(RecipientEraser::class)->erase($recipient, 'Erasure request', AuditActor::console('test'));
+            $this->fail('An erasure on an envelope of a held contract should be refused.');
+        } catch (LegalHoldActive $refusal) {
+            $this->assertStringContainsString($contract->public_id, $refusal->getMessage());
+        }
+    }
+
+    public function test_a_hold_on_the_contract_stops_the_blob_purge_of_an_envelope_already_removed(): void
+    {
+        $envelope = $this->completedDaysAgo(4_000);
+        $contract = ContractScenario::contractFor($envelope);
+        $envelope->delete();
+        RetentionScenario::softDeletedDaysAgo($envelope, 90);
+
+        app(ContractLegalHold::class)->place($contract, 'Notice arrived during the grace period', AuditActor::console('test'));
+
+        $purger = app(BlobPurger::class);
+        $plan = $purger->plan($this->policy());
+
+        $this->assertTrue($plan[0]['held']);
+        $this->assertSame(1, $purger->purge($plan, AuditActor::console('test'))['held_skipped']);
+    }
+
+    /** Rule 5: a contract can start naming the envelope between the plan and the deletion. */
+    public function test_a_contract_recorded_after_the_plan_was_made_still_protects_the_envelope(): void
+    {
+        $envelope = $this->completedDaysAgo(4_000);
+        $plan = $this->sweeper()->plan($this->policy());
+        $this->assertCount(1, $plan->executedEnvelopes);
+
+        $contract = ContractScenario::contractFor($envelope);
+        $outcome = $this->sweeper()->apply($plan, $this->policy(), AuditActor::console('test'));
+
+        $this->assertSame(0, $outcome->executedEnvelopesSoftDeleted);
+        $this->assertStringContainsString($contract->public_id, implode("\n", $outcome->skipped));
+        $this->assertNotNull(Envelope::query()->find($envelope->getKey()));
+    }
+
+    public function test_the_hold_is_placed_and_released_with_a_reason_and_an_audit_event(): void
+    {
+        $contract = ContractScenario::contractFor($this->completedDaysAgo(10));
+
+        $this->artisan('esign:contracts:hold', ['action' => 'place', 'contract' => $contract->public_id])
+            ->assertFailed();
+
+        $this->artisan('esign:contracts:hold', ['action' => 'place', 'contract' => $contract->public_id, '--reason' => 'Dispute'])
+            ->assertSuccessful();
+        $this->assertNotNull($contract->refresh()->legal_hold_at);
+        $this->assertSame('Dispute', $contract->legal_hold_reason);
+
+        $this->expectPlacingTwiceToBeRefused($contract);
+
+        $this->artisan('esign:contracts:hold', ['action' => 'release', 'contract' => $contract->public_id, '--reason' => 'Settled'])
+            ->assertSuccessful();
+        $this->assertNull($contract->refresh()->legal_hold_at);
+
+        $this->assertSame(1, AuditEvent::query()->where('action', ContractLegalHold::PLACED)->count());
+        $released = AuditEvent::query()->where('action', ContractLegalHold::RELEASED)->sole();
+        $this->assertSame('Dispute', $released->payload['held_reason'] ?? null);
+    }
+
+    public function test_an_envelope_held_through_its_contract_cannot_be_released_on_its_own(): void
+    {
+        $envelope = $this->completedDaysAgo(10);
+        $contract = ContractScenario::contractFor($envelope);
+        app(ContractLegalHold::class)->place($contract, 'Dispute', AuditActor::console('test'));
+
+        $legalHold = app(LegalHold::class);
+        $this->assertTrue($legalHold->isHeld($envelope->refresh()));
+
+        try {
+            $legalHold->release($envelope, 'Wrong place', AuditActor::console('test'));
+            $this->fail('Releasing an envelope whose hold is its contract\'s should be refused.');
+        } catch (RetentionRefused $refusal) {
+            $this->assertStringContainsString($contract->public_id, $refusal->getMessage());
+        }
+
+        $this->assertNotNull($contract->refresh()->legal_hold_at);
+    }
+
+    private function expectPlacingTwiceToBeRefused(Contract $contract): void
+    {
+        try {
+            app(ContractLegalHold::class)->place($contract, 'Again', AuditActor::console('test'));
+            $this->fail('A second hold should be refused.');
+        } catch (RetentionRefused $refusal) {
+            $this->assertStringContainsString($contract->public_id, $refusal->getMessage());
+        }
+    }
+
+    private function completedDaysAgo(int $days): Envelope
+    {
+        $envelope = ContractScenario::completed($this->scenario);
+        RetentionScenario::completedDaysAgo($envelope, $days);
+
+        return $envelope->refresh();
+    }
+
+    private function endContract(Contract $contract, int $daysAgo): void
+    {
+        DB::table('contracts')->where('id', $contract->getKey())->update([
+            'ended_at' => RetentionScenario::daysAgo($daysAgo)->toDateTimeString(),
+        ]);
+    }
+
+    private function sweeper(): RetentionSweeper
+    {
+        return app(RetentionSweeper::class);
+    }
+
+    private function policy(): RetentionPolicy
+    {
+        return RetentionPolicy::fromConfig(config());
+    }
+}

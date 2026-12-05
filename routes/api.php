@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Http\Controllers\Api\V1\ContractController;
 use App\Http\Controllers\Api\V1\EnvelopeArtifactController;
 use App\Http\Controllers\Api\V1\EnvelopeController;
 use App\Http\Controllers\Api\V1\EnvelopeEventController;
@@ -148,6 +149,21 @@ Route::prefix('v1')
                     Route::post('/{envelope}/cancel', [EnvelopeController::class, 'cancel'])->name('cancel');
                 });
             });
+
+            /*
+             * Contracts: read-only. A contract is created by an envelope completing and its
+             * status is derived, so there is nothing for a caller to write yet. A scope of its
+             * own rather than `envelopes:read`: an integration that tracks agreements in flight
+             * is not thereby entitled to the workspace's contract register.
+             */
+            Route::middleware('require-scope:contracts:read')
+                ->prefix('contracts')
+                ->name('contracts.')
+                ->whereUlid('contract')
+                ->group(function (): void {
+                    Route::get('/', [ContractController::class, 'index'])->name('index');
+                    Route::get('/{contract}', [ContractController::class, 'show'])->name('show');
+                });
 
             /*
              * Webhook administration. A scope of its own, not implied by any envelope scope:

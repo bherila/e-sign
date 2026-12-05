@@ -1,5 +1,6 @@
 <?php
 
+use App\Domain\Contracts\Console\BackfillContractsCommand;
 use App\Domain\Delivery\Events\Console\ExpireCommand;
 use App\Domain\Delivery\Events\Console\RemindCommand;
 use App\Domain\Delivery\Health\SchedulerHeartbeat;
@@ -109,6 +110,21 @@ Schedule::command(ResumeCommand::class)
     ->everyFiveMinutes()
     ->withoutOverlapping()
     ->name('finalization:resume');
+
+/*
+ * The safety net under the contract trigger (docs/contracts/README.md).
+ *
+ * `App\Domain\Contracts\ContractRecordingTrigger` queues one job per completion, after the
+ * commit, and swallows a queue that refuses it so a completion is never held back by its
+ * contract. This pass records a contract for every completed envelope that still has none —
+ * a lost or refused job, and, on the first run after deploying the module, every envelope that
+ * completed before it existed. Idempotent, so hourly costs one indexed query when there is
+ * nothing to do.
+ */
+Schedule::command(BackfillContractsCommand::class)
+    ->hourly()
+    ->withoutOverlapping()
+    ->name('contracts:backfill');
 
 /*
  * Seal readiness, re-checked on the worker (issue #37). Only where the key is mounted into the

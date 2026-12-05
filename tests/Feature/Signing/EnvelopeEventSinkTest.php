@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Signing;
 
+use App\Domain\Contracts\ContractRecordingTrigger;
 use App\Domain\Delivery\Events\CompositeEnvelopeEventSink;
 use App\Domain\Delivery\Events\DeliveryEnvelopeEventSink;
 use App\Domain\Delivery\Webhooks\WebhookEventName;
@@ -43,11 +44,12 @@ class EnvelopeEventSinkTest extends TestCase
         // as a delivery leaves no local history the moment an endpoint is disabled.
         $this->assertInstanceOf(CompositeEnvelopeEventSink::class, $sink);
 
-        // FinalizationTrigger is last, and it is the only member that is not a database
-        // write: it defers its dispatch to after the commit, so a throw from either sink in
-        // front of it aborts the transition before anything has been queued (issue #94).
+        // The two triggers come last, and they are the only members that are not database
+        // writes: each defers its dispatch to after the commit, so a throw from either sink in
+        // front of them aborts the transition before anything has been queued (issue #94). The
+        // contract trigger cannot throw at all (docs/contracts/README.md).
         $this->assertSame(
-            [AuditEnvelopeEventSink::class, DeliveryEnvelopeEventSink::class, FinalizationTrigger::class],
+            [AuditEnvelopeEventSink::class, DeliveryEnvelopeEventSink::class, FinalizationTrigger::class, ContractRecordingTrigger::class],
             array_map(static fn (EnvelopeEventSink $member): string => $member::class, $sink->sinks()),
         );
     }

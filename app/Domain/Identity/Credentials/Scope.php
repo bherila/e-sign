@@ -27,6 +27,7 @@ enum Scope: string
     case EnvelopesWrite = 'envelopes:write';
     case TemplatesRead = 'templates:read';
     case TemplatesWrite = 'templates:write';
+    case ContractsRead = 'contracts:read';
     case WebhooksManage = 'webhooks:manage';
     case CompatFirmaV1 = 'compat:firma-v1';
 
@@ -37,6 +38,7 @@ enum Scope: string
             self::EnvelopesWrite => 'Create, send, patch, and cancel envelopes',
             self::TemplatesRead => 'Read templates and template versions',
             self::TemplatesWrite => 'Create and version templates',
+            self::ContractsRead => 'Read contracts and their instruments',
             self::WebhooksManage => 'Administer webhook endpoints and inspect deliveries',
             self::CompatFirmaV1 => 'Call the Firma-compatible facade (profile firma-compat-v1)',
         };

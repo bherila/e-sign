@@ -190,6 +190,14 @@ final class RunRetentionCommand extends Command
             ));
         }
 
+        if ($plan->anchoredEnvelopesRetained > 0) {
+            $this->line(sprintf(
+                '%d executed envelope(s) are past the window by completion date and are kept because '
+                .'their contract has not ended, or ended inside the window.',
+                $plan->anchoredEnvelopesRetained,
+            ));
+        }
+
         $this->newLine();
     }
 }

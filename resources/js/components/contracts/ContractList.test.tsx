@@ -1,0 +1,86 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+
+import ContractList, { type ContractListPage } from './ContractList';
+
+function page(overrides: Partial<ContractListPage> = {}): ContractListPage {
+  return {
+    workspace: { publicId: 'W', name: 'Synthetic Workspace' },
+    listUrl: '/w/contracts',
+    detailUrlTemplate: '/w/contracts/__ID__',
+    statuses: [{ value: 'active', label: 'Active' }],
+    ...overrides,
+  };
+}
+
+const ROW = {
+  id: 'C1',
+  title: 'Synthetic supply agreement',
+  reference: 'SYN-001',
+  status: 'active',
+  counterparties: [
+    { name: 'Sam Seller', email: 'sam@seller.example.test' },
+    { name: null, email: 'buyer@buyer.example.test' },
+  ],
+  flags: [],
+  ended_at: null,
+  legal_hold: false,
+  created_at: '2026-11-03T01:00:00Z',
+  updated_at: '2026-11-03T01:00:00Z',
+  instrument_count: 1,
+};
+
+function respondWith(data: unknown[]): jest.Mock {
+  const fetchMock = jest.fn(async () => ({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify({ data, meta: { next_cursor: null } }),
+  }));
+  globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch;
+
+  return fetchMock;
+}
+
+function requestedUrls(fetchMock: jest.Mock): string[] {
+  return fetchMock.mock.calls.map((call: unknown[]) => String(call[0]));
+}
+
+describe('ContractList', () => {
+  it('lists each contract with its counterparties, reference and status, linked to its page', async () => {
+    respondWith([ROW]);
+
+    render(<ContractList page={page()} />);
+
+    const link = await screen.findByRole('link', { name: 'Synthetic supply agreement' });
+    expect(link).toHaveAttribute('href', '/w/contracts/C1');
+    expect(screen.getByText('Sam Seller, buyer@buyer.example.test · Ref. SYN-001')).toBeInTheDocument();
+    // The chip and the row's badge both say it; the badge is the one inside the list.
+    expect(within(screen.getByRole('list')).getByText('Active')).toBeInTheDocument();
+    expect(screen.getByText(/1 document/)).toBeInTheDocument();
+  });
+
+  it('says so when there are no contracts yet', async () => {
+    respondWith([]);
+
+    render(<ContractList page={page()} />);
+
+    await waitFor(() => expect(screen.getByText('No contracts yet.')).toBeInTheDocument());
+  });
+
+  it('sends the status, counterparty and reference filters to the server', async () => {
+    const fetchMock = respondWith([]);
+
+    render(<ContractList page={page()} />);
+    await waitFor(() => expect(screen.getByText('No contracts yet.')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Active' }));
+    fireEvent.change(screen.getByLabelText('Counterparty'), { target: { value: 'seller' } });
+    fireEvent.change(screen.getByLabelText('Reference'), { target: { value: 'SYN-001' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+
+    await waitFor(() =>
+      expect(requestedUrls(fetchMock)).toContain('/w/contracts?status=active&counterparty=seller&reference=SYN-001'),
+    );
+    expect(screen.getByRole('button', { name: 'Active' })).toHaveAttribute('aria-pressed', 'true');
+    await waitFor(() => expect(screen.getByText('No contracts match these filters.')).toBeInTheDocument());
+  });
+});

@@ -121,7 +121,8 @@ final readonly class BlobPurger
                 'envelope_id' => (int) $envelope->id,
                 'envelope' => (string) $envelope->public_id,
                 'deleted_at' => $envelope->deleted_at === null ? null : (string) $envelope->deleted_at,
-                'held' => $envelope->legal_hold_at !== null,
+                'held' => $envelope->legal_hold_at !== null
+                    || $this->legalHold->anchorHold((int) $envelope->id) !== null,
                 'objects' => $objects,
             ];
         }

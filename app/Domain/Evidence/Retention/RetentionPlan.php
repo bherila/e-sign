@@ -38,6 +38,10 @@ final readonly class RetentionPlan
      *                                      passed over held agreements looks exactly like one
      *                                      that deleted them.
      * @param  bool  $authLogTablePresent  False when auth-laravel's table is not installed.
+     * @param  int  $anchoredEnvelopesRetained  Executed envelopes past the window by their own
+     *                                          completion that a contract still keeps: it has
+     *                                          not ended, or ended inside the window. Reported
+     *                                          for the same reason held envelopes are.
      */
     public function __construct(
         public int $authLogRows,
@@ -47,6 +51,7 @@ final readonly class RetentionPlan
         public bool $executedPolicyConfigured,
         public int $heldEnvelopesExcluded,
         public bool $authLogTablePresent,
+        public int $anchoredEnvelopesRetained = 0,
     ) {}
 
     public function isEmpty(): bool

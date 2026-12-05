@@ -107,13 +107,14 @@ restore drill, against a release bundle (its header lists what it needs).
 
 | Path | Purpose |
 |---|---|
-| `app/Domain/` | Module boundaries: Identity, Preparation, Signing, Evidence, Delivery, Integration. One signing state machine, shared by UI, native API, and the Firma facade. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). |
+| `app/Domain/` | Module boundaries: Identity, Preparation, Signing, Evidence, Delivery, Contracts, Integration. One signing state machine, shared by UI, native API, and the Firma facade. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). |
 | `docs/HANDOFF.md` | The implementation specification: data model, invariants, native JSON schema, compatibility contract, security policy, deployment profiles, release gates. |
 | `docs/BRIEF.md` | The project brief that motivated the specification. |
 | `docs/assurance.md` | What the product claims and does not: the seal's profile, self-issued-certificate consequences, no eIDAS advanced/qualified claim, no WORM or storage-enforced legal hold, residual threats, the evidence bundle's digests, and the validators used with their stated limits. |
 | `docs/security/` | [`review-2026-09.md`](docs/security/review-2026-09.md) is the adversarial security review with each finding's severity, reproduction, and fix or accepted residual. [`release-gates.md`](docs/security/release-gates.md) maps every release gate in `docs/HANDOFF.md` section 14 to the test or CI job that proves it, or an explicit "not yet proven". |
 | `docs/adr/` | Architecture decision records. |
 | `docs/preparation/`, `docs/signing/`, `docs/evidence/`, `docs/delivery/` | How each module works: documents, document sets, templates, the field schema and coordinate space, anchors, the editor; the state machine, guest access and embedded events; finalization and sealing; mail, webhooks and the envelope event catalog. |
+| `docs/contracts/` | [`README.md`](docs/contracts/README.md): contracts and their instruments — what a contract is, how every completed envelope becomes one, the backfill to run on deploy, the contract-level legal hold, and how retention counts from a contract's end. |
 | `docs/compatibility/` | [`firma-capability-matrix.md`](docs/compatibility/firma-capability-matrix.md): every in-profile Firma route, member and behaviour, its status (supported, intentionally different, unsupported) and the test that proves it. |
 | `docs/ux/` | Design canvases (HTML) for the signing, admin and sender flows. |
 | `docs/api/` | The HTTP surfaces. [`native-v1.md`](docs/api/native-v1.md) documents `/api/v1`: authentication, scopes, idempotency, pagination, errors, and the endpoint table. The OpenAPI 3.1 document is committed at [`resources/api/openapi-v1.json`](resources/api/openapi-v1.json) and served at `GET /api/v1/openapi.json`. [`firma-compat-v1.md`](docs/api/firma-compat-v1.md) documents the compatibility facade at `/functions/v1/signing-request-api`: the raw-key header, the percent coordinate convention, the three status representations, the download URL semantics, every intentional difference, and what is deliberately not impersonated. |

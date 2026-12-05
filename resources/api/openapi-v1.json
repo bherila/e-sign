@@ -43,6 +43,10 @@
       "description": "The pull half of the webhook feed."
     },
     {
+      "name": "Contracts",
+      "description": "Executed agreements and their history of amendments, renewals and notices."
+    },
+    {
       "name": "Webhooks",
       "description": "Endpoint administration."
     },
@@ -1565,6 +1569,208 @@
         }
       }
     },
+    "/contracts": {
+      "get": {
+        "tags": [
+          "Contracts"
+        ],
+        "operationId": "listContracts",
+        "summary": "Contracts in this workspace, newest first.",
+        "description": "A contract is the agreement a completed envelope executed, followed through its later documents (amendments, renewals, notices). Every completed envelope becomes a contract with an `original` instrument shortly after completion; nothing here creates one. Cursor-paginated. The list carries `instrument_count` in place of the history; `GET /contracts/{contract}` adds it.",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Opaque cursor from a previous response's `meta.next_cursor`. Omit for the first page. A value this API did not issue is `422 invalid_cursor`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size. Clamped to 100 rather than rejected, because a client asking for more wants as many as it can have.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 25
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated contract statuses, for example `active`. An unknown status is `422 validation_failed`, naming the ones that exist.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "reference",
+            "in": "query",
+            "required": false,
+            "description": "The workspace's own reference for the contract, matched exactly.",
+            "schema": {
+              "type": "string",
+              "maxLength": 191
+            }
+          },
+          {
+            "name": "counterparty",
+            "in": "query",
+            "required": false,
+            "description": "Case-insensitive plain substring matched against every counterparty's name and address. At most 100 characters.",
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of contracts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Contract"
+                      }
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/PageMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The cursor is not one this API issued (`invalid_cursor`), or a filter is not valid (`validation_failed`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that is unknown, revoked, or expired. `error.code` is `invalid_credential`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential is valid but was not granted the scope this endpoint requires. `error.code` is `insufficient_scope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An unexpected failure. The body carries no stack trace, no file path, and no SQL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/contracts/{contract}": {
+      "get": {
+        "tags": [
+          "Contracts"
+        ],
+        "operationId": "getContract",
+        "summary": "One contract with its instruments, in order.",
+        "description": "`instruments` lists every executed document in the contract's history, by `sequence`. An instrument signed here names its envelope in `envelope_id`; read it with `GET /envelopes/{envelope}`.",
+        "parameters": [
+          {
+            "name": "contract",
+            "in": "path",
+            "required": true,
+            "description": "The contract's public id (ULID).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The contract.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No contract with that id exists in this credential's workspace. Another tenant's id is indistinguishable from one that does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that is unknown, revoked, or expired. `error.code` is `invalid_credential`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential is valid but was not granted the scope this endpoint requires. `error.code` is `insufficient_scope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An unexpected failure. The body carries no stack trace, no file path, and no SQL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/webhooks/endpoints": {
       "get": {
         "tags": [
@@ -2169,6 +2375,7 @@
                 "envelopes:write",
                 "templates:read",
                 "templates:write",
+                "contracts:read",
                 "webhooks:manage",
                 "compat:firma-v1"
               ]
@@ -3147,6 +3354,232 @@
             "items": {
               "$ref": "#/components/schemas/Recipient"
             }
+          }
+        }
+      },
+      "Contract": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "status",
+          "counterparties",
+          "flags",
+          "legal_hold",
+          "instrument_count"
+        ],
+        "description": "A contract. `status` is derived from its history, never set directly.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "reference": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The workspace's own reference for the contract, unique within it. Null until one is set."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active"
+            ],
+            "description": "More statuses arrive as the contract history learns about renewals and terminations; treat an unknown value as `active`."
+          },
+          "counterparties": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "email": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "description": "The parties on the other side, from the signers of the original document."
+          },
+          "flags": {
+            "type": "array",
+            "description": "What about the history needs a person's attention. Empty for a contract signed here.",
+            "items": {
+              "type": "object",
+              "required": [
+                "flag"
+              ],
+              "properties": {
+                "flag": {
+                  "type": "string",
+                  "enum": [
+                    "original_not_on_file",
+                    "history_needs_review"
+                  ]
+                },
+                "reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "raised_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                }
+              }
+            }
+          },
+          "ended_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the contract ended. Null while it is in force; the retention window for its documents counts from here."
+          },
+          "legal_hold": {
+            "type": "boolean",
+            "description": "Whether a legal hold covers the contract and every document in it."
+          },
+          "instrument_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "ContractDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Contract"
+          },
+          {
+            "type": "object",
+            "required": [
+              "instruments"
+            ],
+            "properties": {
+              "instruments": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ContractInstrument"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ContractInstrument": {
+        "type": "object",
+        "required": [
+          "id",
+          "sequence",
+          "kind",
+          "restates",
+          "source",
+          "attached_at",
+          "attached_by"
+        ],
+        "description": "One executed document in a contract's history, and where it came from.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "sequence": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Its place in the history, from 1."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "original",
+              "amendment",
+              "renewal",
+              "termination",
+              "non_renewal_notice",
+              "notice",
+              "other"
+            ]
+          },
+          "restates": {
+            "type": "boolean",
+            "description": "Whether this document restates the whole agreement rather than changing part of it."
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "envelope",
+              "imported"
+            ],
+            "description": "`envelope`: signed here. `imported`: executed elsewhere and added to the history."
+          },
+          "envelope_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The envelope that executed it, when `source` is `envelope`."
+          },
+          "executed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "effective_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "attached_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "attached_by": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string"
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "description": "The kind of actor that attached it and a label for display. Never an internal user id."
           }
         }
       }

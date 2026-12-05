@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Evidence\Retention;
 
+use App\Domain\Evidence\Contracts\RetentionAnchors;
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditRecorder;
 use App\Domain\Preparation\Documents\DocumentBlobStore;
@@ -61,6 +62,11 @@ use stdClass;
  * never touched — the model refuses updates and deletes — so what survives is the record
  * that an agreement existed, its digests, and which seal material signed it. What is
  * destroyed is the document, not the evidence that there was one.
+ *
+ * An executed envelope that belongs to a contract is anchored ({@see RetentionAnchors}): it is
+ * never a candidate while the contract has not ended, its window counts from the contract's
+ * end rather than from its own completion, and a legal hold on the contract excludes it like
+ * one on the envelope. Envelopes that belong to no contract are selected exactly as before.
  */
 final readonly class RetentionSweeper
 {
@@ -85,6 +91,7 @@ final readonly class RetentionSweeper
         private AuditRecorder $audit,
         private LegalHold $legalHold,
         private DocumentBlobStore $documents,
+        private RetentionAnchors $anchors,
     ) {}
 
     /**
@@ -97,11 +104,12 @@ final readonly class RetentionSweeper
     {
         $now ??= CarbonImmutable::now();
         $held = 0;
+        $anchored = 0;
 
         [$authLogRows, $authLogTablePresent] = $this->planAuthLogs($policy, $now);
         $abandoned = $this->planAbandonedEnvelopes($policy, $now, $held);
         $documents = $this->planUnreferencedDocuments($policy, $now);
-        $executed = $this->planExecutedEnvelopes($policy, $now, $held);
+        $executed = $this->planExecutedEnvelopes($policy, $now, $held, $anchored);
 
         return new RetentionPlan(
             authLogRows: $authLogRows,
@@ -111,6 +119,7 @@ final readonly class RetentionSweeper
             executedPolicyConfigured: $policy->deletesExecutedDocuments(),
             heldEnvelopesExcluded: $held,
             authLogTablePresent: $authLogTablePresent,
+            anchoredEnvelopesRetained: $anchored,
         );
     }
 
@@ -129,7 +138,7 @@ final readonly class RetentionSweeper
         $authLogsDeleted = $this->applyAuthLogs($plan, $policy, $actor, $now);
         $abandonedEnvelopes = $this->applyAbandonedEnvelopes($plan, $skipped);
         [$documentsDeleted, $objectsDeleted, $objectsFailed] = $this->applyUnreferencedDocuments($plan, $skipped);
-        $executed = $this->applyExecutedEnvelopes($plan, $actor, $skipped);
+        $executed = $this->applyExecutedEnvelopes($plan, $policy, $actor, $now, $skipped);
 
         if ($abandonedEnvelopes > 0 || $documentsDeleted > 0) {
             $this->audit->record($actor, self::ABANDONED_DELETED, null, [
@@ -283,10 +292,12 @@ final readonly class RetentionSweeper
     }
 
     /**
-     * @param  int  $held  Incremented by the number of held envelopes this pass excluded.
+     * @param  int  $held  Incremented by the number of held envelopes this pass excluded,
+     *                     whether the hold is the envelope's own or its contract's.
+     * @param  int  $anchored  Incremented by the number of unheld envelopes a contract keeps.
      * @return list<array{id: int, public_id: string, workspace_id: int, title: string, completed_at: string|null, artifacts: list<array{public_id: string, kind: string, sha256: string, bytes: int}>}>
      */
-    private function planExecutedEnvelopes(RetentionPolicy $policy, CarbonImmutable $now, int &$held): array
+    private function planExecutedEnvelopes(RetentionPolicy $policy, CarbonImmutable $now, int &$held, int &$anchored): array
     {
         $cutoff = $policy->executedDocumentsCutoff($now);
 
@@ -296,12 +307,19 @@ final readonly class RetentionSweeper
             return [];
         }
 
-        $held += $this->executedCandidates($cutoff)->whereNotNull('legal_hold_at')->count();
+        $ownHolds = $this->executedCandidates($cutoff)->whereNotNull('legal_hold_at')->count();
+        $unheld = $this->executedCandidates($cutoff)->whereNull('legal_hold_at')->count();
+        $anchorHolds = $this->anchors->whereHeld($this->executedCandidates($cutoff)->whereNull('legal_hold_at'))->count();
 
-        $rows = $this->executedCandidates($cutoff)
-            ->whereNull('legal_hold_at')
+        // Released means: no contract keeps it past the cutoff and no contract holds it. An
+        // envelope that belongs to no contract is released by definition, so this is the
+        // pre-contract query for every such envelope.
+        $rows = $this->anchors->whereReleased($this->executedCandidates($cutoff)->whereNull('legal_hold_at'), $cutoff)
             ->orderBy('id')
             ->get(['id', 'public_id', 'workspace_id', 'title', 'completed_at']);
+
+        $held += $ownHolds + $anchorHolds;
+        $anchored += max(0, $unheld - $anchorHolds - $rows->count());
 
         if ($rows->isEmpty()) {
             return [];
@@ -522,9 +540,16 @@ final readonly class RetentionSweeper
     /**
      * @param  list<string>  $skipped
      */
-    private function applyExecutedEnvelopes(RetentionPlan $plan, AuditActor $actor, array &$skipped): int
-    {
-        if (! $plan->executedPolicyConfigured) {
+    private function applyExecutedEnvelopes(
+        RetentionPlan $plan,
+        RetentionPolicy $policy,
+        AuditActor $actor,
+        CarbonImmutable $now,
+        array &$skipped,
+    ): int {
+        $cutoff = $policy->executedDocumentsCutoff($now);
+
+        if (! $plan->executedPolicyConfigured || $cutoff === null) {
             return 0;
         }
 
@@ -551,6 +576,16 @@ final readonly class RetentionSweeper
                     'executed envelope %s: it is no longer completed',
                     $planned['public_id'],
                 );
+
+                continue;
+            }
+
+            // A contract can start naming the envelope, or have its end moved, between the
+            // plan and this row.
+            $retainedBecause = $this->anchors->retentionReason((int) $envelope->getKey(), $cutoff);
+
+            if ($retainedBecause !== null) {
+                $skipped[] = sprintf('executed envelope %s: %s', $planned['public_id'], $retainedBecause);
 
                 continue;
             }
