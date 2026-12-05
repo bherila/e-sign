@@ -26,8 +26,10 @@ backups to answer a support question should not thereby be able to sign agreemen
 
 ```bash
 # 1. Database. Consistent, transactional, and with routines/triggers if you added any.
+#    Name the database without --databases: the dump then carries no CREATE DATABASE/USE, so it
+#    loads into whatever database the restore names (the drill restores into esign_drill).
 mysqldump --single-transaction --quick --routines --events \
-  --databases esign > esign-$(date -u +%Y%m%dT%H%M%SZ).sql
+  esign > esign-$(date -u +%Y%m%dT%H%M%SZ).sql
 
 # 2. The manifest, taken next to the dump. See "The manifest" below.
 php artisan esign:backup:manifest --path=/backup/esign-manifest.json
@@ -69,9 +71,13 @@ Different handling, in every dimension:
   [`seal-key-management.md`](seal-key-management.md).
 - **Not in a restore drill.** The drill does not need to seal anything, and mounting the
   real key into a throwaway environment is how a private key ends up in a snapshot nobody
-  is tracking. Leave `ESIGN_SEAL_*` pointing at nothing there; `signing_material` in
+  is tracking. Leave the active `ESIGN_SEAL_*` settings empty there; `signing_material` in
   `/health/ready` will report `fail`, which is correct — that instance genuinely cannot
-  seal.
+  seal. The drill does need the **certificates**: verification resolves each artifact's
+  recorded key id to its certificate, and an artifact whose key id resolves to nothing is
+  reported as unattributable and fails the drill. Register every key id the artifacts record
+  through `ESIGN_SEAL_RETIRED_KEYS`, certificate and chain only (see "Build a throwaway
+  environment" below).
 
 **Losing the seal private key is survivable; disclosing it is not.** Already-published
 artifacts carry the full certificate chain inside their CMS and keep verifying without it.
@@ -123,9 +129,10 @@ written down what was there.
 - **`digest_total`** is the SHA-256 of the sorted `kind:sha256` lines of every published
   artifact. One string that changes if any artifact is added, removed, or has a different
   digest. Comparing one value is what makes the check usable in a runbook.
-- **Volatile tables** — sessions, cache, the queue tables, idempotency keys — are counted and
-  then excluded from the comparison. A restored copy legitimately has a different number of
-  queued jobs, and comparing them would fail every drill.
+- **Volatile tables** — sessions, cache, the queue tables, idempotency keys, verification runs
+  and the cPanel bounded worker's lease — are counted and then excluded from the comparison. A
+  restored copy legitimately has a different number of queued jobs, and the lease row comes
+  and goes with every cron tick, so comparing them would fail drills for no reason.
 
 The manifest contains counts and digests only: no document bytes, no addresses, no key
 material. It is safe next to the dump.
@@ -148,10 +155,23 @@ APP_URL=http://localhost:8080
 MAIL_MAILER=log                # belt; ESIGN_RESTORE_DRILL is the braces
 QUEUE_CONNECTION=sync
 
-# Point at the restored copies, never the live ones.
+# Point at the restored copies, never the live ones. The documents disk reads the
+# ESIGN_DOCUMENTS_AWS_* variables first, so a copied .env that sets them points at the live
+# bucket until they are overridden here; AWS_BUCKET alone does not do it.
 DB_DATABASE=esign_drill
-AWS_BUCKET=esign-drill
-AWS_ACCESS_KEY_ID=…            # read-only credentials for the restored copy
+ESIGN_DOCUMENTS_AWS_BUCKET=esign-drill
+ESIGN_DOCUMENTS_AWS_ACCESS_KEY_ID=…       # read-only credentials for the restored copy
+ESIGN_DOCUMENTS_AWS_SECRET_ACCESS_KEY=…
+# A local documents disk (ESIGN_DOCUMENTS_DRIVER=local) is storage/app/documents of the
+# drill's own install: restore the copy there.
+
+# No private key. The certificates of every key id the artifacts record, so their seals can
+# be re-validated: key id|certificate|chain, comma-separated for more than one.
+ESIGN_SEAL_KEY_ID=
+ESIGN_SEAL_CERTIFICATE_PATH=
+ESIGN_SEAL_PRIVATE_KEY_PATH=
+ESIGN_SEAL_CHAIN_PATH=
+ESIGN_SEAL_RETIRED_KEYS="seal-2026-a|/drill/certs/seal.crt|/drill/certs/chain.crt"
 ```
 
 **`ESIGN_RESTORE_DRILL=1` is not optional and not cosmetic.** The restored database holds
@@ -175,9 +195,10 @@ fails loudly rather than sending, but the correct configuration is not to run on
 ### 2. Restore
 
 ```bash
+mysql -e 'CREATE DATABASE esign_drill'
 mysql esign_drill < esign-20260908T023107Z.sql
 # Copy the documents bucket/directory into the drill's own.
-# Copy .env from the secret store and edit it as above. Do NOT mount the seal keys.
+# Copy .env from the secret store and edit it as above. Do NOT mount the seal private key.
 php artisan config:clear
 ```
 
@@ -233,6 +254,27 @@ anything you had to do by hand. The last one is the valuable part: every manual 
 step that will be forgotten in an emergency, and the drill exists to turn it into a script.
 
 Then destroy the environment. It holds a full copy of production.
+
+## The drill in CI
+
+The `cpanel-e2e` job ([`ci.md`](ci.md), `scripts/e2e/cpanel-smoke.sh`) runs this runbook on every
+backend or frontend change, against an install of the release bundle that has just completed one
+agreement:
+
+1. **Backup**, while cron keeps running: `mysqldump` as above, `esign:backup:manifest` beside it,
+   `rsync -a` of `storage/app/documents`, and `.env` into a separate directory. The job waits for
+   the queue to drain first, because the comparison is exact and a backup taken mid-activity
+   differs by whatever happened between the dump and the manifest.
+2. **Destroy** the live database, documents directory and install.
+3. **Restore** into a fresh unpack of the same bundle, configured as in step 1 of the drill: another
+   database (`esign_drill`), `APP_ENV=drill`, `ESIGN_RESTORE_DRILL=1`, no queue worker, the seal
+   certificate registered through `ESIGN_SEAL_RETIRED_KEYS` and no private key.
+4. **Verify.** With the database restored and the documents not yet, `esign:restore:verify` must
+   fail and name the missing objects. With both restored it must pass, `esign:artifacts:verify`
+   must pass, and the executed PDF must download through the facade with its recorded digest.
+
+What it does not cover: a backup of a production deployment, an object-store (S3) bucket copy
+rather than a local directory, and a restore at any realistic size.
 
 ## What a drill has told you, and what it has not
 

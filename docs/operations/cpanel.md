@@ -297,6 +297,11 @@ Four things, four distinct handling policies — never one "back everything up t
 Test restores into an isolated environment with outbound mail/webhooks suppressed, and verify
 restored documents against their recorded SHA-256 digests and signatures — a restore that
 "looks" complete but silently corrupted a document's bytes is worse than an obvious failure.
+The commands, the drill configuration and the checks are in [`backups.md`](backups.md). On a local
+documents disk, the documents backup is a copy of `storage/app/documents` (for example
+`rsync -a`), restored into the drill install's own `storage/app/documents`. CI's `cpanel-e2e` job
+runs exactly that procedure against this profile on every change (see "End-to-end smoke test"
+below).
 
 ## End-to-end smoke test
 
@@ -324,6 +329,32 @@ Run this after every install and after every worker-affecting change:
    work rather than duplicating it or losing the envelope — `docs/evidence/finalization.md`'s
    Recovery table describes exactly what a crash at each point leaves behind and what the retry
    does.
+
+### What CI runs of this checklist
+
+The `cpanel-e2e` job (`scripts/e2e/cpanel-smoke.sh`, issue
+[#37](https://github.com/bherila/e-sign/issues/37)) runs this profile from the release bundle on
+every backend or frontend change: the install steps above with PHP-FPM behind a TLS front, the
+two cron lines, `esign:doctor` and `/health/ready`, and then the scenario the Docker profile's
+`compose-e2e` job also runs (`scripts/e2e/scenario.sh`). In checklist terms:
+
+- **Automated:** an API credential in place of step 1's interactive sign-in; steps 2 to 6 through
+  the Firma-compatible facade and the guest pages, with the invitation required to reach
+  `sent_to_provider`; step 9, with the bounded worker killed with SIGKILL inside the finalization
+  job. Nothing is run by hand afterwards: ticks refuse to start a second worker while the dead
+  one's lease is live, a later tick takes the expired lease over and retires the killed attempt,
+  and the scheduled `finalization:resume` sweep re-queues the envelope. Exactly one executed PDF
+  must result, downloading with its recorded digest, and `esign:artifacts:verify` must pass.
+- **Not in that job:** step 6's evidence bundle, step 7's *independent* validation (the
+  `validation` and `pades-profile` jobs run pyHanko and DSS on committed artifacts instead), and
+  step 8's webhook delivery (covered in-process by `tests/EndToEnd/WebhookReliabilityTest`).
+- **Stand-ins:** nginx for the account's Apache or LiteSpeed vhost, a shell loop for the cron
+  daemon, and the worker line ticked every 15 seconds rather than every minute to keep the job
+  short; the scheduler line still runs once a minute. Overlapping ticks are what the lease
+  exists for, so the faster tick exercises it more, not less.
+
+The same job then runs the backup and restore drill in [`backups.md`](backups.md) against the
+completed agreement.
 
 ## See also
 

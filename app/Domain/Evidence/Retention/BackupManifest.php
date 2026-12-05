@@ -45,6 +45,10 @@ use JsonException;
  * rows than the instance the dump came from — a worker drained some, the cache expired —
  * and comparing them would produce a failure on every drill, which is the fastest way to
  * teach an operator to ignore the output.
+ *
+ * `worker_leases` is one of them. On the cPanel profile the bounded worker inserts its lease
+ * row when a cron tick starts and deletes it when the tick ends, every minute, so a dump and a
+ * manifest taken seconds apart can disagree about it while nothing of value changed.
  */
 final readonly class BackupManifest
 {
@@ -66,6 +70,7 @@ final readonly class BackupManifest
         'password_reset_tokens',
         'api_idempotency_keys',
         'artifact_verification_runs',
+        'worker_leases',
     ];
 
     public function __construct(private ConnectionInterface $db) {}

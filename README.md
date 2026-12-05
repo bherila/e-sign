@@ -100,7 +100,8 @@ pnpm run type-check && pnpm run lint && pnpm run test && pnpm run build
 ```
 
 `scripts/e2e/compose-smoke.sh` runs the Docker end-to-end smoke test locally against a built
-image (Docker and Python 3 required).
+image (Docker and Python 3 required). `scripts/e2e/cpanel-smoke.sh` runs the cPanel one, and the
+restore drill, against a release bundle (its header lists what it needs).
 
 ## Repository map
 
@@ -142,8 +143,11 @@ invite, sign, seal, download, validate, recover from a worker interruption) befo
   is set. Keys, `.env`, and private storage stay outside the synced tree.
   See [docs/operations/cpanel.md](docs/operations/cpanel.md) for the release bundle
   (`scripts/build-release.sh`), install steps, `esign:doctor`, the crontab lines, and the
-  shared-account key-isolation limitation. **Not yet proven:** this profile has no automated
-  end-to-end smoke test ([#37](https://github.com/bherila/e-sign/issues/37)).
+  shared-account key-isolation limitation. **Proven in CI:** the `cpanel-e2e` job installs the
+  release bundle under PHP-FPM with the documented cron lines against MySQL 8.4, runs the same
+  scenario as `compose-e2e` with the bounded worker killed mid-finalization and recovered by cron
+  alone, then backs the instance up, destroys it, and restores it in a restore drill
+  ([#37](https://github.com/bherila/e-sign/issues/37)).
 
 ## Secrets
 

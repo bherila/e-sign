@@ -185,12 +185,18 @@ Stating this is the point of the file.
   running pyHanko against the committed artifacts; ETSI EN 319 142-1 conformance remains
   unproven (release gate 2, issue #7).
 - **No deployment.** This is the application in a test process, not a container or a cPanel
-  account. The Docker half of release gate 11 is the `compose-e2e` CI job
-  (`scripts/e2e/compose-smoke.sh`, issue [#37](https://github.com/bherila/e-sign/issues/37)):
-  the production image's web and worker roles against MySQL 8.4 and Garage, one agreement
-  created through the facade, signed as the guest over HTTP, finalized by a worker killed with
-  SIGKILL inside the job and recovered by `esign:finalization:resume`, then downloaded and
-  verified from Garage. The cPanel half has no automated smoke test.
+  account. Release gate 11 on the two deployment profiles is two CI jobs running one scenario,
+  `scripts/e2e/scenario.sh` (issue [#37](https://github.com/bherila/e-sign/issues/37)): one
+  agreement created through the facade, signed as the guest over HTTPS, its finalization
+  interrupted by a SIGKILL of the queue worker inside the job, recovered exactly once, then
+  downloaded with a matching digest and re-verified by `esign:artifacts:verify`.
+  - `compose-e2e` (`scripts/e2e/compose-smoke.sh`): the production image's web and worker roles
+    against MySQL 8.4 and Garage; recovery is a fresh worker and `esign:finalization:resume`.
+  - `cpanel-e2e` (`scripts/e2e/cpanel-smoke.sh`): the release bundle under PHP-FPM, worked by
+    the two documented cron lines against MySQL 8.4 with documents on local disk; recovery is
+    cron alone, through the bounded worker's lease and the scheduled resume sweep. The same job
+    then backs the instance up, destroys it, and runs the restore drill of
+    `docs/operations/backups.md` in a fresh environment.
 - **Not a migration test.** Nothing here imports an executed Firma document or reconciles a
   request that stayed on Firma. Release gate 13 is still owned by
   [#42](https://github.com/bherila/e-sign/issues/42) and
