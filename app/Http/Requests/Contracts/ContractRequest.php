@@ -26,7 +26,7 @@ class ContractRequest extends WorkspaceScopedRequest
         return $this->resolvedContract ??= Contract::query()
             ->where('workspace_id', $this->workspace()->getKey())
             ->where('public_id', $this->routeString('contract'))
-            ->with(['instruments.envelope', 'terms.instrument'])
+            ->with(['instruments.envelope', 'instruments.importedRecord', 'terms.instrument'])
             ->firstOrFail();
     }
 }

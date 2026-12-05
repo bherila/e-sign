@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Http\Controllers\Api\V1\ContractController;
+use App\Http\Controllers\Api\V1\ContractImportController;
 use App\Http\Controllers\Api\V1\EnvelopeArtifactController;
 use App\Http\Controllers\Api\V1\EnvelopeController;
 use App\Http\Controllers\Api\V1\EnvelopeEventController;
@@ -91,6 +92,21 @@ Route::prefix('v1')
          */
         Route::get('/openapi.json', OpenApiController::class)->name('openapi');
 
+        /*
+         * Upload-first import, step two: the raw bytes, PUT to the `upload_url` that
+         * `POST /contracts/import/uploads` returned.
+         *
+         * Outside the authenticated group, like the facade's large-upload PUT: the URL is the
+         * capability, signed and expiring, and names one upload and nothing else. The bytes still
+         * stream through this application and nothing is presigned (docs/BLOB_STORAGE.md rule 1).
+         * The upload's own declared size, at most 50 MB, is enforced while the body is read.
+         */
+        Route::put('/contracts/import/uploads/{upload}', [ContractImportController::class, 'putUpload'])
+            ->middleware('signed')
+            ->whereUlid('upload')
+            // A contract with App\Domain\Contracts\Import\ImportedDocuments::CONTENT_ROUTE.
+            ->name('contracts.import.uploads.content');
+
         Route::middleware(['service-credential', ApiIdempotency::class])->group(function (): void {
 
             // No scope. Every credential may ask what it is; requiring a resource scope to
@@ -151,8 +167,8 @@ Route::prefix('v1')
             });
 
             /*
-             * Contracts. A contract is created by an envelope completing and its status is
-             * derived, so neither is writable. A scope of its own rather than `envelopes:read`:
+             * Contracts. A contract is created by an envelope completing or by an import, and its
+             * status is derived and never writable. A scope of its own rather than `envelopes:read`:
              * an integration that tracks agreements in flight is not thereby entitled to the
              * workspace's contract register. Recording terms is `contracts:write`, which does not
              * imply `contracts:read`, like every other pair here.
@@ -164,9 +180,15 @@ Route::prefix('v1')
                     Route::middleware('require-scope:contracts:read')->group(function (): void {
                         Route::get('/', [ContractController::class, 'index'])->name('index');
                         Route::get('/{contract}', [ContractController::class, 'show'])->name('show');
+                        Route::get('/{contract}/instruments/{instrument}/document', [ContractImportController::class, 'document'])
+                            ->name('instruments.document');
                     });
 
                     Route::middleware('require-scope:contracts:write')->group(function (): void {
+                        // Import: one document, a manifest of uploaded ones, and upload-first.
+                        Route::post('/import', [ContractImportController::class, 'store'])->name('import');
+                        Route::post('/import/manifests', [ContractImportController::class, 'manifest'])->name('import.manifests');
+                        Route::post('/import/uploads', [ContractImportController::class, 'requestUpload'])->name('import.uploads');
                         Route::post('/{contract}/instruments/{instrument}/terms', [ContractController::class, 'setTerms'])
                             ->name('terms.store');
                     });

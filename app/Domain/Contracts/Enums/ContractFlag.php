@@ -7,10 +7,9 @@ namespace App\Domain\Contracts\Enums;
 /**
  * Something about a contract's history a person should look at.
  *
- * Messy histories are flagged, not refused. Neither flag can arise yet — every contract this
- * release creates starts from an original signed here — but the vocabulary and the storage
- * (`contracts.flags`, a JSON object keyed by these values, each with the reason it was raised)
- * are fixed now so import can raise them without a migration.
+ * Messy histories are flagged, not refused. Stored in `contracts.flags`, a JSON object keyed by
+ * these values, each with the reason it was raised and when. Raised and cleared by
+ * `History\HistoryFlags` whenever an import changes a contract's history.
  */
 enum ContractFlag: string
 {

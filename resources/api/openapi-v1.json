@@ -1893,6 +1893,491 @@
         }
       }
     },
+    "/contracts/import": {
+      "post": {
+        "tags": [
+          "Contracts"
+        ],
+        "operationId": "importContractDocument",
+        "summary": "Import one agreement executed somewhere else.",
+        "description": "Requires `contracts:write`; the response includes the contract, so a caller that wants to read it back also needs `contracts:read` for the other endpoints. The PDF is stored byte for byte with our own SHA-256, labelled \"Imported — not executed here\" everywhere, and never enters preparation; signatures inside it are not validated. The instrument is placed in the contract's history by `executed_date`, then `effective_date`, so importing an original after its amendments puts it first. Impossible orderings and a missing original raise flags on the contract rather than refusing the import. Idempotent on (`source_system`, `source_id`): the same details again answer `200 already_imported`; different details are `409 import_conflict` naming them.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Replay protection. Retrying with the same key and the same request replays the first response byte for byte, with `Idempotency-Replayed: true`. The same key with a different request is `422 idempotency_key_reused`. Keys expire 24 hours after their first use.",
+            "schema": {
+              "type": "string",
+              "maxLength": 255
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContractImport"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "`created` or `attached`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractImportOutcome"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "`already_imported`: this source id was imported before with the same details. Nothing was written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractImportOutcome"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: `contract_id` names no contract in this workspace, or `document_id` no usable upload.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`import_conflict`: this source id was imported with different details; `details.differences` names them and `details.contract_id` / `instrument_id` the first import. `conflict` with `details.reason: contract_has_original`: an original for a contract that already has one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `details.fields` names each problem, `terms.<field>` for a term.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that is unknown, revoked, or expired. `error.code` is `invalid_credential`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential is valid but was not granted the scope this endpoint requires. `error.code` is `insufficient_scope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An unexpected failure. The body carries no stack trace, no file path, and no SQL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/contracts/import/manifests": {
+      "post": {
+        "tags": [
+          "Contracts"
+        ],
+        "operationId": "importContractManifest",
+        "summary": "Import many uploaded documents at once.",
+        "description": "Requires `contracts:write`. Every line names a document already uploaded with `POST /contracts/import/uploads`. Lines sharing a `contract_reference` become one contract: it takes its title and counterparties from the group's original, or else the first line that gives them, and the lines are imported in executed-date, then effective-date order. Each line is one `POST /contracts/import` and reports its own outcome; one failing does not stop the others. Re-running the same manifest answers `already_imported` for every line it imported. Synchronous, at most 200 lines.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Replay protection. Retrying with the same key and the same request replays the first response byte for byte, with `Idempotency-Replayed: true`. The same key with a different request is `422 idempotency_key_reused`. Keys expire 24 hours after their first use.",
+            "schema": {
+              "type": "string",
+              "maxLength": 255
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContractImportManifest"
+              }
+            },
+            "text/csv": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "One result per line, in manifest order, and a count per outcome.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractImportManifestResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: no lines, more than 200, or a CSV with an unknown column. A line's own problems are reported in its result instead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that is unknown, revoked, or expired. `error.code` is `invalid_credential`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential is valid but was not granted the scope this endpoint requires. `error.code` is `insufficient_scope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An unexpected failure. The body carries no stack trace, no file path, and no SQL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/contracts/import/uploads": {
+      "post": {
+        "tags": [
+          "Contracts"
+        ],
+        "operationId": "requestContractImportUpload",
+        "summary": "Start an upload-first import.",
+        "description": "Requires `contracts:write`. For a PDF too large to send as base64, up to 50 MB, and for every manifest line. Returns a `document_id` and a signed `upload_url`; PUT the raw bytes there, then name the `document_id` in `POST /contracts/import` or a manifest line within 24 hours. An upload is used by one import only.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Replay protection. Retrying with the same key and the same request replays the first response byte for byte, with `Idempotency-Replayed: true`. The same key with a different request is `422 idempotency_key_reused`. Keys expire 24 hours after their first use.",
+            "schema": {
+              "type": "string",
+              "maxLength": 255
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContractImportUploadRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Where to PUT the bytes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractImportUpload"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: a missing name, or a size of zero or over 50 MB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that is unknown, revoked, or expired. `error.code` is `invalid_credential`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential is valid but was not granted the scope this endpoint requires. `error.code` is `insufficient_scope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An unexpected failure. The body carries no stack trace, no file path, and no SQL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/contracts/import/uploads/{upload}": {
+      "put": {
+        "tags": [
+          "Contracts"
+        ],
+        "operationId": "putContractImportUpload",
+        "summary": "Send the bytes of an upload-first import.",
+        "description": "The `upload_url` from `POST /contracts/import/uploads`, exactly as returned. No credential: the signed URL is the authority, and it names one upload. The body is the raw PDF, exactly the declared size. The bytes stream through this application; nothing is presigned.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "upload",
+            "in": "path",
+            "required": true,
+            "description": "The upload's `document_id`.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/pdf": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Received.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractImportUploadReceived"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`invalid_credential`: the URL is not valid or has expired. Request a new upload.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such upload.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict` with `details.reason: upload_state`: the bytes were already received.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: not a PDF, or not the declared size.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An unexpected failure. The body carries no stack trace, no file path, and no SQL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/contracts/{contract}/instruments/{instrument}/document": {
+      "get": {
+        "tags": [
+          "Contracts"
+        ],
+        "operationId": "downloadImportedDocument",
+        "summary": "Download an imported instrument's PDF, as received.",
+        "description": "Requires `contracts:read`. The bytes exactly as they were imported. An instrument signed here has no imported document; its executed PDF is an artifact of its envelope (`GET /envelopes/{envelope}/artifacts`).",
+        "parameters": [
+          {
+            "name": "contract",
+            "in": "path",
+            "required": true,
+            "description": "The contract's public id (ULID).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "instrument",
+            "in": "path",
+            "required": true,
+            "description": "The instrument's public id (ULID), one of this contract's.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The PDF.",
+            "headers": {
+              "X-Document-Sha256": {
+                "description": "Our SHA-256 of the bytes, recorded at import.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Esign-Source": {
+                "description": "`imported; not executed here`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "`attachment` with an ASCII filename.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such contract or instrument in this workspace, an instrument signed here, or one whose bytes retention has removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that is unknown, revoked, or expired. `error.code` is `invalid_credential`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential is valid but was not granted the scope this endpoint requires. `error.code` is `insufficient_scope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An unexpected failure. The body carries no stack trace, no file path, and no SQL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/webhooks/endpoints": {
       "get": {
         "tags": [
@@ -2385,6 +2870,7 @@
                   "method_not_allowed",
                   "illegal_transition",
                   "conflict",
+                  "import_conflict",
                   "not_completed",
                   "idempotency_key_in_flight",
                   "validation_failed",
@@ -3726,7 +4212,26 @@
               "string",
               "null"
             ],
-            "description": "The envelope that executed it, when `source` is `envelope`."
+            "description": "The envelope that executed it, when `source` is `envelope`. Exactly one of `envelope_id` and `imported_record` is set."
+          },
+          "source_label": {
+            "type": "string",
+            "enum": [
+              "Signed here",
+              "Imported — not executed here"
+            ],
+            "description": "How to label it for people. An imported instrument is always shown as imported, never as signed here."
+          },
+          "imported_record": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ImportedRecord"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When `source` is `imported`: what was received. Null for an instrument signed here."
           },
           "executed_at": {
             "type": [
@@ -4063,6 +4568,752 @@
             "type": "string",
             "maxLength": 1000,
             "description": "Why. Kept with every entry and in the audit trail."
+          }
+        }
+      },
+      "ImportedRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "sha256",
+          "bytes",
+          "source",
+          "verification",
+          "embedded_signatures",
+          "imported_at",
+          "imported_by"
+        ],
+        "description": "An agreement executed somewhere else, as it was received. The PDF is kept byte for byte and never sealed, stamped or re-rendered; nothing in it is validated.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string",
+            "const": "Imported — not executed here"
+          },
+          "file_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sha256": {
+            "type": "string",
+            "description": "Our own SHA-256 of the bytes received, lowercase hex."
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "source": {
+            "type": "object",
+            "required": [
+              "system",
+              "id"
+            ],
+            "properties": {
+              "system": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "hash": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The digest the source system gave, lowercase hex."
+              },
+              "hash_algorithm": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "md5",
+                  "sha1",
+                  "sha224",
+                  "sha256",
+                  "sha384",
+                  "sha512",
+                  "sha3-256",
+                  "sha3-512",
+                  null
+                ]
+              }
+            }
+          },
+          "verification": {
+            "type": "string",
+            "enum": [
+              "matched",
+              "mismatched",
+              "unverifiable"
+            ],
+            "description": "`matched`: the source's digest is the digest of the bytes received. `mismatched`: it is not; the document was still imported, and this says so. `unverifiable`: the source gave no digest."
+          },
+          "embedded_signatures": {
+            "type": "string",
+            "const": "not_validated",
+            "description": "Signatures inside the PDF are never checked."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "imported_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "imported_by": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string"
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "description": "The kind of actor that imported it and a label for display."
+          },
+          "bytes_purged_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When retention removed the bytes, after the contract ended (docs/contracts/README.md). The record, digest included, remains."
+          }
+        }
+      },
+      "ContractImport": {
+        "type": "object",
+        "required": [
+          "kind",
+          "executed_date",
+          "source_system",
+          "source_id"
+        ],
+        "description": "One executed document. An `original` starts a contract — `title` is then required — unless `contract_id` or `contract_reference` names one that has no original yet. Any other kind belongs to a contract named by `contract_id` or `contract_reference`; a reference not yet in use starts one, flagged `original_not_on_file`, when a `title` is given.",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "original",
+              "amendment",
+              "renewal",
+              "termination",
+              "non_renewal_notice",
+              "notice",
+              "other"
+            ]
+          },
+          "restates": {
+            "type": "boolean",
+            "description": "Only on an `amendment`: it restates the whole agreement."
+          },
+          "executed_date": {
+            "type": "string",
+            "format": "date",
+            "description": "The day it was executed. Places it in the contract's history."
+          },
+          "effective_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The day it took effect, if different. Independent of the `effective_date` term."
+          },
+          "contract_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The contract it belongs to (ULID). Not with `contract_reference`."
+          },
+          "contract_reference": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 191,
+            "description": "The contract's reference, unique in the workspace. Names an existing contract or gives a new one its reference."
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 255,
+            "description": "For a new contract."
+          },
+          "counterparties": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 255
+                },
+                "email": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "email",
+                  "maxLength": 255
+                }
+              },
+              "description": "A name, an email address, or both."
+            },
+            "description": "For a new contract."
+          },
+          "document": {
+            "type": "string",
+            "contentEncoding": "base64",
+            "description": "The PDF, base64, up to 4.5 MB decoded. Exactly one of `document` and `document_id`."
+          },
+          "document_id": {
+            "type": "string",
+            "description": "An upload from `POST /contracts/import/uploads`, after its bytes were PUT. Usable once, within 24 hours."
+          },
+          "file_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 255
+          },
+          "source_system": {
+            "type": "string",
+            "maxLength": 100,
+            "description": "Where it came from: letters, digits and `. _ : / @ -` and spaces."
+          },
+          "source_id": {
+            "type": "string",
+            "maxLength": 191,
+            "description": "Its id there. The import is idempotent on (`source_system`, `source_id`) in the workspace."
+          },
+          "source_hash": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 128,
+            "description": "The digest the source system gave, hex."
+          },
+          "source_hash_algorithm": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "md5",
+              "sha1",
+              "sha224",
+              "sha256",
+              "sha384",
+              "sha512",
+              "sha3-256",
+              "sha3-512",
+              null
+            ],
+            "description": "Required with `source_hash`."
+          },
+          "terms": {
+            "type": "object",
+            "description": "Optional: terms this document sets, recorded on its instrument exactly as `POST /contracts/{contract}/instruments/{instrument}/terms` would, with the note. Checked as a whole; a refusal imports nothing.",
+            "properties": {
+              "effective_date": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date"
+              },
+              "term_end": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date",
+                "description": "The last day of the term."
+              },
+              "auto_renew": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "renewal_term_months": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 1,
+                "maximum": 120
+              },
+              "notice_period_days": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "maximum": 3650
+              },
+              "termination_effective_date": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date",
+                "description": "The first day the contract is no longer in force."
+              }
+            },
+            "additionalProperties": false
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 1000,
+            "description": "Anything worth keeping with it, for example that one scan holds several documents. Not part of the idempotency comparison."
+          }
+        }
+      },
+      "ContractImportOutcome": {
+        "type": "object",
+        "required": [
+          "outcome",
+          "instrument",
+          "contract"
+        ],
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "created",
+              "attached",
+              "already_imported"
+            ],
+            "description": "`created`: the document started a contract. `attached`: it joined an existing one. `already_imported`: this source id was imported before with the same details; nothing was written."
+          },
+          "instrument": {
+            "$ref": "#/components/schemas/ContractInstrument"
+          },
+          "contract": {
+            "$ref": "#/components/schemas/ContractDetail"
+          }
+        }
+      },
+      "ContractImportManifest": {
+        "type": "object",
+        "required": [
+          "lines"
+        ],
+        "properties": {
+          "lines": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 200,
+            "items": {
+              "type": "object",
+              "required": [
+                "kind",
+                "executed_date",
+                "document_id",
+                "source_system",
+                "source_id"
+              ],
+              "description": "One manifest line: the body of `POST /contracts/import`, naming its document by `document_id` (`document` is refused here).",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "original",
+                    "amendment",
+                    "renewal",
+                    "termination",
+                    "non_renewal_notice",
+                    "notice",
+                    "other"
+                  ]
+                },
+                "restates": {
+                  "type": "boolean",
+                  "description": "Only on an `amendment`: it restates the whole agreement."
+                },
+                "executed_date": {
+                  "type": "string",
+                  "format": "date",
+                  "description": "The day it was executed. Places it in the contract's history."
+                },
+                "effective_date": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date",
+                  "description": "The day it took effect, if different. Independent of the `effective_date` term."
+                },
+                "contract_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The contract it belongs to (ULID). Not with `contract_reference`."
+                },
+                "contract_reference": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 191,
+                  "description": "The contract's reference, unique in the workspace. Names an existing contract or gives a new one its reference."
+                },
+                "title": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 255,
+                  "description": "For a new contract."
+                },
+                "counterparties": {
+                  "type": "array",
+                  "maxItems": 50,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "maxLength": 255
+                      },
+                      "email": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "format": "email",
+                        "maxLength": 255
+                      }
+                    },
+                    "description": "A name, an email address, or both."
+                  },
+                  "description": "For a new contract."
+                },
+                "document_id": {
+                  "type": "string",
+                  "description": "An upload from `POST /contracts/import/uploads`, after its bytes were PUT. Usable once, within 24 hours."
+                },
+                "file_name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 255
+                },
+                "source_system": {
+                  "type": "string",
+                  "maxLength": 100,
+                  "description": "Where it came from: letters, digits and `. _ : / @ -` and spaces."
+                },
+                "source_id": {
+                  "type": "string",
+                  "maxLength": 191,
+                  "description": "Its id there. The import is idempotent on (`source_system`, `source_id`) in the workspace."
+                },
+                "source_hash": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 128,
+                  "description": "The digest the source system gave, hex."
+                },
+                "source_hash_algorithm": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "md5",
+                    "sha1",
+                    "sha224",
+                    "sha256",
+                    "sha384",
+                    "sha512",
+                    "sha3-256",
+                    "sha3-512",
+                    null
+                  ],
+                  "description": "Required with `source_hash`."
+                },
+                "terms": {
+                  "type": "object",
+                  "description": "Optional: terms this document sets, recorded on its instrument exactly as `POST /contracts/{contract}/instruments/{instrument}/terms` would, with the note. Checked as a whole; a refusal imports nothing.",
+                  "properties": {
+                    "effective_date": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date"
+                    },
+                    "term_end": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date",
+                      "description": "The last day of the term."
+                    },
+                    "auto_renew": {
+                      "type": [
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "renewal_term_months": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 1,
+                      "maximum": 120
+                    },
+                    "notice_period_days": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0,
+                      "maximum": 3650
+                    },
+                    "termination_effective_date": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date",
+                      "description": "The first day the contract is no longer in force."
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "note": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 1000,
+                  "description": "Anything worth keeping with it, for example that one scan holds several documents. Not part of the idempotency comparison."
+                }
+              }
+            }
+          }
+        },
+        "description": "As JSON, or as CSV with `Content-Type: text/csv`: a header row naming the same columns (`terms.<field>` for a term, `counterparties` as `Name <email>` entries separated by `;`), one line per row. An unknown column refuses the manifest."
+      },
+      "ContractImportManifestResult": {
+        "type": "object",
+        "required": [
+          "lines",
+          "summary"
+        ],
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "line",
+                "source",
+                "outcome"
+              ],
+              "properties": {
+                "line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "source": {
+                  "type": "object",
+                  "properties": {
+                    "system": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                },
+                "outcome": {
+                  "type": "string",
+                  "enum": [
+                    "created",
+                    "attached",
+                    "already_imported",
+                    "error"
+                  ]
+                },
+                "contract_id": {
+                  "type": "string"
+                },
+                "instrument_id": {
+                  "type": "string"
+                },
+                "imported_record_id": {
+                  "type": "string"
+                },
+                "verification": {
+                  "type": "string",
+                  "enum": [
+                    "matched",
+                    "mismatched",
+                    "unverifiable"
+                  ]
+                },
+                "error": {
+                  "type": "object",
+                  "description": "When `outcome` is `error`: the same `{code, message, details}` the single import would have answered with.",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "summary": {
+            "type": "object",
+            "properties": {
+              "created": {
+                "type": "integer"
+              },
+              "attached": {
+                "type": "integer"
+              },
+              "already_imported": {
+                "type": "integer"
+              },
+              "error": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "ContractImportUploadRequest": {
+        "type": "object",
+        "required": [
+          "file_name",
+          "file_size"
+        ],
+        "properties": {
+          "file_name": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "file_size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 52428800,
+            "description": "The exact size in bytes; the PUT must send exactly this many."
+          },
+          "content_type": {
+            "type": "string",
+            "enum": [
+              "application/pdf"
+            ]
+          }
+        }
+      },
+      "ContractImportUpload": {
+        "type": "object",
+        "required": [
+          "document_id",
+          "upload_url",
+          "expires_in",
+          "max_bytes"
+        ],
+        "properties": {
+          "document_id": {
+            "type": "string"
+          },
+          "upload_url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Signed; PUT the raw bytes here with no `Authorization` header."
+          },
+          "expires_in": {
+            "type": "integer",
+            "description": "Seconds until `upload_url` stops working."
+          },
+          "max_bytes": {
+            "type": "integer"
+          }
+        }
+      },
+      "ContractImportUploadReceived": {
+        "type": "object",
+        "required": [
+          "document_id",
+          "sha256",
+          "bytes",
+          "usable_until"
+        ],
+        "properties": {
+          "document_id": {
+            "type": "string"
+          },
+          "file_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "usable_until": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Name it in an import by then."
           }
         }
       }

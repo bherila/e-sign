@@ -81,6 +81,7 @@ export default defineConfig({
                 'resources/js/agreement.tsx',
                 'resources/js/contracts.tsx',
                 'resources/js/contract.tsx',
+                'resources/js/contract-import.tsx',
                 'resources/js/templates.tsx',
                 'resources/js/compose.tsx',
                 'resources/js/editor.tsx',
