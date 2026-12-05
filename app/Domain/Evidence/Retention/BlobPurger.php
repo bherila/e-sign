@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Evidence\Retention;
 
+use App\Domain\Evidence\Contracts\RetentionAnchors;
 use App\Domain\Evidence\Finalization\Artifacts\ArtifactStore;
 use App\Domain\Evidence\Finalization\Exceptions\ArtifactStorageException;
 use App\Domain\Identity\Audit\AuditActor;
@@ -43,6 +44,12 @@ use Illuminate\Database\ConnectionInterface;
  *  - **Never a held envelope.** Re-checked here as well as in the sweep, because the grace
  *    period is long enough for a hold to arrive during it. That is the whole point of the
  *    grace period.
+ *  - **Never an envelope an anchor retains again.** An executed envelope that belongs to a
+ *    contract is swept once the contract has been over for the executed-documents window
+ *    ({@see RetentionAnchors}). If the contract's terms are corrected during the grace period
+ *    so that it is back in force, or ended more recently than that, the decision the sweep
+ *    made no longer holds, and the bytes stay. Asked both when the plan is made and again
+ *    just before the delete, like the hold.
  *
  * What eligibility is *not* is a record that retention made the decision. It is inferred
  * from `deleted_at` alone, and nothing else in the application writes that column today —
@@ -72,17 +79,19 @@ final readonly class BlobPurger
         private ArtifactStore $store,
         private AuditRecorder $audit,
         private LegalHold $legalHold,
+        private RetentionAnchors $anchors,
     ) {}
 
     /**
      * Envelopes whose bytes are eligible, with the objects that would go.
      *
-     * @return list<array{envelope_id: int, envelope: string, deleted_at: string|null, held: bool, objects: list<array{artifact: string, kind: string, sha256: string, disk: string, path: string}>}>
+     * @return list<array{envelope_id: int, envelope: string, deleted_at: string|null, held: bool, retained: string|null, executed_cutoff: string|null, objects: list<array{artifact: string, kind: string, sha256: string, disk: string, path: string}>}>
      */
     public function plan(RetentionPolicy $policy, ?CarbonImmutable $now = null): array
     {
         $now ??= CarbonImmutable::now();
         $cutoff = $policy->purgeGraceCutoff($now);
+        $executedCutoff = $policy->executedDocumentsCutoff($now);
 
         // Through the query builder, so the envelope soft-delete scope — which would hide
         // every row this pass is about — is not in the way.
@@ -123,6 +132,8 @@ final readonly class BlobPurger
                 'deleted_at' => $envelope->deleted_at === null ? null : (string) $envelope->deleted_at,
                 'held' => $envelope->legal_hold_at !== null
                     || $this->legalHold->anchorHold((int) $envelope->id) !== null,
+                'retained' => $this->anchors->retentionReason((int) $envelope->id, self::anchorCutoff($executedCutoff)),
+                'executed_cutoff' => $executedCutoff?->toDateTimeString(),
                 'objects' => $objects,
             ];
         }
@@ -133,8 +144,8 @@ final readonly class BlobPurger
     /**
      * Remove the objects the plan named.
      *
-     * @param  list<array{envelope_id: int, envelope: string, deleted_at: string|null, held: bool, objects: list<array{artifact: string, kind: string, sha256: string, disk: string, path: string}>}>  $planned
-     * @return array{purged: int, already_gone: int, failed: int, held_skipped: int, envelopes: int}
+     * @param  list<array{envelope_id: int, envelope: string, deleted_at: string|null, held: bool, retained: string|null, executed_cutoff: string|null, objects: list<array{artifact: string, kind: string, sha256: string, disk: string, path: string}>}>  $planned
+     * @return array{purged: int, already_gone: int, failed: int, held_skipped: int, retained_skipped: int, envelopes: int}
      */
     public function purge(array $planned, AuditActor $actor): array
     {
@@ -142,6 +153,7 @@ final readonly class BlobPurger
         $alreadyGone = 0;
         $failed = 0;
         $heldSkipped = 0;
+        $retainedSkipped = 0;
         $envelopes = 0;
 
         foreach ($planned as $entry) {
@@ -155,6 +167,16 @@ final readonly class BlobPurger
 
             if ($this->legalHold->isHeld($envelope)) {
                 $heldSkipped++;
+
+                continue;
+            }
+
+            $executedCutoff = $entry['executed_cutoff'] === null ? null : CarbonImmutable::parse($entry['executed_cutoff']);
+
+            if ($this->anchors->retentionReason((int) $envelope->getKey(), self::anchorCutoff($executedCutoff)) !== null) {
+                // An anchor keeps it again: a contract corrected back into force, or one that
+                // ended more recently, since the sweep removed it.
+                $retainedSkipped++;
 
                 continue;
             }
@@ -203,7 +225,18 @@ final readonly class BlobPurger
             'already_gone' => $alreadyGone,
             'failed' => $failed,
             'held_skipped' => $heldSkipped,
+            'retained_skipped' => $retainedSkipped,
             'envelopes' => $envelopes,
         ];
+    }
+
+    /**
+     * The cutoff an anchor is asked about. With no executed-documents window configured,
+     * nothing anchored is released, so every anchor that has an envelope keeps it: the
+     * earliest possible cutoff makes any end date fall inside the window.
+     */
+    private static function anchorCutoff(?CarbonImmutable $executedCutoff): CarbonImmutable
+    {
+        return $executedCutoff ?? CarbonImmutable::createFromTimestampUTC(0);
     }
 }

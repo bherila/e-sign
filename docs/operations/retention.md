@@ -178,6 +178,11 @@ longer than `purge_grace_days`. Nothing else makes an object eligible:
   delete is meant to be reversible.
 - **Never a held envelope**, re-checked at the moment the purge runs. The grace period is
   long enough for a preservation notice to arrive during it, which is the point.
+- **Never an envelope a contract keeps again**, checked when the plan is made and again at
+  the moment the purge runs. If a contract's terms are corrected during the grace period so
+  that it is back in force, or ended inside the executed-documents window, the bytes stay and
+  the run reports the envelope as kept, with the contract that keeps it. The envelope stays
+  soft-deleted; clear `deleted_at` to restore it.
 
 Eligibility is inferred from `envelopes.deleted_at` and not from a record that retention was
 what set it. Nothing else in the application writes that column — the model's `$fillable`

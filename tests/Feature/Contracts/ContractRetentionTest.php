@@ -198,6 +198,44 @@ final class ContractRetentionTest extends TestCase
         $this->assertSame(1, $purger->purge($plan, AuditActor::console('test'))['held_skipped']);
     }
 
+    /**
+     * The sweep removed the envelope of an expired contract, then, during the purge grace
+     * period, its terms were corrected and it is back in force. The bytes stay, whether the
+     * correction came before the purge plan was made or between the plan and the delete.
+     */
+    public function test_a_correction_during_the_grace_period_stops_the_blob_purge(): void
+    {
+        $envelope = $this->completedDaysAgo(4_000);
+        $contract = ContractScenario::contractFor($envelope);
+        $instrument = $contract->instruments()->firstOrFail();
+        $recorder = app(TermsRecorder::class);
+
+        $recorder->set($instrument, [
+            'effective_date' => RetentionScenario::daysAgo(3_000)->toDateString(),
+            'term_end' => RetentionScenario::daysAgo(400)->toDateString(),
+        ], 'Synthetic: the agreement ran out', AuditActor::console('test'));
+        $envelope->delete();
+        RetentionScenario::softDeletedDaysAgo($envelope, 90);
+
+        $purger = app(BlobPurger::class);
+        $planBeforeCorrection = $purger->plan($this->policy());
+        $this->assertNull($planBeforeCorrection[0]['retained']);
+
+        $recorder->set($instrument, [
+            'term_end' => CarbonImmutable::now()->addDays(100)->toDateString(),
+        ], 'Corrected: the term was extended', AuditActor::console('test'));
+        $this->assertNull($contract->refresh()->ended_at);
+
+        $planAfterCorrection = $purger->plan($this->policy());
+        $this->assertStringContainsString($contract->public_id, (string) $planAfterCorrection[0]['retained']);
+
+        $result = $purger->purge($planBeforeCorrection, AuditActor::console('test'));
+        $this->assertSame(1, $result['retained_skipped']);
+        $this->assertSame(0, $result['purged']);
+        $this->assertSame(0, $result['envelopes']);
+        $this->assertSame(0, AuditEvent::query()->where('action', BlobPurger::PURGED)->count());
+    }
+
     /** Rule 5: a contract can start naming the envelope between the plan and the deletion. */
     public function test_a_contract_recorded_after_the_plan_was_made_still_protects_the_envelope(): void
     {

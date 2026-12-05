@@ -53,14 +53,29 @@ final class PurgeRetainedBlobsCommand extends Command
             $policy->purgeGraceDays,
         ));
 
-        $eligible = array_values(array_filter($planned, static fn (array $entry): bool => ! $entry['held']));
-        $held = count($planned) - count($eligible);
+        $eligible = array_values(array_filter(
+            $planned,
+            static fn (array $entry): bool => ! $entry['held'] && $entry['retained'] === null,
+        ));
+        $held = count(array_filter($planned, static fn (array $entry): bool => $entry['held']));
+        $retained = array_values(array_filter(
+            $planned,
+            static fn (array $entry): bool => ! $entry['held'] && $entry['retained'] !== null,
+        ));
         $objects = array_sum(array_map(static fn (array $entry): int => count($entry['objects']), $eligible));
 
         if ($held > 0) {
             $this->warn(sprintf(
                 '%d soft-deleted envelope(s) are under legal hold and their bytes will not be removed.',
                 $held,
+            ));
+        }
+
+        foreach ($retained as $entry) {
+            $this->warn(sprintf(
+                'Envelope %s is kept: %s.',
+                $entry['envelope'],
+                $entry['retained'],
             ));
         }
 
@@ -95,12 +110,13 @@ final class PurgeRetainedBlobsCommand extends Command
 
         $this->info(sprintf(
             'Removed %d object(s) across %d envelope(s). %d were already gone, %d could not be removed, '
-            .'%d envelope(s) were skipped for a legal hold.',
+            .'%d envelope(s) were skipped for a legal hold and %d because a contract keeps them.',
             $result['purged'],
             $result['envelopes'],
             $result['already_gone'],
             $result['failed'],
             $result['held_skipped'],
+            $result['retained_skipped'],
         ));
 
         if ($result['failed'] > 0) {

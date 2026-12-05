@@ -77,7 +77,7 @@ function Outlook({ contract }: { contract: ContractDetailShape }) {
     lines.push(`Terminates on ${formatCalendarDate(contract.terminates_on)}.`);
   } else if (contract.ends_on && contract.status !== 'expired' && contract.status !== 'terminated') {
     lines.push(`Ends on ${formatCalendarDate(contract.ends_on)} unless it is renewed.`);
-  } else if (contract.current_term_end && contract.status !== 'expired') {
+  } else if (contract.current_term_end && contract.status !== 'expired' && contract.status !== 'terminated') {
     lines.push(`The current term ends on ${formatCalendarDate(contract.current_term_end)} and renews automatically.`);
   }
 

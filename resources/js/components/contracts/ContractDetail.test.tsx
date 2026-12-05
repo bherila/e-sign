@@ -99,6 +99,14 @@ describe('ContractDetail', () => {
     expect(within(history).getByText('Notice period: 60 days')).toBeInTheDocument();
   });
 
+  it('does not say a terminated contract renews', () => {
+    render(<ContractDetail payload={withTerms({ status: 'terminated', terminates_on: '2027-03-01', ends_on: '2027-03-01' })} />);
+
+    const terms = screen.getByRole('region', { name: 'Terms' });
+    expect(within(terms).queryByText(/renews automatically/)).not.toBeInTheDocument();
+    expect(within(terms).queryByText(/Terminates on/)).not.toBeInTheDocument();
+  });
+
   it('sends only the fields that changed, with the reason, and shows what the server answers', async () => {
     const answered = withTerms({ status: 'expiring' });
     const fetchMock = jest.fn(async () => ({ ok: true, status: 200, text: async () => JSON.stringify(answered) }));
