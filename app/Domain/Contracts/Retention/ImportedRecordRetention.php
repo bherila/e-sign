@@ -129,19 +129,23 @@ final readonly class ImportedRecordRetention
                 // Any other record still holding these bytes — eligible or not, since its own
                 // re-check may yet refuse — or an upload that can still be imported keeps the
                 // object. Only the last reference to go removes it.
-                $keptFor = $this->db->table('contract_imported_records')
+                // Uploads first. An import that has claimed an upload holds that row locked until
+                // it commits, so this locking read waits for it; the records read after it then
+                // sees the committed record. In the other order the records read could miss a
+                // record committed while the uploads read was waiting.
+                $keptFor = $this->db->table('contract_import_uploads')
                     ->where('disk', $planned['disk'])
                     ->where('path', $planned['path'])
-                    ->where('id', '!=', $planned['id'])
-                    ->whereNull('bytes_purged_at')
+                    ->whereNotNull('uploaded_at')
+                    ->whereNull('consumed_at')
+                    ->where('expires_at', '>', CarbonImmutable::now()->toDateTimeString())
                     ->sharedLock()
                     ->first(['id']) !== null
-                    || $this->db->table('contract_import_uploads')
+                    || $this->db->table('contract_imported_records')
                         ->where('disk', $planned['disk'])
                         ->where('path', $planned['path'])
-                        ->whereNotNull('uploaded_at')
-                        ->whereNull('consumed_at')
-                        ->where('expires_at', '>', CarbonImmutable::now()->toDateTimeString())
+                        ->where('id', '!=', $planned['id'])
+                        ->whereNull('bytes_purged_at')
                         ->sharedLock()
                         ->first(['id']) !== null;
 
