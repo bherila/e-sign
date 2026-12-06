@@ -118,7 +118,8 @@ final class SesFeedbackProcessor
      * @param  array<string, mixed>  $envelope
      * @return bool Whether anything was recorded. False means the envelope's `Message` was
      *              not usable SES JSON, which is not an error worth a non-2xx: SNS would
-     *              redeliver it forever.
+     *              redeliver it forever. It is also false for an unmatched event that could
+     *              not have changed anything (see MailFeedbackRecorder), which is discarded.
      */
     public function processNotification(array $envelope): bool
     {
@@ -145,7 +146,7 @@ final class SesFeedbackProcessor
             $payload = $classification + $payload;
         }
 
-        $this->recorder->record(
+        $row = $this->recorder->record(
             source: MailEventSource::Ses,
             event: $type,
             messageId: $primaryMessageId,
@@ -156,7 +157,7 @@ final class SesFeedbackProcessor
             bounce: $this->mapper->bounceReport($type, $message),
         );
 
-        return true;
+        return $row !== null;
     }
 
     /**

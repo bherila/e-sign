@@ -41,7 +41,7 @@ final class BrevoFeedbackProcessor
             }
 
             try {
-                $this->recorder->record(
+                $row = $this->recorder->record(
                     source: MailEventSource::Brevo,
                     event: $name,
                     messageId: is_string($event['message_id'] ?? null) ? $event['message_id'] : null,
@@ -51,7 +51,9 @@ final class BrevoFeedbackProcessor
                     bounce: $this->mapper->bounceReport($event),
                 );
 
-                $recorded++;
+                // Null is an unmatched event that could not have changed anything (another
+                // application's `delivered` on a shared account): discarded, so not recorded.
+                $row === null ? $ignored++ : $recorded++;
             } catch (Throwable) {
                 // Swallowed on purpose. A single malformed event in a batch must not make
                 // Brevo redeliver the batch forever, and it must not make the endpoint look

@@ -28,10 +28,14 @@ use Illuminate\Support\Facades\DB;
  * the wrong one bounced would tell a sender their counterparty is unreachable when the
  * message that failed was a different agreement's reminder.
  *
- * A Message-ID with no row is recorded as an orphan rather than dropped. Feedback about
- * messages this deployment never sent is normal (a restored database, a shared sending
- * domain, a webhook pointed at the wrong environment), and a silent 200 would make a
- * misconfigured provider indistinguishable from a quiet one.
+ * A Message-ID with no row is recorded as an orphan rather than dropped, but only when the
+ * event is a failure (it would have made the message `bounced` or `complained`). Feedback
+ * about messages this deployment never sent is normal (a restored database, a shared
+ * sending domain, a webhook pointed at the wrong environment), and a silent 200 would make a
+ * misconfigured provider indistinguishable from a quiet one. A failure is the signal worth
+ * keeping. Everything else is discarded when unmatched: a provider account shared with other
+ * applications posts a `delivered` for each of their messages, and nothing here can ever act
+ * on one without a row, so storing them would only grow the table with other people's mail.
  *
  * Out-of-order and duplicate webhooks are expected. Providers retry, and a `delivered` can
  * arrive after the `bounce` that superseded it, so ordering is decided by
@@ -65,6 +69,9 @@ final class MailFeedbackRecorder
      *                                                  SesFeedbackProcessor::messageIds().
      * @param  BounceReport|null  $bounce  The provider's classification, when this event is a
      *                                     bounce. Ignored unless `$state` is `bounced`.
+     * @return OutboundMailEvent|null Null only when the event matched no message and could not
+     *                                have changed one to `bounced` or `complained`, so nothing
+     *                                was stored.
      */
     public function record(
         MailEventSource $source,
@@ -75,7 +82,7 @@ final class MailFeedbackRecorder
         ?Carbon $occurredAt = null,
         array $alternateMessageIds = [],
         ?BounceReport $bounce = null,
-    ): OutboundMailEvent {
+    ): ?OutboundMailEvent {
         $normalized = MessageId::normalize($messageId);
         $redacted = $this->redactor->payload($payload);
         $occurredAt ??= Carbon::now();
@@ -88,6 +95,10 @@ final class MailFeedbackRecorder
         $normalized = $mail?->message_id ?? $normalized;
 
         if ($mail === null) {
+            if (! $this->isFailure($state)) {
+                return null;
+            }
+
             return OutboundMailEvent::create([
                 'outbound_mail_id' => null,
                 'source' => $source,
@@ -145,6 +156,17 @@ final class MailFeedbackRecorder
 
             return $row;
         });
+    }
+
+    /**
+     * Whether an event with this mapped state is worth keeping when it matches no message.
+     * Only a bounce or a complaint is: a misconfigured webhook shows up as failures nobody
+     * can trace, while accepted/delivered (and events that map to no state) are what every
+     * other application on a shared provider account produces constantly.
+     */
+    private function isFailure(?MailState $state): bool
+    {
+        return $state === MailState::Bounced || $state === MailState::Complained;
     }
 
     /**
