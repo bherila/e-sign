@@ -157,6 +157,51 @@ class BrevoMailWebhookTest extends TestCase
         $this->assertSame(MailState::SentToProvider, $mail->fresh()?->state);
     }
 
+    public function test_an_unmatched_event_that_could_not_change_anything_is_discarded_and_counted_ignored(): void
+    {
+        $mail = $this->sentMail('known@mail.example.test');
+
+        // Another application's mail on the shared Brevo account: no row here, and nothing
+        // here could ever act on it. Deferred and unknown names map to no state at all.
+        $this->deliver([
+            $this->event('delivered', 'someone-elses@mail.example.test'),
+            $this->event('request', 'someone-elses@mail.example.test'),
+            $this->event('deferred', 'someone-elses@mail.example.test'),
+            $this->event('unsubscribed', 'someone-elses@mail.example.test'),
+            $this->event('somethingNew', 'someone-elses@mail.example.test'),
+        ])->assertOk()->assertJson(['recorded' => 0, 'ignored' => 5]);
+
+        $this->assertSame(0, OutboundMailEvent::query()->count());
+        $this->assertSame(MailState::SentToProvider, $mail->fresh()?->state);
+    }
+
+    public function test_unmatched_failures_are_still_orphans_and_counted_recorded(): void
+    {
+        $this->deliver([
+            $this->event('softBounce', 'other-1@mail.example.test'),
+            $this->event('blocked', 'other-2@mail.example.test'),
+            $this->event('invalid_email', 'other-3@mail.example.test'),
+            $this->event('spam', 'other-4@mail.example.test'),
+            $this->event('delivered', 'other-5@mail.example.test'),
+        ])->assertOk()->assertJson(['recorded' => 4, 'ignored' => 1]);
+
+        $this->assertSame(4, OutboundMailEvent::query()->whereNull('outbound_mail_id')->count());
+        $this->assertSame(0, OutboundMailEvent::query()->where('event', 'delivered')->count());
+    }
+
+    public function test_a_matched_delivered_still_updates_state_and_counts_recorded(): void
+    {
+        $mail = $this->sentMail('ours@mail.example.test');
+
+        $this->deliver([
+            $this->event('delivered', 'ours@mail.example.test'),
+            $this->event('delivered', 'someone-elses@mail.example.test'),
+        ])->assertOk()->assertJson(['recorded' => 1, 'ignored' => 1]);
+
+        $this->assertSame(MailState::Delivered, $mail->fresh()?->state);
+        $this->assertSame(1, OutboundMailEvent::query()->count());
+    }
+
     public function test_a_late_delivered_does_not_undo_a_bounce(): void
     {
         $mail = $this->sentMail('ordering@mail.example.test');

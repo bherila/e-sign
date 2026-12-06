@@ -541,6 +541,15 @@ class SesMailWebhookTest extends TestCase
         $this->assertSame('not-ours-0100019a', $orphan->message_id);
     }
 
+    public function test_a_verified_delivery_for_an_unknown_message_is_discarded(): void
+    {
+        $this->postSns($this->signed($this->notification('Delivery', 'not-ours-0100019b')))
+            ->assertOk()
+            ->assertJson(['status' => 'ignored']);
+
+        $this->assertSame(0, OutboundMailEvent::query()->where('message_id', 'not-ours-0100019b')->count());
+    }
+
     public function test_an_envelope_whose_message_is_not_ses_json_is_acknowledged_and_ignored(): void
     {
         $envelope = $this->notification('Delivery', 'anything');

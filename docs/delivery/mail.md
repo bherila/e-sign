@@ -210,10 +210,18 @@ and SES each spell the same identifier differently. SES goes further and reports
 identifier of its own that is not the SMTP `Message-ID` at all; see
 [SES's message id is not the SMTP `Message-ID`](#sess-message-id-is-not-the-smtp-message-id).
 
-Feedback about a Message-ID with no row is recorded as an **orphan** rather than dropped.
-That happens routinely: a restored backup, a shared sending domain, a webhook pointed at the
-wrong environment. A silent 200 would make a misconfigured provider indistinguishable from a
-quiet one.
+Feedback about a Message-ID with no row is recorded as an **orphan** only when it is a
+failure: an event that would have moved the message to `bounced` or `complained` (hard or soft
+bounce, blocked, invalid address, spam). Those happen routinely (a restored backup, a shared
+sending domain, a webhook pointed at the wrong environment), and a silent 200 would make a
+misconfigured provider indistinguishable from a quiet one.
+
+Every other unmatched event is **discarded**, not stored, and counted as `ignored` in the
+Brevo response (SES answers `status: ignored`). That covers `delivered`, `request`, and the
+events that move no state (`deferred`, `unsubscribed`, names this application does not know).
+Without a row this application can never act on them, and a provider account shared with other
+applications delivers a `delivered` for every one of their messages, so keeping them would fill
+the event log with other people's mail. A matched event is unaffected and is always recorded.
 
 Duplicate and out-of-order webhooks are expected. Providers retry, so a `delivered` can
 arrive after the `bounce` that superseded it. Ordering is decided by rank
@@ -438,7 +446,7 @@ check failed — an endpoint that mutates mail state should not explain to an un
 caller how to satisfy it.
 
 **A refusal is never silent.** Every one writes an `outbound_mail_events` row with
-`outbound_mail_id` null — the same orphan shape unmatched feedback takes — carrying the reason
+`outbound_mail_id` null — the same orphan shape unmatched failure feedback takes — carrying the reason
 token (`topic_not_allowlisted`, `signature_invalid`, `timestamp_outside_replay_window`, …) and
 the ARN the message claimed. An operator who has just mistyped `ESIGN_MAIL_SES_TOPIC_ARNS`
 otherwise sees nothing at all: SNS reports a 403 on its side, this side reports nothing, and
@@ -532,8 +540,9 @@ about it. That value becomes `state_changed_at`, so the send time would stamp a 
 backwards to send and break both the operator timeline and the 24-hour windows the backlog
 probe and `esign:mail:backlog` read.
 
-Feedback about a message id with no row is recorded as an orphan rather than answered 404, for
-the same reasons as Brevo's.
+Feedback about a message id with no row is answered 200, not 404, for the same reasons as
+Brevo's: a failure is recorded as an orphan and anything that could not have changed a state is
+discarded (see the orphan rule above).
 
 #### Turning SES feedback on
 
