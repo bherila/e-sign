@@ -257,6 +257,15 @@ It lives in a database the application can write to, so it is **not** an indepen
 and `docs/HANDOFF.md` section 8 requires saying so rather than implying tamper-proof storage.
 Off-host checkpoints and signer copies are what would make it one, and they are separate work.
 
+Each row records the encoding its digest was computed under in `encoding`
+(`App\Domain\Signing\Envelopes\AttestationDigest`). Null is `esign.attestation.v1`, which hashes
+the raw `session_ref` and the minimized `client_evidence`; every acceptance written since is
+`esign.attestation.v2`, which hashes their SHA-256 digests instead (`session_ref_sha256`,
+`client_evidence_sha256`) so the digest can be recomputed from an evidence export without
+disclosing either. A stored digest is never re-encoded; anything that re-verifies a chain goes
+through `AttestationDigest::recompute()`, which dispatches on the row's encoding, and the chain
+links across the change because `prev` is the previous row's digest whichever encoding made it.
+
 `client_evidence` is minimized by an allowlist (`ip`, `user_agent`, `accept_language`,
 `client_timezone`, `channel`), not by a scrubber: an allowlist only has to be right about
 what it keeps. It corroborates a session and is never identity proof.

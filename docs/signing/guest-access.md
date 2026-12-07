@@ -360,11 +360,11 @@ An acceptance writes one `recipient_attestations` row, and that row *is* the acc
 |---|---|---|
 | `session_ref` | `signing_sessions.public_id` | Also the idempotency key. |
 | `verification_method` | the session | `email_link` or `email_otp`. Not a claim about identity. |
-| `otp_challenge_ref` | `signing_sessions.otp_challenge_ref` | The public id of the one-time code that admitted the session, or null when none was asked for (issue #166). Beside the digest, not in it: `session_ref` is already bound by `esign.attestation.v1`, and the session names the same code, so existing digests stay recomputable. A public id rather than a foreign key, because retention can purge the challenge row and the citation must outlive it. |
+| `otp_challenge_ref` | `signing_sessions.otp_challenge_ref` | The public id of the one-time code that admitted the session, or null when none was asked for (issue #166). Beside the digest, not in it: `session_ref` is already bound (raw by `esign.attestation.v1`, as its SHA-256 by `esign.attestation.v2`), and the session names the same code, so existing digests stay recomputable. A public id rather than a foreign key, because retention can purge the challenge row and the citation must outlive it. |
 | `consent_policy_version` | the envelope's snapshot, echoed by the form and checked | A mismatch is `ConsentMismatch`, never a silent acceptance of current text. |
 | `material_values_sha256` | echoed from what the page rendered | Refused if it has moved — `StaleReview`, a 409, and a page asking the person to read it again. |
 | `accepted_at` | the server clock, UTC | Never a client timestamp. |
-| `client_evidence` | `ClientEvidence`'s allowlist | `ip`, `user_agent`, `accept_language`, `channel`. Nothing else. |
+| `client_evidence` | `ClientEvidence`'s allowlist | `ip`, `user_agent`, `accept_language`, `channel`. Nothing else. Never exported: an `esign.attestation.v2` digest binds `client_evidence_sha256` (stored beside it), which the evidence export carries instead ([finalization.md](../evidence/finalization.md#verifying-an-export-offline)). |
 
 `client_evidence` is an allowlist, not a scrubber: an allowlist only has to be right about what
 it keeps. Deliberately absent are cookies, session identifiers, the referrer (this surface sends

@@ -1856,19 +1856,24 @@ final readonly class EnvelopeStateMachine
             ->orderByDesc('id')
             ->first();
 
-        $acceptedAtString = $acceptedAt->format(AttestationDigest::TIME_FORMAT);
+        $acceptedAtString = $acceptedAt->utc()->format(AttestationDigest::TIME_FORMAT);
 
-        $digest = AttestationDigest::compute(
+        // v2: every input is exported in evidence.json or is a digest that is, so the digest
+        // can be recomputed from an export alone. The previous row may be v1; `prev` is its
+        // digest either way, so a chain that spans the change still links.
+        $clientEvidenceSha256 = AttestationDigest::clientEvidenceSha256($request->clientEvidence);
+
+        $digest = AttestationDigest::computeV2(
             $locked->public_id,
             $recipient->public_id,
             $locked->document_sha256,
             $locked->field_schema_sha256,
             $materialDigest,
             $locked->consent_policy_version,
-            $request->sessionRef,
+            AttestationDigest::sessionRefSha256($request->sessionRef),
             $acceptedAtString,
             $request->verificationMethod,
-            $request->clientEvidence,
+            $clientEvidenceSha256,
             $previous?->attestation_sha256,
         );
 
@@ -1884,8 +1889,10 @@ final readonly class EnvelopeStateMachine
             'verification_method' => $request->verificationMethod,
             'otp_challenge_ref' => $request->otpChallengeRef,
             'client_evidence' => $request->clientEvidence,
+            'client_evidence_sha256' => $clientEvidenceSha256,
             'prev_attestation_sha256' => $previous?->attestation_sha256,
             'attestation_sha256' => $digest,
+            'encoding' => AttestationDigest::ENCODING_V2,
         ]);
     }
 

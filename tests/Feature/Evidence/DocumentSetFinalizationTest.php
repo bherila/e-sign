@@ -8,6 +8,7 @@ use App\Domain\Evidence\Contracts\ArtifactValidator;
 use App\Domain\Evidence\Finalization\Artifacts\Artifact;
 use App\Domain\Evidence\Finalization\Artifacts\ArtifactKind;
 use App\Domain\Evidence\Finalization\EnvelopeFinalizer;
+use App\Domain\Evidence\Finalization\EvidenceExporter;
 use App\Domain\Evidence\Finalization\Exceptions\FinalizationException;
 use App\Domain\Preparation\Documents\DocumentSet;
 use App\Domain\Signing\Envelopes\EnvelopeState;
@@ -17,6 +18,7 @@ use App\Domain\Signing\Models\EnvelopeDocument;
 use App\Domain\Signing\Models\RecipientAttestation;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
+use Symfony\Component\Process\Process;
 use Tests\Support\FinalizationScenario;
 use Tests\Support\PdfFixtures;
 use Tests\Support\SigningFixtures;
@@ -126,6 +128,38 @@ class DocumentSetFinalizationTest extends TestCase
             'document_sha256' => $first->sha256,
             'additional_document_revision_ids' => [$second->getKey()],
         ]);
+    }
+
+    public function test_a_document_set_export_verifies_offline_member_by_member_and_as_a_set(): void
+    {
+        [, $envelope] = $this->signedSet();
+        app(EnvelopeFinalizer::class)->finalize($envelope);
+
+        $path = app(EvidenceExporter::class)->bundle($envelope->refresh());
+
+        try {
+            $process = new Process([PHP_BINARY, base_path('scripts/verify-evidence.php'), $path, '--json']);
+            $process->run();
+            $report = json_decode($process->getOutput(), true, 512, JSON_THROW_ON_ERROR);
+        } finally {
+            @unlink($path);
+        }
+
+        $this->assertSame(0, $process->getExitCode(), $process->getOutput());
+        $byCheck = collect($report['results'])->keyBy('check');
+
+        // Each member's reviewed revision, then the esign.document_set.v1 digest over them.
+        $this->assertSame('PASS', $byCheck['document_sha256:1']['status']);
+        $this->assertSame('PASS', $byCheck['document_sha256:2']['status']);
+        $this->assertSame('PASS', $byCheck['document_sha256']['status']);
+        $this->assertSame($envelope->documentSet()->digest(), $byCheck['document_sha256']['computed']);
+        $this->assertSame('PASS', $byCheck['artifact:executed_document:1']['status']);
+        $this->assertSame('PASS', $byCheck['artifact:executed_document:2']['status']);
+
+        foreach (RecipientAttestation::query()->where('envelope_id', $envelope->getKey())->get() as $attestation) {
+            $this->assertSame('PASS', $byCheck['attestation_sha256:'.$attestation->public_id]['status']);
+            $this->assertSame('PASS', $byCheck['attestation_binds:'.$attestation->public_id]['status']);
+        }
     }
 
     /**
