@@ -59,7 +59,8 @@ class AgentOAuthServiceProvider extends ServiceProvider
 
         // After the auth package's own bindings (package providers register first), which these
         // extend: the package keeps every resource and owner check, and these add the
-        // workspace. Codes and refresh tokens are only the package's while the server is on.
+        // workspace. Codes and refresh tokens are only the package's while the server is on, which is
+        // wherever its signing keys are configured (config/bherila-auth.php).
         $this->app->bind(AccessTokenRepository::class, WorkspaceBoundAccessTokenRepository::class);
 
         if ((bool) config('bherila-auth.oauth_server.enabled', false)) {
