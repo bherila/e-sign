@@ -687,12 +687,21 @@ jobs:
           E2E_WORK: ${{ runner.temp }}/cpanel-e2e
         run: scripts/e2e/cpanel-smoke.sh
 
-  validation:
-    name: Independent seal validation (pyHanko)
+  seal-candidates:
+    # The one place CI seals validation artifacts with the change under test. Both validators
+    # below download exactly these bytes and check every SHA-256 before reading them, so a green
+    # pyHanko result and a green DSS result are statements about the same artifacts, and both
+    # are about what this change's sealer emits. See scripts/seal-candidates.sh.
+    name: Seal candidate validation artifacts
     needs: changes
     if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.docker == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
+    outputs:
+      # The digest of SHA256SUMS itself, handed to the validator jobs through the job graph
+      # rather than through the artifact store, so a manifest replaced together with the files
+      # it lists cannot verify against itself.
+      sums-sha256: ${{ steps.seal.outputs.sums-sha256 }}
     steps:
       - uses: actions/checkout@v7
 
@@ -718,6 +727,33 @@ jobs:
       - name: Prepare Laravel environment
         run: cp .env.example .env && php artisan key:generate --no-interaction --force
 
+      # Seals every artifact tests/Fixtures/validation holds a committed specimen of, into a
+      # scratch directory, with this commit's code. That includes the seal-key rotation pair
+      # (issue #29) and the B-T artifacts when a timestamp authority answers. The committed
+      # specimens are not touched; they remain a separate regression corpus for DSS.
+      - name: Seal the candidate artifacts and write their SHA-256 manifest
+        id: seal
+        run: scripts/seal-candidates.sh generate "$RUNNER_TEMP/seal-candidates"
+
+      - name: Publish the candidate artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: seal-candidates
+          path: ${{ runner.temp }}/seal-candidates/
+          if-no-files-found: error
+          retention-days: 7
+
+  validation:
+    name: Independent seal validation (pyHanko)
+    needs: [changes, seal-candidates]
+    if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.docker == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      # The checkout supplies the scripts and the trust anchors only. No PHP and no resealing:
+      # the artifacts are the ones `seal-candidates` sealed, byte for byte.
+      - uses: actions/checkout@v7
+
       - name: Install pyHanko
         run: |
           python3 -m venv /tmp/pyhanko-venv
@@ -726,15 +762,28 @@ jobs:
           # gives the library and no `pyhanko` entry point.
           /tmp/pyhanko-venv/bin/pip install --quiet pyhanko pyhanko-cli
 
-      # Reseals every artifact in tests/Fixtures/validation and checks each against the
-      # outcome tests/Fixtures/validation/manifest.tsv requires. That includes the seal-key
-      # rotation rows (issue #29): an artifact sealed under the retired key must be judged
-      # VALID against the retired key's trust anchor and INVALID against the anchor of the
-      # key that replaced it, and the artifact sealed under the new key must do the reverse.
-      - name: Reseal the artifacts and validate them
+      - name: Download the candidate artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: seal-candidates
+          path: ${{ runner.temp }}/seal-candidates
+          digest-mismatch: error
+
+      - name: Verify every candidate artifact against its SHA-256 manifest
+        env:
+          SUMS_SHA256: ${{ needs.seal-candidates.outputs.sums-sha256 }}
+          ESIGN_REQUIRE_SUMS_DIGEST: '1'
+        run: scripts/seal-candidates.sh verify "$RUNNER_TEMP/seal-candidates" "$SUMS_SHA256"
+
+      # Checks each candidate artifact against the outcome its manifest.tsv requires. That
+      # includes the seal-key rotation rows (issue #29): an artifact sealed under the retired
+      # key must be judged VALID against the retired key's trust anchor and INVALID against
+      # the anchor of the key that replaced it, and the artifact sealed under the new key must
+      # do the reverse.
+      - name: Validate the candidate artifacts
         env:
           PYHANKO_VENV: /tmp/pyhanko-venv
-        run: scripts/validate-seal.sh --regenerate
+        run: scripts/validate-seal.sh --dir "$RUNNER_TEMP/seal-candidates"
 
       - name: Upload the validator output
         if: always()
@@ -742,28 +791,29 @@ jobs:
         with:
           name: pyhanko-validation
           path: |
-            tests/Fixtures/validation/pyhanko-output.txt
-            tests/Fixtures/validation/manifest.tsv
-            tests/Fixtures/validation/*.pdf
+            ${{ runner.temp }}/seal-candidates/pyhanko-output.txt
+            ${{ runner.temp }}/seal-candidates/manifest.tsv
+            ${{ runner.temp }}/seal-candidates/SHA256SUMS
+            ${{ runner.temp }}/seal-candidates/provenance.txt
           if-no-files-found: warn
           retention-days: 7
 
   pades-profile:
     name: PAdES profile conformance (DSS)
-    needs: changes
+    needs: [changes, seal-candidates]
     if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.docker == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     # Deliberately a separate job from `validation` rather than another step inside it. The two
     # validators answer different questions — pyHanko: is the seal sound and trusted; DSS: which
     # ETSI baseline profile does it actually satisfy — and a JVM or Maven Central problem here
-    # must not be able to take the pyHanko evidence down with it, or the reverse.
+    # must not be able to take the pyHanko evidence down with it, or the reverse. Both read the
+    # same candidate bytes from `seal-candidates`.
     steps:
       - uses: actions/checkout@v7
 
-      # No PHP, no Composer, no resealing: this job reads the committed artifact bytes exactly
-      # as they are. Regeneration belongs to the `validation` job, which owns the sealer's
-      # freshness. Java is the only runtime here and it never leaves CI (see .dockerignore).
+      # No PHP, no Composer, no resealing. Java is the only runtime here and it never leaves CI
+      # (see .dockerignore).
       - name: Set up Java
         uses: actions/setup-java@v6
         with:
@@ -774,7 +824,30 @@ jobs:
           cache: maven
           cache-dependency-path: tools/dss/pom.xml
 
-      - name: Check the PAdES profile of every committed artifact
+      - name: Download the candidate artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: seal-candidates
+          path: ${{ runner.temp }}/seal-candidates
+          digest-mismatch: error
+
+      - name: Verify every candidate artifact against its SHA-256 manifest
+        env:
+          SUMS_SHA256: ${{ needs.seal-candidates.outputs.sums-sha256 }}
+          ESIGN_REQUIRE_SUMS_DIGEST: '1'
+        run: scripts/seal-candidates.sh verify "$RUNNER_TEMP/seal-candidates" "$SUMS_SHA256"
+
+      # The profile this change's sealer actually emits: the same bytes pyHanko judges.
+      - name: Check the PAdES profile of the candidate artifacts
+        env:
+          MAVEN_ARGS: --batch-mode --no-transfer-progress
+        run: scripts/validate-pades-profile.sh --dir "$RUNNER_TEMP/seal-candidates" --out "$RUNNER_TEMP/dss-candidates"
+
+      # The committed specimens, read exactly as they are: a regression corpus, so a DSS or
+      # policy change that moves a verdict on known bytes is visible on its own. Runs even when
+      # the candidate check failed, so one result never hides the other.
+      - name: Check the PAdES profile of the committed specimens
+        if: ${{ !cancelled() }}
         env:
           MAVEN_ARGS: --batch-mode --no-transfer-progress
         run: scripts/validate-pades-profile.sh
@@ -785,6 +858,7 @@ jobs:
         with:
           name: dss-pades-profile
           path: |
+            ${{ runner.temp }}/dss-candidates
             tests/Fixtures/validation/dss-output.txt
             tests/Fixtures/validation/dss-report.json
             tests/Fixtures/validation/pades-profile-manifest.tsv
@@ -943,7 +1017,7 @@ jobs:
 
   result:
     name: CI result
-    needs: [changes, test, database, auth-manager-integration, licenses, audit, image, compose-e2e, cpanel-e2e, validation, pades-profile]
+    needs: [changes, test, database, auth-manager-integration, licenses, audit, image, compose-e2e, cpanel-e2e, seal-candidates, validation, pades-profile]
     if: always()
     runs-on: ubuntu-24.04-arm
     steps:
@@ -974,6 +1048,9 @@ jobs:
             exit 1
           fi
           if [[ "${{ needs['cpanel-e2e'].result }}" == "failure" || "${{ needs['cpanel-e2e'].result }}" == "cancelled" ]]; then
+            exit 1
+          fi
+          if [[ "${{ needs['seal-candidates'].result }}" == "failure" || "${{ needs['seal-candidates'].result }}" == "cancelled" ]]; then
             exit 1
           fi
           if [[ "${{ needs.validation.result }}" == "failure" || "${{ needs.validation.result }}" == "cancelled" ]]; then

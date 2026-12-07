@@ -15,10 +15,21 @@
 # a DSS or JVM infrastructure problem must not be able to mask a pyHanko regression, or the
 # reverse.
 #
+# Which bytes it reads:
+#   * By default, the committed specimens under tests/Fixtures/validation/ exactly as they are,
+#     which is what docs/stage0/sealing.md promised a later DSS pass would do. They are a
+#     regression corpus: a DSS or policy change that moved a verdict on known bytes shows here.
+#   * With --dir DIR, a candidate set sealed by the change under test. CI's `seal-candidates`
+#     job seals once (scripts/seal-candidates.sh generate) and publishes the bytes with a
+#     SHA-256 manifest; this job and the pyHanko job each verify every digest
+#     (scripts/seal-candidates.sh verify) and then validate those exact bytes. That is what
+#     makes a green DSS result a statement about what this change's sealer emits. The
+#     expectations still come from the committed pades-profile-manifest.tsv in this checkout,
+#     never from the candidate directory.
+#
 # What it does NOT do:
-#   * It never reseals. It reads the committed bytes under tests/Fixtures/validation/ exactly
-#     as they are, which is what docs/stage0/sealing.md promised a later DSS pass would do.
-#     Regeneration stays with the pyHanko job, which owns the sealer's freshness.
+#   * It never reseals. Sealing belongs to scripts/seal-candidates.sh (and, for the committed
+#     specimens, to `scripts/validate-seal.sh --regenerate`).
 #   * It trusts only the anchor the manifest names for that row, and nothing else — no OS
 #     store, no EU trusted list, no online CRL or OCSP fetch. The run is fully offline after
 #     the Maven dependencies are resolved, so its verdicts do not depend on the runner's
@@ -34,6 +45,14 @@
 # Usage:
 #   scripts/validate-pades-profile.sh              # build the tool if needed, then validate
 #   scripts/validate-pades-profile.sh --rebuild    # force a clean rebuild of the tool first
+#   scripts/validate-pades-profile.sh --dir DIR --out OUT
+#       validate the candidate artifacts in DIR; write dss-output.txt, dss-report.json and
+#       DSS's XML reports under OUT instead of next to the committed specimens
+#
+# A B-T artifact that is absent from DIR because no timestamp authority answered when it was
+# sealed (it is named in DIR/b-t-skipped.txt, as scripts/validate-seal.sh also reads) is
+# reported as SKIPPED with a warning, not passed over and not failed.
+# ESIGN_REQUIRE_ALL_ARTIFACTS=1 turns a skip into a failure, as in scripts/validate-seal.sh.
 #
 # Environment:
 #   MAVEN_ARGS   extra arguments for the Maven build (CI passes --batch-mode -o where useful)
@@ -42,22 +61,73 @@
 # outcome the manifest requires.
 set -euo pipefail
 
+caller_dir="$PWD"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
+absolute() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$caller_dir/$1" ;;
+    esac
+}
+
+# The expectations are always the committed ones; only the artifact bytes can come from elsewhere.
+manifest='tests/Fixtures/validation/pades-profile-manifest.tsv'
 validation_dir='tests/Fixtures/validation'
-manifest="$validation_dir/pades-profile-manifest.tsv"
 tool_dir='tools/dss'
 policy="$tool_dir/validation-policy.xml"
 jar="$tool_dir/target/pades-profile-check.jar"
 report_dir="$tool_dir/reports"
 json_output="$validation_dir/dss-report.json"
 output_file="$validation_dir/dss-output.txt"
+artifact_source='the committed specimens'
 
 rebuild=0
-if [ "${1:-}" = '--rebuild' ]; then
-    rebuild=1
+candidate_dir=''
+out_dir=''
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --rebuild) rebuild=1 ;;
+        --dir|--out)
+            [ -n "${2:-}" ] || { echo "error: $1 needs a directory." >&2; exit 2; }
+            if [ "$1" = '--dir' ]; then
+                candidate_dir="$(absolute "$2")"
+            else
+                out_dir="$(absolute "$2")"
+            fi
+            shift
+            ;;
+        *) echo "error: unknown argument '$1'." >&2; exit 2 ;;
+    esac
+    shift
+done
+
+if [ -n "$candidate_dir" ]; then
+    if [ ! -d "$candidate_dir" ]; then
+        echo "error: $candidate_dir is not a directory." >&2
+        exit 1
+    fi
+    if [ -z "$out_dir" ]; then
+        # Never write the candidate run's reports over the committed corpus's.
+        echo 'error: --dir needs --out, so the candidate reports do not overwrite the committed ones.' >&2
+        exit 2
+    fi
+    validation_dir="$candidate_dir"
+    artifact_source='a candidate set sealed by the change under test'
 fi
+if [ -n "$out_dir" ]; then
+    mkdir -p "$out_dir"
+    report_dir="$out_dir/reports"
+    json_output="$out_dir/dss-report.json"
+    output_file="$out_dir/dss-output.txt"
+fi
+skipped_list="$validation_dir/b-t-skipped.txt"
+
+# A file the fixture writer recorded as skipped because no timestamp authority answered.
+recorded_as_skipped() {
+    [ -f "$skipped_list" ] && grep -qF "$1:" "$skipped_list"
+}
 
 # Trust modes, named per row in the manifest so nothing is inferred from a filename. The names
 # match scripts/validate-seal.sh's, minus fixture-plus-system: this check is never given an OS
@@ -128,8 +198,12 @@ while IFS=$'\t' read -r file trust level conclusion timestamps note; do
         exit 1
     fi
     if [ ! -f "$validation_dir/$file" ]; then
+        if recorded_as_skipped "$file"; then
+            continue
+        fi
         echo "error: $validation_dir/$file is listed in $manifest but not present." >&2
-        echo '       Regenerate the fixtures with the pyHanko job, or fix the manifest.' >&2
+        echo '       Regenerate the artifacts (scripts/seal-candidates.sh, or' >&2
+        echo '       scripts/validate-seal.sh --regenerate for the committed set), or fix the manifest.' >&2
         exit 1
     fi
     case " ${modes[*]-} " in
@@ -156,6 +230,7 @@ for mode in "${modes[@]}"; do
             ''|'#'*) continue ;;
         esac
         [ "$trust" = "$mode" ] || continue
+        [ -f "$validation_dir/$file" ] || continue
         case " ${mode_artifacts[*]-} " in
             *" $validation_dir/$file "*) ;;
             *) mode_artifacts+=("$validation_dir/$file") ;;
@@ -201,17 +276,33 @@ log "policy: $policy (DSS stock policy with two marked edits; see the file heade
 for mode in "${modes[@]}"; do
     log "trust mode $mode: $(trust_anchor_for "$mode") — the only anchor, no OS store and no trusted list"
 done
-log "artifacts: the committed bytes under $validation_dir, not resealed"
+log "artifacts: $artifact_source, $validation_dir, read as they are and not resealed"
+if [ -f "$validation_dir/provenance.txt" ]; then
+    while IFS= read -r line; do
+        log "  $line"
+    done < "$validation_dir/provenance.txt"
+fi
 log "validated at: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 log ''
 
 failures=0
 checked=0
+skipped=0
 
 while IFS=$'\t' read -r file trust want_level want_conclusion want_timestamps note; do
     case "$file" in
         ''|'#'*) continue ;;
     esac
+
+    if [ ! -f "$validation_dir/$file" ]; then
+        # Only reachable for a file the writer recorded as skipped; anything else absent was
+        # already a hard failure above.
+        log "SKIPPED  $file ($trust) — no artifact was produced on the run that sealed this set"
+        log "         $(grep -F "$file:" "$skipped_list" | head -1)"
+        log ''
+        skipped=$((skipped + 1))
+        continue
+    fi
 
     line="$(awk -F'\t' -v f="$file" '$1 == f { print; exit }' "$summary_dir/$trust.tsv")"
     if [ -z "$line" ]; then
@@ -254,12 +345,20 @@ awk '
 ' "$json_output" | tee -a "$output_file"
 log ''
 
-log "Checked $checked manifest row(s) across ${#modes[@]} trust mode(s); $failures did not report what the manifest requires."
+log "Checked $checked manifest row(s) across ${#modes[@]} trust mode(s); $skipped skipped; $failures did not report what the manifest requires."
 
 if [ "$failures" -ne 0 ]; then
     echo "PAdES profile check failed. Full output in $output_file, JSON in $json_output," >&2
     echo "DSS's own XML reports in $report_dir." >&2
     exit 1
+fi
+
+if [ "$skipped" -ne 0 ]; then
+    echo "::warning title=PAdES profile check incomplete::$skipped manifest row(s) had no artifact (no timestamp authority answered when $validation_dir was sealed)."
+    if [ "${ESIGN_REQUIRE_ALL_ARTIFACTS:-0}" = '1' ]; then
+        echo "ESIGN_REQUIRE_ALL_ARTIFACTS=1 and $skipped row(s) were skipped." >&2
+        exit 1
+    fi
 fi
 
 echo "PAdES profile check passed ($checked rows, ${#modes[@]} trust modes). Output in $output_file, JSON in $json_output."

@@ -134,6 +134,25 @@ final class RetentionScenario
         return array_values(array_unique($paths));
     }
 
+    /**
+     * Put bytes behind every factory-made original upload that has none.
+     *
+     * `DocumentFactory` makes rows only, and records `sha256(public_id)` as the original's
+     * digest, so the public id is exactly the bytes that digest describes. A restore-drill test
+     * needs every retained object to exist, and this is the one class a scenario does not
+     * otherwise write.
+     */
+    public static function storeFactoryOriginals(): void
+    {
+        foreach (DB::table('documents')->get(['public_id', 'original_disk', 'original_path', 'original_sha256']) as $row) {
+            $disk = Storage::disk((string) $row->original_disk);
+
+            if (hash('sha256', (string) $row->public_id) === $row->original_sha256 && ! $disk->exists((string) $row->original_path)) {
+                $disk->put((string) $row->original_path, (string) $row->public_id);
+            }
+        }
+    }
+
     /** Make a completed envelope look as though it finished long ago. */
     public static function completedDaysAgo(Envelope $envelope, int $days): void
     {
