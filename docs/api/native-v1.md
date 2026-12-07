@@ -222,6 +222,11 @@ Idempotency-Key: 3f7d1c2e-...
   Retry once it finishes.
 - **Keys expire after 24 hours.** Past that the key is not a record of anything, so a retry is
   a real attempt rather than a replay of day-old content.
+- **A replay is authorized like a fresh call.** The key belongs to the credential, or for an OAuth
+  connection to the person, workspace and client (so a retry still replays after a token
+  refresh), but the scopes the route and the body need are checked against what you hold *now*
+  before anything is replayed. If the person's role changed, the connection was granted less, or
+  the credential was revoked, the retry gets that `401` or `403`, not the stored response.
 
 Two details worth knowing:
 

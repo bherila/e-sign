@@ -4,10 +4,6 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Api\V1\Concerns;
 
-use App\Domain\Identity\Credentials\Scope;
-use App\Domain\Integration\Native\ApiException;
-use App\Domain\Integration\Native\ErrorCode;
-
 /**
  * The optional `contract` object on `POST /envelopes` and `PATCH /envelopes/{id}`: send this
  * envelope against an existing contract (docs/contracts/README.md, "Sending against a
@@ -17,7 +13,9 @@ use App\Domain\Integration\Native\ErrorCode;
  * (`Contracts\Lifecycle\EnvelopeLinkRequest`), so the two surfaces that accept it — this API and
  * the sender's pages — give one answer. Writing to a contract's history is `contracts:write`, on
  * top of the `envelopes:write` the route already needs, so a credential that may send envelopes
- * is not thereby allowed to change contracts.
+ * is not thereby allowed to change contracts. That is enforced on the route
+ * (App\Http\Middleware\Api\RequireScopeForField in routes/api.php), not here, so that it runs
+ * before an `Idempotency-Key` replay as well as before a fresh call.
  */
 trait SendsAgainstContract
 {
@@ -50,19 +48,5 @@ trait SendsAgainstContract
         $contract = $this->validated('contract');
 
         return is_array($contract) ? $contract : null;
-    }
-
-    /**
-     * @throws ApiException `insufficient_scope` for a credential without `contracts:write`.
-     */
-    public function assertMaySendAgainstContract(): void
-    {
-        if ($this->contractSpecified() && ! $this->principal()->hasScope(Scope::ContractsWrite)) {
-            throw ApiException::of(
-                ErrorCode::InsufficientScope,
-                'Sending an envelope against a contract writes to that contract\'s history, which needs the contracts:write scope as well.',
-                ['required_scope' => Scope::ContractsWrite->value],
-            );
-        }
     }
 }

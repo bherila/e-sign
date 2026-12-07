@@ -72,8 +72,6 @@ class EnvelopeController extends ApiController
 
     public function store(StoreEnvelopeRequest $request): JsonResponse
     {
-        $request->assertMaySendAgainstContract();
-
         $envelope = $this->envelopes->create(
             $request->workspace(),
             $request->envelopeInput(),
@@ -97,8 +95,6 @@ class EnvelopeController extends ApiController
      */
     public function update(UpdateEnvelopeRequest $request): JsonResponse
     {
-        $request->assertMaySendAgainstContract();
-
         $envelope = $this->envelopes->updateDraft(
             $request->envelope(),
             $request->prefills(),
