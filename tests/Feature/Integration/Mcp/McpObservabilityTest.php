@@ -102,6 +102,31 @@ final class McpObservabilityTest extends TestCase
         $this->assertNull($lines[0]->context['idempotency']);
     }
 
+    /**
+     * Refusals answered before any route middleware runs carry the header as well: the size
+     * ceiling (a global middleware) and a method no route takes (the router's 405). Pages
+     * outside the API are left alone.
+     */
+    public function test_a_refusal_answered_before_routing_still_names_its_request(): void
+    {
+        config(['esign.mcp.max_request_bytes' => 1024]);
+        $body = json_encode(['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list', 'params' => ['pad' => str_repeat('a', 2048)]]);
+
+        $oversized = $this->call('POST', self::MCP_PATH, [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_ACCEPT' => 'application/json, text/event-stream',
+        ], $body)->assertStatus(413);
+        $this->assertMatchesRegularExpression('/^[0-9A-HJKMNP-TV-Z]{26}$/D', (string) $oversized->headers->get('X-Request-Id'));
+
+        $unsupported = $this->call('PUT', self::MCP_PATH)->assertStatus(405);
+        $this->assertMatchesRegularExpression('/^[0-9A-HJKMNP-TV-Z]{26}$/D', (string) $unsupported->headers->get('X-Request-Id'));
+
+        $restUnsupported = $this->call('PATCH', '/api/v1/envelopes')->assertStatus(405);
+        $this->assertMatchesRegularExpression('/^[0-9A-HJKMNP-TV-Z]{26}$/D', (string) $restUnsupported->headers->get('X-Request-Id'));
+
+        $this->assertFalse($this->get('/up')->headers->has('X-Request-Id'));
+    }
+
     public function test_a_request_id_the_client_sends_is_not_taken(): void
     {
         $response = $this->mcp($this->credential(), 'tools/call', ['name' => 'whoami', 'arguments' => new stdClass], [

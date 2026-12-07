@@ -113,7 +113,8 @@ use Illuminate\Support\Facades\Route;
 |
 |   AssignRequestId            the request id on every line it logs and in `X-Request-Id`,
 |                              first so every answer carries it; a tool's in-process REST
-|                              request keeps it
+|                              request keeps it. Also a global middleware (bootstrap/app.php),
+|                              for answers given before any route runs (413, 405)
 |   EnsureMcpEnabled           the kill switch, first, so a switched-off endpoint is a 404 like
 |                              any address that does not exist
 |   McpHttpSecurityMiddleware  the bridge's HTTP edge: exact Host, allow-listed browser Origin,
