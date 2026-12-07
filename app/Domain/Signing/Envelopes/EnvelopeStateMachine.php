@@ -266,21 +266,29 @@ final readonly class EnvelopeStateMachine
      * the second half of invariant 4 (after the freeze, only signer-specific fields, and only
      * from someone who has not signed — which an `active` recipient by definition has not).
      *
+     * `$reviewed` is what the submitting page displayed. When it is given, it is compared with
+     * the locked envelope before anything is written, and a page showing superseded terms is
+     * refused with {@see StaleReview} — the same refusal an acceptance gets. That matters
+     * because the result hands back the envelope's current digest and version, which the page
+     * carries into its acceptance: answering a stale page with them would let it adopt a
+     * review of text it never displayed. The guest signing page always passes it.
+     *
      * @param  array<string, mixed>  $values  Schema field id => value.
      *
-     * @throws IllegalTransition|RecipientNotEligible|FieldSubmissionRejected|StaleEnvelope
+     * @throws IllegalTransition|RecipientNotEligible|FieldSubmissionRejected|StaleEnvelope|StaleReview
      */
     public function submitValues(
         EnvelopeRecipient $recipient,
         array $values,
         ?int $expectedEnvelopeVersion = null,
+        ?ReviewedContent $reviewed = null,
     ): ValueSubmissionResult {
         $envelope = $recipient->envelope()->firstOrFail();
 
         return $this->withLockedEnvelope(
             $envelope,
             $expectedEnvelopeVersion,
-            function (Envelope $locked) use ($recipient, $values): ValueSubmissionResult {
+            function (Envelope $locked) use ($recipient, $values, $reviewed): ValueSubmissionResult {
                 $this->assertLegal('submit_values', $locked);
                 $lockedRecipient = $this->lockRecipient($recipient);
 
@@ -289,6 +297,10 @@ final readonly class EnvelopeStateMachine
                 }
 
                 $this->assertContactUnchanged($lockedRecipient, $recipient, 'submit values');
+
+                if ($reviewed !== null) {
+                    $this->assertReviewCurrent($locked, $reviewed);
+                }
 
                 $written = [];
 
@@ -1209,6 +1221,29 @@ final readonly class EnvelopeStateMachine
 
             return $work($locked);
         });
+    }
+
+    /**
+     * Refuse a page whose displayed review is no longer what the locked envelope holds.
+     *
+     * The material digest is compared first so that a change to the terms is reported as
+     * one; a version that moved with the terms unchanged (another party's own values, a
+     * correction) is still refused, because the acceptance would refuse it too and a save must
+     * not hand the page a version it has not displayed.
+     *
+     * @throws StaleReview
+     */
+    private function assertReviewCurrent(Envelope $locked, ReviewedContent $reviewed): void
+    {
+        $material = MaterialValues::forEnvelope($locked);
+
+        if ($material !== $reviewed->materialValuesSha256) {
+            throw StaleReview::materialValuesMoved($reviewed->materialValuesSha256, $material);
+        }
+
+        if ($locked->version !== $reviewed->envelopeVersion) {
+            throw StaleReview::envelopeVersionMoved($reviewed->envelopeVersion, $locked->version);
+        }
     }
 
     private function lockEnvelope(Envelope $envelope): Envelope

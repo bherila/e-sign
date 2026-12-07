@@ -7,6 +7,7 @@ namespace App\Domain\Identity\OAuth;
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditRecorder;
 use App\Domain\Identity\Models\Workspace;
+use App\Domain\Identity\Models\WorkspaceMembership;
 use App\Models\User;
 use Carbon\CarbonImmutable;
 use Closure;
@@ -67,6 +68,7 @@ final readonly class AgentConnections
     public function issueAccessToken(int $workspaceId, int|string $userId, string $clientId, ?string $resource, array $scopes, Closure $persist): void
     {
         DB::transaction(function () use ($workspaceId, $userId, $clientId, $resource, $scopes, $persist): void {
+            $this->assertMayConnect($workspaceId, $userId);
             $connection = $this->locked($workspaceId, $userId, $clientId);
             // Written through the query builder, which skips the model's casts.
             $latest = ['resource' => $resource, 'scopes' => json_encode(array_values($scopes), JSON_THROW_ON_ERROR)];
@@ -99,6 +101,41 @@ final readonly class AgentConnections
             }
 
             $persist();
+        });
+    }
+
+    /**
+     * End every connection this person's agents hold in this workspace, because their agent
+     * permissions no longer let them connect agents here (App\Domain\Identity\Agents\
+     * AgentPermissions). The same as a disconnect of each, in one go: every code, access token
+     * and refresh token revoked, and each record kept and marked `disconnected_at`, so only a
+     * fresh consent, which the consent screen now refuses, could bring one back.
+     *
+     * Runs inside the permission change's transaction, which already holds the person's
+     * membership row: a token request in flight either stored its tokens before (revoked here)
+     * or waits for that lock and then finds it may not connect ({@see self::issueAccessToken()}).
+     * Audited by the caller, with the counts returned here.
+     *
+     * @return array{connections: int, access_tokens: int} Connections marked, access tokens revoked.
+     */
+    public function disconnectPerson(Workspace $workspace, User $person): array
+    {
+        return DB::transaction(function () use ($workspace, $person): array {
+            $ids = AgentConnection::query()
+                ->where('workspace_id', $workspace->getKey())
+                ->where('user_id', $person->getKey())
+                ->whereNull('disconnected_at')
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->pluck('id')
+                ->all();
+
+            $marked = $ids === [] ? 0 : AgentConnection::query()->whereKey($ids)->update(['disconnected_at' => Date::now()]);
+
+            return [
+                'connections' => $marked,
+                'access_tokens' => $this->tokens->revokeEveryClientFor($person, $workspace),
+            ];
         });
     }
 
@@ -280,6 +317,28 @@ final readonly class AgentConnections
         ]);
 
         return AgentConnection::query()->where($keys)->lockForUpdate()->firstOrFail();
+    }
+
+    /**
+     * Refuse to issue for a person whose agent permissions do not let them connect agents to
+     * this workspace now, or who is no longer a member of it. Their membership row is read
+     * under a shared lock, the first lock an issue takes: a permission change holds it for
+     * update until its revocations commit, so an issue either finished before (and its tokens
+     * are revoked) or reads the change.
+     *
+     * @throws OAuthServerException
+     */
+    private function assertMayConnect(int $workspaceId, int|string $userId): void
+    {
+        $membership = WorkspaceMembership::query()
+            ->where('workspace_id', $workspaceId)
+            ->where('user_id', (int) $userId)
+            ->sharedLock()
+            ->first();
+
+        if (! $membership instanceof WorkspaceMembership || ! $membership->agentPermissions()->mayConnect()) {
+            throw OAuthServerException::invalidGrant('You may not connect agents to this workspace.');
+        }
     }
 
     /**

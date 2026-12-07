@@ -1,10 +1,14 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { RequestError, requestJson } from '@/lib/requestJson';
+
+import type { AgentPermissions } from './agentPermissions';
 
 export interface AgentConnectionRow {
   id: string;
@@ -25,16 +29,19 @@ export interface AgentCredentialRow {
   createdAt: string;
   lastUsedAt: string | null;
   expiresAt: string | null;
+  maySend: boolean;
+  sendUrl: string;
   revokeUrl: string;
 }
 
 export interface ConnectedAgentsState {
   workspace: { publicId: string; name: string };
   viewer: { managesAgents: boolean };
-  mcp: { instanceEnabled: boolean; workspaceEnabled: boolean; agentsMaySend: boolean; endpoint: string };
+  mcp: { instanceEnabled: boolean; workspaceEnabled: boolean; endpoint: string };
+  me: { permissions: AgentPermissions; url: string };
   connections: AgentConnectionRow[];
   credentials: AgentCredentialRow[] | null;
-  urls: { self: string; settings: string | null };
+  urls: { self: string; settings: string | null; members: string | null };
 }
 
 interface ConnectedAgentsPanelProps {
@@ -78,9 +85,45 @@ function Scopes({ scopes }: { scopes: string[] }) {
   );
 }
 
+interface MyPermissionProps {
+  label: string;
+  hint: string;
+  ceiling: boolean;
+  choice: boolean;
+  disabled: boolean;
+  onChange: (next: boolean) => void;
+}
+
 /**
- * A workspace's connected agents: the OAuth connections people made, and, for owners and
- * administrators, the service credentials that may reach the MCP endpoint.
+ * One of the viewer's own agent permissions: their choice, which they may turn down, or back up
+ * as far as the ceiling an owner or administrator set. Above a ceiling that is off there is
+ * nothing to choose, so the box is off and says why.
+ */
+function MyPermission({ label, hint, ceiling, choice, disabled, onChange }: MyPermissionProps) {
+  const hintId = useId();
+
+  return (
+    <div className='flex flex-col gap-1'>
+      <Label className='text-sm font-medium'>
+        <Checkbox
+          checked={ceiling && choice}
+          disabled={disabled || !ceiling}
+          aria-describedby={hintId}
+          onCheckedChange={(checked) => onChange(checked === true)}
+        />
+        {label}
+      </Label>
+      <p id={hintId} className='text-muted-foreground text-xs'>
+        {ceiling ? hint : 'An owner or administrator of this workspace has not allowed this for you.'}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * A workspace's connected agents: the OAuth connections people made, the viewer's own agent
+ * permissions, and, for owners and administrators, the service credentials that may reach the
+ * MCP endpoint, with whether each may send.
  *
  * The page offers only what the viewer may do (their own connections; everyone's and the
  * credentials when they manage the workspace's agents) but decides nothing: the server refuses
@@ -93,13 +136,13 @@ export default function ConnectedAgentsPanel({ initial }: ConnectedAgentsPanelPr
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  async function run(url: string, done: string): Promise<void> {
+  async function run(url: string, done: string, method = 'DELETE', body?: unknown): Promise<void> {
     setBusy(true);
     setError(null);
     setNotice(null);
 
     try {
-      setState(await requestJson<ConnectedAgentsState>(url, 'DELETE'));
+      setState(await requestJson<ConnectedAgentsState>(url, method, body));
       setNotice(done);
     } catch (failure) {
       setError(failure instanceof RequestError ? failure.message : 'The change could not be made.');
@@ -138,7 +181,40 @@ export default function ConnectedAgentsPanel({ initial }: ConnectedAgentsPanelPr
     void run(credential.revokeUrl, `Revoked ${credential.prefix}.`);
   }
 
+  function changeMine(permission: 'may_connect' | 'may_send', next: boolean): void {
+    if (
+      permission === 'may_connect' &&
+      !next &&
+      !window.confirm(
+        `Stop connecting agents to ${state.workspace.name}? Every agent you connected here is disconnected now; connecting one again needs your consent again.`,
+      )
+    ) {
+      return;
+    }
+
+    const done =
+      permission === 'may_connect'
+        ? next
+          ? 'Saved. You may connect agents to this workspace.'
+          : 'Saved. You may not connect agents to this workspace, and yours here are disconnected.'
+        : next
+          ? 'Saved. Your agents may send, cancel and resend invitations here.'
+          : 'Saved. Your agents may prepare drafts here; you send them.';
+
+    void run(state.me.url, done, 'PUT', { [permission]: next });
+  }
+
+  function changeCredentialSend(credential: AgentCredentialRow, next: boolean): void {
+    void run(
+      credential.sendUrl,
+      next ? `${credential.prefix} may now send over MCP.` : `${credential.prefix} may no longer send over MCP.`,
+      'PUT',
+      { may_send: next },
+    );
+  }
+
   const switchedOff = !state.mcp.instanceEnabled || !state.mcp.workspaceEnabled;
+  const mine = state.me.permissions;
 
   return (
     <div className='flex flex-col gap-8'>
@@ -168,18 +244,52 @@ export default function ConnectedAgentsPanel({ initial }: ConnectedAgentsPanelPr
           </p>
         ) : (
           <p>
-            {state.mcp.agentsMaySend
-              ? 'Agents may prepare drafts and also send, cancel and resend invitations.'
-              : 'Agents may prepare drafts; a person sends them.'}
+            Agents may prepare drafts. Whether one may also send, cancel and resend invitations depends on whose it is: a
+            person&rsquo;s agent per their agent permissions, a service credential per its own setting below.
           </p>
         )}
         {state.urls.settings !== null ? (
           <p>
             <a href={state.urls.settings} className='underline underline-offset-4'>
-              Change these in Settings
+              MCP access is in Settings
             </a>
+            {state.urls.members !== null ? (
+              <>
+                {'; each member\u2019s agent permissions are on the '}
+                <a href={state.urls.members} className='underline underline-offset-4'>
+                  members page
+                </a>
+              </>
+            ) : null}
+            .
           </p>
         ) : null}
+      </section>
+
+      <section aria-labelledby='my-permissions-heading' className='flex flex-col gap-3'>
+        <h2 id='my-permissions-heading' className='text-lg font-semibold'>
+          My agent permissions
+        </h2>
+        <p className='text-muted-foreground text-sm'>
+          What agents you connect to {state.workspace.name} may do for you. You can turn each down, or back up as far as an
+          owner or administrator allows.
+        </p>
+        <MyPermission
+          label='I may connect agents to this workspace'
+          hint='When off, the consent screen will not connect an agent to this workspace for you, and every agent you connected here is disconnected.'
+          ceiling={mine.connectCeiling}
+          choice={mine.connectChoice}
+          disabled={busy}
+          onChange={(next) => changeMine('may_connect', next)}
+        />
+        <MyPermission
+          label='My agents may send, cancel and resend invitations'
+          hint='Each of these emails people. When off, your agents prepare drafts and you send them from Agreements, over MCP and the REST API alike.'
+          ceiling={mine.sendCeiling}
+          choice={mine.sendChoice}
+          disabled={busy}
+          onChange={(next) => changeMine('may_send', next)}
+        />
       </section>
 
       <section aria-labelledby='connections-heading'>
@@ -253,8 +363,9 @@ export default function ConnectedAgentsPanel({ initial }: ConnectedAgentsPanelPr
             Service credentials with MCP access
           </h2>
           <p className='text-muted-foreground text-sm mb-3'>
-            Credentials an operator issued with <code>mcp:use</code>, for agents that run on their own. Revoking one ends
-            it everywhere, the REST API included.
+            Credentials an operator issued with <code>mcp:use</code>, for agents that run on their own. &ldquo;May send&rdquo;
+            offers one the MCP tools that send, cancel and resend invitations; its REST access is what its scopes allow.
+            Revoking one ends it everywhere, the REST API included.
           </p>
           {state.credentials.length === 0 ? (
             <p className='text-muted-foreground text-sm'>No credential of this workspace may reach the MCP endpoint.</p>
@@ -267,6 +378,7 @@ export default function ConnectedAgentsPanel({ initial }: ConnectedAgentsPanelPr
                   <TableHead>Scopes</TableHead>
                   <TableHead>Last used</TableHead>
                   <TableHead>Expires</TableHead>
+                  <TableHead>May send</TableHead>
                   <TableHead>
                     <span className='sr-only'>Actions</span>
                   </TableHead>
@@ -284,6 +396,14 @@ export default function ConnectedAgentsPanel({ initial }: ConnectedAgentsPanelPr
                     </TableCell>
                     <TableCell>{formatWhen(credential.lastUsedAt)}</TableCell>
                     <TableCell>{formatWhen(credential.expiresAt, 'Does not expire')}</TableCell>
+                    <TableCell>
+                      <Checkbox
+                        checked={credential.maySend}
+                        disabled={busy}
+                        aria-label={`${credential.label} may send`}
+                        onCheckedChange={(checked) => changeCredentialSend(credential, checked === true)}
+                      />
+                    </TableCell>
                     <TableCell className='text-right'>
                       <Button
                         variant='outline'

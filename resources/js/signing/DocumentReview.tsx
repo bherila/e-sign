@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   type PageGeometry,
@@ -36,6 +36,15 @@ import type { FieldValue, SigningDocument, SigningPayload } from "./types";
  *
  * The PDF is imported lazily, so a page that fails before it gets here never downloads a
  * megabyte of renderer to say so.
+ *
+ * ## Whether the agreement is on screen
+ *
+ * `onAvailabilityChange` tells the signing page whether every page of the agreement is
+ * actually displayed: the document set loaded, the geometry was readable, and each page's
+ * last render finished. Until it says `true` the page keeps assent disabled, because an
+ * agreement that failed to load, or whose second page did not draw, is one the signer has
+ * not been shown. A failure is reported in place with a Retry button — for the whole
+ * document, or for the one page — rather than left for the signer to notice a blank canvas.
  */
 export interface DocumentReviewProps {
   payload: SigningPayload;
@@ -43,7 +52,11 @@ export interface DocumentReviewProps {
   values: Readonly<Record<string, FieldValue>>;
   ownFieldIds: readonly string[];
   onFocusField: (fieldId: string) => void;
+  /** Called with `true` once every page is displayed, and `false` whenever one is not. */
+  onAvailabilityChange?: (available: boolean) => void;
 }
+
+type PageStatus = "rendering" | "rendered" | "failed";
 
 export function DocumentReview({
   payload,
@@ -51,11 +64,16 @@ export function DocumentReview({
   values,
   ownFieldIds,
   onFocusField,
+  onAvailabilityChange,
 }: DocumentReviewProps) {
   const [pdf, setPdf] = useState<LoadedPdf | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState<number>(0);
+  const [pageStatus, setPageStatus] = useState<Readonly<Record<number, PageStatus>>>({});
   const [width, setWidth] = useState<number>(0);
-  const container = useRef<HTMLDivElement | null>(null);
+  // State, not a ref: a failed load unmounts the page list and a retry mounts a new one, and the
+  // width must be measured on whichever element is mounted now.
+  const [container, setContainer] = useState<HTMLDivElement | null>(null);
 
   const geometries = useMemo<PageGeometry[]>(() => {
     try {
@@ -69,7 +87,7 @@ export function DocumentReview({
   }, [payload.pages]);
 
   useEffect(() => {
-    const element = container.current;
+    const element = container;
 
     if (element === null) {
       return;
@@ -88,7 +106,7 @@ export function DocumentReview({
     observer.observe(element);
 
     return () => observer.disconnect();
-  }, []);
+  }, [container]);
 
   useEffect(() => {
     let cancelled = false;
@@ -112,7 +130,7 @@ export function DocumentReview({
       } catch {
         if (!cancelled) {
           setError(
-            "The document could not be displayed. Do not sign an agreement you cannot read — reload the page, and tell the sender if it keeps happening.",
+            "The document could not be displayed, so you cannot sign it yet. Try again; if it keeps happening, reload the page and tell the sender.",
           );
         }
       }
@@ -122,13 +140,43 @@ export function DocumentReview({
       cancelled = true;
       void loaded?.destroy();
     };
-  }, [payload.urls.document, payload.documents]);
+  }, [payload.urls.document, payload.documents, attempt]);
+
+  const available =
+    pdf !== null &&
+    error === null &&
+    geometries.length > 0 &&
+    geometries.every((geometry) => pageStatus[geometry.page] === "rendered");
+
+  useEffect(() => {
+    onAvailabilityChange?.(available);
+  }, [available, onAvailabilityChange]);
+
+  // Report "not displayed" on the way out too, so a page that stops showing the document
+  // never leaves assent enabled behind it.
+  useEffect(() => () => onAvailabilityChange?.(false), [onAvailabilityChange]);
+
+  const reportPage = useCallback((page: number, status: PageStatus): void => {
+    setPageStatus((current) => (current[page] === status ? current : { ...current, [page]: status }));
+  }, []);
 
   if (error !== null) {
     return (
-      <p className="text-destructive rounded-md border border-destructive/40 p-3 text-sm" role="alert">
-        {error}
-      </p>
+      <div className="text-destructive rounded-md border border-destructive/40 p-3 text-sm" role="alert">
+        <p>{error}</p>
+        <button
+          type="button"
+          onClick={() => {
+            setPdf(null);
+            setError(null);
+            setPageStatus({});
+            setAttempt((current) => current + 1);
+          }}
+          className="mt-3 inline-flex min-h-11 items-center justify-center rounded-md border border-black/20 px-4 text-base font-medium text-foreground dark:border-white/20"
+        >
+          Retry loading the document
+        </button>
+      </div>
     );
   }
 
@@ -142,7 +190,7 @@ export function DocumentReview({
   }
 
   return (
-    <div ref={container} className="space-y-6">
+    <div ref={setContainer} className="space-y-6">
       {geometries.map((geometry) => (
         <ReviewPage
           key={geometry.page}
@@ -154,6 +202,8 @@ export function DocumentReview({
           ownFieldIds={ownFieldIds}
           onFocusField={onFocusField}
           caption={pageCaption(payload.documents, geometry.page)}
+          status={pageStatus[geometry.page] ?? "rendering"}
+          onStatus={reportPage}
         />
       ))}
     </div>
@@ -169,6 +219,8 @@ interface ReviewPageProps {
   ownFieldIds: readonly string[];
   onFocusField: (fieldId: string) => void;
   caption: string;
+  status: PageStatus;
+  onStatus: (page: number, status: PageStatus) => void;
 }
 
 /**
@@ -196,8 +248,11 @@ function ReviewPage({
   ownFieldIds,
   onFocusField,
   caption,
+  status,
+  onStatus,
 }: ReviewPageProps) {
   const canvas = useRef<HTMLCanvasElement | null>(null);
+  const [attempt, setAttempt] = useState<number>(0);
 
   // Fit to width, never magnified past 1:1. A signer who wants it larger pinches — which the
   // page deliberately does not block — and a page blown up to fill a desktop monitor is
@@ -218,6 +273,10 @@ function ReviewPage({
 
     let cancelled = false;
 
+    // Every render, including a re-render on resize, reports the page as not yet displayed
+    // until it finishes: the canvas is being redrawn, and what is on it is not yet the page.
+    onStatus(geometry.page, "rendering");
+
     void (async () => {
       try {
         await pdf.renderPage(
@@ -227,12 +286,17 @@ function ReviewPage({
           transform.cssHeight,
           window.devicePixelRatio > 0 ? window.devicePixelRatio : 1,
         );
+
+        if (!cancelled) {
+          onStatus(geometry.page, "rendered");
+        }
       } catch (cause) {
         const { isRenderCancellation } = await import("@/components/editor/pdfjs");
 
+        // A cancellation means a newer render of this page superseded this one; that render
+        // reports for itself. Anything else is a page the signer cannot see.
         if (!cancelled && !isRenderCancellation(cause)) {
-          // Nothing to do here: the surrounding page already tells the signer not to sign a
-          // document they cannot read, and a per-page message would bury that.
+          onStatus(geometry.page, "failed");
         }
       }
     })();
@@ -240,7 +304,7 @@ function ReviewPage({
     return () => {
       cancelled = true;
     };
-  }, [pdf, geometry.page, transform]);
+  }, [pdf, geometry.page, transform, attempt, onStatus]);
 
   return (
     <figure className="m-0">
@@ -292,6 +356,20 @@ function ReviewPage({
           );
         })}
       </div>
+
+      {status === "failed" ? (
+        <div className="text-destructive mx-auto mt-2 rounded-md border border-destructive/40 p-3 text-sm" role="alert">
+          <p>{caption} could not be displayed, so you cannot sign yet.</p>
+          <button
+            type="button"
+            onClick={() => setAttempt((current) => current + 1)}
+            aria-label={`Retry ${caption}`}
+            className="mt-3 inline-flex min-h-11 items-center justify-center rounded-md border border-black/20 px-4 text-base font-medium text-foreground dark:border-white/20"
+          >
+            Retry this page
+          </button>
+        </div>
+      ) : null}
 
       <figcaption className="text-muted-foreground mt-1 text-center text-xs tabular-nums">
         {caption}

@@ -177,8 +177,14 @@ def sign(args) -> None:
     values = {field_id: png_data_url() for field_id in signatures}
     csrf = payload["csrf_token"]
 
+    # A save quotes the review the page displayed; the server refuses it if the terms moved since.
+    displayed = payload["reviewed"]
     status, _, saved = browser.request(
-        "POST", payload["urls"]["values"], json.dumps({"values": values}).encode(),
+        "POST", payload["urls"]["values"], json.dumps({
+            "values": values,
+            "reviewed_material_sha256": displayed["material_values_sha256"],
+            "reviewed_envelope_version": displayed["envelope_version"],
+        }).encode(),
         {"Content-Type": "application/json", "Accept": "application/json", "X-CSRF-TOKEN": csrf,
          "X-Requested-With": "XMLHttpRequest"},
     )
@@ -432,14 +438,21 @@ def oauth(args) -> None:
     if status != 200 or result.get("isError") or draft.get("state") != "draft":
         fail(f"create_draft_from_template answered {status}", payload)
 
-    # 11. Sending waits for the workspace: refused, then allowed by the owner, then sent.
+    # 11. Sending waits for the person's agent permissions: refused, then allowed on the members
+    #     page (the person is an owner, so they raise their own ceiling), then sent.
     send = {"envelope": draft["id"], "idempotency_key": "e2e-agent-send"}
     status, result, payload = tool("send_envelope", send)
     if status != 200 or not result.get("isError") or "agent_send_disabled" not in json.dumps(result):
-        fail(f"send_envelope ran before the workspace let agents send ({status})", payload)
-    status, settings, payload = console(person, "PUT", f"/workspaces/{workspace}/settings/agents", {"agents_may_send": True})
-    if status != 200 or not (settings or {}).get("agents", {}).get("maySend"):
-        fail(f"turning on Agents may send envelopes answered {status}", payload)
+        fail(f"send_envelope ran before the person's agents were allowed to send ({status})", payload)
+    status, members, payload = console(person, "GET", f"/workspaces/{workspace}/members")
+    mine = [row for row in (members or {}).get("members", []) if row.get("isYou")]
+    if status != 200 or len(mine) != 1:
+        fail(f"the members page answered {status} without the person's own row", payload)
+    urls = members["urls"]
+    status, members, payload = console(person, "PUT", urls["memberAgentPermissions"].replace(urls["placeholder"], mine[0]["publicId"]), {"send_ceiling": True})
+    mine = [row for row in (members or {}).get("members", []) if row.get("isYou")]
+    if status != 200 or not mine or not mine[0].get("agentPermissions", {}).get("maySend"):
+        fail(f"allowing the person's agents to send answered {status}", payload)
     status, result, payload = tool("send_envelope", send)
     if status != 200 or result.get("isError") or (result.get("structuredContent") or {}).get("state") != "sent":
         fail(f"send_envelope answered {status}", payload)

@@ -21,16 +21,17 @@ use Symfony\Component\HttpFoundation\Response;
  *
  * Showing it (`GET /oauth/authorize`), for a signed-in person:
  *
- * - refuses a person who may not hold OAuth credentials, or who belongs to no workspace and so
- *   has nothing to connect an agent to;
+ * - refuses a person who may not hold OAuth credentials, who belongs to no workspace and so
+ *   has nothing to connect an agent to, or whose agent permissions let them connect agents to
+ *   none of their workspaces (App\Domain\Identity\Agents\MemberAgentPermissions);
  * - lets the page's form submission end at the client's registered redirect URI, which the
  *   application's Content Security Policy would otherwise block (`form-action` covers the
  *   redirect a form submission follows): the origin is admitted on this one page, and only
  *   when it is one of the client's own registered redirect URIs.
  *
  * Approving it (`POST /oauth/authorize`) binds the grant to the workspace the person picked
- * (`workspace`, a workspace public id). It must be one they are a member of; a person with
- * exactly one workspace may leave it out. The choice goes into {@see OAuthWorkspaceBinding},
+ * (`workspace`, a workspace public id). It must be one they are a member of and may connect
+ * agents to; a person with exactly one workspace may leave it out. The choice goes into {@see OAuthWorkspaceBinding},
  * from which the authorization code records it — the only time a workspace is ever chosen for
  * an agent. Denying (`DELETE`) needs no workspace.
  */
@@ -38,6 +39,12 @@ final class PrepareAgentAuthorization
 {
     /** The extra `form-action` source for the consent page (App\Http\Csp\ApplicationPolicy). */
     public const FORM_ACTION_ATTRIBUTE = 'esign.oauth.form_action';
+
+    public const MAY_NOT_CONNECT_ANYWHERE = 'You may not connect agents to any of your workspaces. An owner or administrator '
+        .'decides who may, and you may have turned it off for yourself on a workspace\'s Connected agents page.';
+
+    public const MAY_NOT_CONNECT_HERE = 'You may not connect agents to that workspace. An owner or administrator decides '
+        .'who may, and you may have turned it off for yourself on its Connected agents page.';
 
     public function __construct(
         private readonly AuthFactory $auth,
@@ -71,6 +78,12 @@ final class PrepareAgentAuthorization
                 'You are not a member of any workspace, so there is nothing to connect an agent to.',
             );
 
+            abort_unless(
+                $this->choices->mayConnectAny($person),
+                Response::HTTP_FORBIDDEN,
+                self::MAY_NOT_CONNECT_ANYWHERE,
+            );
+
             $this->admitRedirectOrigin($request);
 
             return $next($request);
@@ -90,12 +103,19 @@ final class PrepareAgentAuthorization
 
             abort_unless($sole instanceof Workspace, Response::HTTP_UNPROCESSABLE_ENTITY, 'Choose the workspace this agent may act in.');
 
-            return $sole;
+            return $this->connectable($person, $sole);
         }
 
         $workspace = is_string($chosen) ? $this->choices->find($person, $chosen) : null;
 
         abort_unless($workspace instanceof Workspace, Response::HTTP_FORBIDDEN, 'You are not a member of that workspace.');
+
+        return $this->connectable($person, $workspace);
+    }
+
+    private function connectable(User $person, Workspace $workspace): Workspace
+    {
+        abort_unless($this->choices->mayConnect($person, $workspace), Response::HTTP_FORBIDDEN, self::MAY_NOT_CONNECT_HERE);
 
         return $workspace;
     }

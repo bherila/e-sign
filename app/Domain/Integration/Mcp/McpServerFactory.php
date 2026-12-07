@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Domain\Integration\Mcp;
 
-use App\Domain\Identity\Agents\AgentSendSetting;
 use App\Domain\Identity\Audit\AuditChannel;
 use App\Domain\Identity\Credentials\CurrentPrincipal;
 use Bherila\McpLaravelBridge\Http\InternalAgentApiTransport;
@@ -37,7 +36,7 @@ use Psr\Log\NullLogger;
  * the same credential ({@see RestToolCaller}; for an OAuth token, under the grant already
  * verified here, {@see GrantedAgentApiTransport}), and its result is checked against its output
  * schema before it leaves ({@see ValidatedCallToolHandler}). The send tools are offered only
- * while the workspace lets agents send ({@see AgentSendPolicy}), read once per request.
+ * while this connection may send ({@see AgentSendPolicy}), read once per request.
  *
  * Every `tools/call` is also logged, identifiers only ({@see ObservedToolHandler}), and spends
  * one of the caller's tool calls ({@see LimitedToolHandler}, {@see ToolCallLimits}), which
@@ -58,7 +57,7 @@ Access to one BWH eSign workspace: its envelopes (agreements out for signature, 
 
 This connection belongs to exactly one workspace, and every tool sees that workspace and no other: a service credential's own workspace, or, for a connection a person authorized with OAuth, the workspace they chose when they approved it. There is no workspace argument anywhere. An id that does not exist and an id from another workspace give the same `not_found`.
 
-What a tool may do is what the connection's scopes allow; for a person's connection, only as far as their role in the workspace also allows. Write tools prepare drafts from templates and record contract changes. Sending an envelope, cancelling one and resending an invitation reach people by email: those tools exist only when the workspace's owner or an administrator has turned on "Agents may send envelopes" (whoami's `agents_may_send`); otherwise prepare a draft and give the person its `console_url`, where they review and send it. Signing is never something an agent does: a recipient signs, as a person, in the signing ceremony.
+What a tool may do is what the connection's scopes allow; for a person's connection, only as far as their role in the workspace also allows. Write tools prepare drafts from templates and record contract changes. Sending an envelope, cancelling one and resending an invitation reach people by email: those tools exist only when this connection may send (whoami's `agents_may_send`): for a connection a person authorized, when an owner or administrator allows that person's agents to send and the person has not turned it off; for a service credential, when an owner or administrator allows that credential to. Otherwise prepare a draft and give the person its `console_url`, where they review and send it. Signing is never something an agent does: a recipient signs, as a person, in the signing ceremony.
 
 Every write tool takes an `idempotency_key`; send_envelope and cancel_envelope require one. Use a new key for each new action and the same key, with the same arguments, to retry one whose result you did not get: the retry returns the first result and does nothing twice. The same key with different arguments is refused with `idempotency_key_reused`.
 
@@ -71,7 +70,6 @@ TEXT;
 
     public function __construct(
         private McpToolCatalog $catalog,
-        private AgentSendSetting $agentSend,
         private Application $app,
     ) {}
 
@@ -85,7 +83,7 @@ TEXT;
         }
 
         $availability = $this->catalog->availability();
-        $caller = CredentialPrincipal::of($principal, $this->agentSend->allows($workspaceId));
+        $caller = CredentialPrincipal::of($principal);
         $report = $availability->evaluate($caller);
 
         $transport = new InternalAgentApiTransport(
@@ -110,8 +108,8 @@ TEXT;
             $transport,
             $this->app->make(AuditChannel::class),
             [
-                // True exactly when this connection is offered send_envelope: the setting is on and
-                // the credential holds the scope.
+                // True exactly when this connection is offered send_envelope: it may send and it
+                // holds the scope.
                 'agents_may_send' => $report->isAvailable(McpToolCatalog::SEND_OPERATION),
                 // Read when whoami runs, so `remaining` counts the whoami call itself.
                 'limits' => fn (): array => $limits->report($who, $this->catalog),

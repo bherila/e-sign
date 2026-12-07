@@ -45,6 +45,7 @@ sends it to the person, who opens it while signed in and accepts.
 |---|---|
 | Only an owner or administrator of this workspace manages its members | `not_permitted` (403) |
 | Only an owner grants `owner`, or changes or removes an owner's membership | `owner_only` (403) |
+| Only an owner changes an owner's agent ceilings ([agent permissions](workspace-settings.md#agent-permissions)) | `owner_only` (403) |
 | The last owner cannot be demoted or removed | `last_owner` (422) |
 | A member cannot accept an invitation to a workspace they are already in | `already_member` (422) |
 | An expired, revoked, accepted or unknown invitation cannot be used | `invitation_unavailable` (422) |

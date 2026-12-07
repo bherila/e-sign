@@ -8,23 +8,20 @@ use App\Domain\Contracts\ContractRecorder;
 use App\Domain\Contracts\Enums\InstrumentKind;
 use App\Domain\Contracts\Models\Contract;
 use App\Domain\Contracts\Terms\TermsRecorder;
-use App\Domain\Identity\Agents\AgentSendSetting;
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditEvent;
 use App\Domain\Identity\Credentials\IssuedServiceCredential;
 use App\Domain\Identity\Credentials\Scope;
-use App\Domain\Identity\Enums\WorkspaceRole;
+use App\Domain\Identity\Credentials\ServiceCredential;
 use App\Domain\Integration\Mcp\McpToolCatalog;
 use App\Domain\Signing\Envelopes\EnvelopeEvent;
 use App\Domain\Signing\Envelopes\EnvelopeState;
 use App\Domain\Signing\Envelopes\RecipientState;
 use App\Domain\Signing\Models\Envelope;
 use App\Domain\Signing\Models\EnvelopeRecipient;
-use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
-use Tests\Support\DocumentWorkspace;
 use Tests\Support\ImportScenario;
 use Tests\Support\InteractsWithMcp;
 use Tests\Support\NativeApiScenario;
@@ -46,6 +43,8 @@ final class McpWriteToolsTest extends TestCase
 
     private NativeApiScenario $scenario;
 
+    private bool $sending = false;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -56,7 +55,7 @@ final class McpWriteToolsTest extends TestCase
         $this->scenario = NativeApiScenario::create();
     }
 
-    // ------------------------------------------------------------------ the setting
+    // ------------------------------------------------------------------ the credential's flag
 
     public function test_with_the_setting_off_the_send_tools_are_absent_and_refused_and_drafts_still_work(): void
     {
@@ -96,7 +95,7 @@ final class McpWriteToolsTest extends TestCase
             $error = $this->mcpToolError($this->mcpCall($credential, $tool, $arguments));
 
             $this->assertSame('agent_send_disabled', $error['code'], $tool);
-            $this->assertStringContainsString('Agents may send envelopes', $error['message'], $tool);
+            $this->assertStringContainsString('may not send', $error['message'], $tool);
         }
 
         $this->assertSame(EnvelopeState::Draft, $envelope->refresh()->state);
@@ -112,8 +111,9 @@ final class McpWriteToolsTest extends TestCase
         $this->assertTrue($this->mcpCall($credential, 'whoami')['structuredContent']['agents_may_send']);
         $this->assertStringContainsString('send_envelope', (string) $this->mcpInitialize($credential)->json('result.instructions'));
 
-        // The setting gives nothing a credential has no scope for.
-        $reader = $this->scenario->credential([Scope::McpUse, Scope::EnvelopesRead]);
+        // The flag gives nothing a credential has no scope for.
+        $reader = $this->credential([Scope::McpUse, Scope::EnvelopesRead]);
+        $this->assertTrue((bool) $reader->credential->refresh()->mcp_may_send);
         $this->assertFalse($this->mcpCall($reader, 'whoami')['structuredContent']['agents_may_send']);
         $this->assertSame('insufficient_scope', $this->mcpToolError($this->mcpCall($reader, 'send_envelope', [
             'envelope' => '01ARZ3NDEKTSV4RRFFQ69G5FAV',
@@ -121,7 +121,7 @@ final class McpWriteToolsTest extends TestCase
         ]))['code']);
 
         // And turned off again, the next request no longer offers them.
-        app(AgentSendSetting::class)->change($this->scenario->workspace, $this->owner(), false);
+        $credential->credential->forceFill(['mcp_may_send' => false])->save();
         $this->assertSame([], array_values(array_intersect($this->mcpToolNames($credential), self::SEND_TOOLS)));
     }
 
@@ -371,8 +371,8 @@ final class McpWriteToolsTest extends TestCase
         $upload = $this->mcpCall($credential, 'request_upload_url', ['file_name' => 'ours.pdf', 'file_size' => 10]);
 
         $foreignScenario = NativeApiScenario::create();
-        $foreignScenario->workspace->forceFill(['agents_may_send' => true])->save();
         $foreign = $foreignScenario->credential([Scope::McpUse, Scope::EnvelopesWrite, Scope::ContractsWrite]);
+        $foreign->credential->forceFill(['mcp_may_send' => true])->save();
 
         $calls = [
             'update_draft' => ['envelope' => $draft['id'], 'title' => 'Hijacked'],
@@ -415,17 +415,20 @@ final class McpWriteToolsTest extends TestCase
      */
     private function credential(array $scopes = [Scope::McpUse, Scope::EnvelopesRead, Scope::EnvelopesWrite, Scope::TemplatesRead, Scope::ContractsRead, Scope::ContractsWrite]): IssuedServiceCredential
     {
-        return $this->scenario->credential($scopes);
+        $issued = $this->scenario->credential($scopes);
+
+        if ($this->sending) {
+            $issued->credential->forceFill(['mcp_may_send' => true])->save();
+        }
+
+        return $issued;
     }
 
-    private function owner(): User
-    {
-        return DocumentWorkspace::memberOf($this->scenario->workspace, WorkspaceRole::Owner);
-    }
-
+    /** Every credential of the workspace, and every one issued from now on, may send (its `mcp_may_send`). */
     private function allowSending(): void
     {
-        app(AgentSendSetting::class)->change($this->scenario->workspace, $this->owner(), true);
+        $this->sending = true;
+        ServiceCredential::query()->where('workspace_id', $this->scenario->workspace->getKey())->update(['mcp_may_send' => true]);
     }
 
     /**

@@ -26,7 +26,6 @@ use Illuminate\Support\Str;
  * @property bool|null $require_otp
  * @property bool|null $allow_decline
  * @property bool|null $show_save_for_later
- * @property bool $agents_may_send
  * @property bool $mcp_enabled
  */
 class Workspace extends Model
@@ -47,10 +46,6 @@ class Workspace extends Model
         'require_otp',
         'allow_decline',
         'show_save_for_later',
-        // Whether agents connected through the MCP endpoint may send, cancel and resend
-        // (docs/api/mcp-v1.md). False until an owner or administrator turns it on; see
-        // App\Domain\Identity\Agents\AgentSendSetting.
-        'agents_may_send',
         // Whether this workspace's agents may reach the MCP endpoint at all (docs/api/mcp-v1.md,
         // "Switching it off"). True unless an owner or administrator turns it off; see
         // App\Domain\Identity\Agents\McpAccessSetting.
@@ -66,7 +61,6 @@ class Workspace extends Model
             'require_otp' => 'boolean',
             'allow_decline' => 'boolean',
             'show_save_for_later' => 'boolean',
-            'agents_may_send' => 'boolean',
             'mcp_enabled' => 'boolean',
         ];
     }

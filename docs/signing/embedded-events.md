@@ -58,7 +58,7 @@ a name, or any field value.
 | `signing.started` | The signer changed their first field on this page load | `envelope_id`, `recipient_id` |
 | `signing.completed` | The page confirming this signer's acceptance loaded | `envelope_id`, `recipient_id` |
 | `signing.declined` | The page confirming this signer's decline loaded | `envelope_id`, `recipient_id` |
-| `signing.error` | A refusal page loaded, or a save failed | `code`; `envelope_id` and `recipient_id` only for `save_failed` |
+| `signing.error` | A refusal page loaded, or a save failed | `code`; `envelope_id` and `recipient_id` only when the signing page itself announces it (a failed or stale save) |
 
 | `code` | Meaning |
 |---|---|
@@ -66,7 +66,7 @@ a name, or any field value.
 | `no_session` | The page was reached without a live signing session. |
 | `rate_limited` | Too many attempts from this client; the page says when to try again. |
 | `decline_not_allowed` | A decline was posted on an agreement whose signers may not decline (issue #165). |
-| `review_stale` | The agreement changed under the signer; they are asked to read it again before signing. |
+| `review_stale` | The agreement changed under the signer; they are asked to read it again before signing. Announced by the refusal page after a sign attempt, and by the signing page when a save is refused for the same reason. |
 | `save_failed` | Saving the signer's entries failed. The page says so and keeps them. |
 
 `signing.completed` and `signing.declined` are announced by the confirmation pages, which are

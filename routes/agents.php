@@ -11,7 +11,8 @@ use Illuminate\Support\Facades\Route;
 |--------------------------------------------------------------------------
 |
 | The OAuth connections agents hold in a workspace and the service credentials
-| that may reach its MCP endpoint, with the disconnect and the revoke
+| that may reach its MCP endpoint, with the disconnect and the revoke, each
+| credential's "may send", and the viewer's own agent permissions
 | (docs/operations/workspace-settings.md, "Connected agents").
 |
 | `web` + `auth` + `provider-session` like every signed-in workspace route.
@@ -38,4 +39,10 @@ Route::middleware(['web', 'auth', 'provider-session'])
             ->name('connections.destroy');
         Route::delete('/credentials/{credential}', [ConnectedAgentsController::class, 'revokeCredential'])
             ->name('credentials.destroy');
+        // Whether a credential's MCP send tools are offered; owners and administrators (issue #249).
+        Route::put('/credentials/{credential}/send', [ConnectedAgentsController::class, 'updateCredentialSend'])
+            ->name('credentials.send.update');
+        // The viewer's own agent permissions in this workspace, every member for themselves.
+        Route::put('/permissions', [ConnectedAgentsController::class, 'updateOwnPermissions'])
+            ->name('permissions.update');
     });

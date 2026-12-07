@@ -229,6 +229,13 @@ The order of checks in `accept()` is deliberate:
    the sweep is going to close.
 4. **Consent**, **eligibility**, **required fields**, then the **reviewed material digest**.
 
+`submitValues()` takes the same two reviewed values as an optional `ReviewedContent`, and the
+guest signing page always sends it. Under the envelope lock, after eligibility and before any
+write, the digest and then the version are compared with what the page displayed, and a
+mismatch is the same `StaleReview`. Without it, a save from a page still showing superseded
+terms would succeed and return the current digest and version, and the page would carry a
+review of terms it never displayed into its acceptance.
+
 **A required field is complete when it holds a value somebody supplied, not when it holds a
 row.** `null` is nothing, `false` is a refusal rather than an answer, and a string that trims to
 empty is a blank box. Counting rows meant a required checkbox — which `FieldMateriality`
