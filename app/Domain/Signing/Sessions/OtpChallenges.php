@@ -18,6 +18,7 @@ use App\Domain\Signing\Sessions\Exceptions\OtpRejected;
 use App\Domain\Signing\Sessions\Models\SigningOtpChallenge;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Config\Repository;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use SensitiveParameter;
 
@@ -61,8 +62,26 @@ use SensitiveParameter;
  *
  * The per-challenge count is the one that stops guessing: it lives on the row, so parallel
  * requests share it, and reaching it burns the challenge rather than merely pausing it.
+ *
+ * ## Whose code it is
+ *
+ * A challenge belongs to the attempt that asked for it ({@see OtpFlow}): the browser, through
+ * the `esign_otp_flow` cookie, and for a session start the invitation link as well. Entering
+ * the code, and relying on it afterwards, only works from that same attempt. Without the
+ * binding a code verified in one browser counted for any other browser, and for any later
+ * link, for the rest of its lifetime.
+ *
+ * ## Concurrency
+ *
+ * Every write that decides something is a conditional update rather than a read followed by a
+ * save. An attempt is reserved with a compare-and-swap on the count it read, and only while the
+ * count is under the ceiling, so parallel wrong guesses cannot spend more than the budget and
+ * each one knows exactly which attempt it holds. A correct code is consumed with a
+ * compare-and-swap on `verified_at IS NULL`, so two correct submissions at once consume it once.
+ * {@see self::reached()} marks the points between those steps for tests that interleave two
+ * verifications deliberately.
  */
-final class OtpChallenges
+class OtpChallenges
 {
     public function __construct(
         private readonly Repository $config,
@@ -87,6 +106,7 @@ final class OtpChallenges
         Envelope $envelope,
         OtpPurpose $purpose,
         Request $request,
+        OtpFlow $flow,
     ): SigningOtpChallenge {
         $fingerprint = ClientFingerprint::of($request, $this->digest);
 
@@ -120,6 +140,8 @@ final class OtpChallenges
             'code_hash' => $this->hash($code),
             'expires_at' => $now->addMinutes($this->ttlMinutes()),
             'ip_hash' => $fingerprint->ipHash,
+            'flow_hash' => $flow->bindingHash($this->digest),
+            'invitation_id' => $flow->invitationId,
         ]);
 
         $this->outbox->enqueue(
@@ -154,12 +176,15 @@ final class OtpChallenges
     }
 
     /**
-     * Check a code against the outstanding challenge for this recipient and purpose.
+     * Check a code against the outstanding challenge for this recipient, purpose and attempt.
      *
      * Returns the verified challenge. Every failure throws {@see OtpRejected}, and a wrong
      * code costs an attempt whether or not a challenge is outstanding — the per-IP limiter
      * is hit before anything is looked up, so an attacker cannot probe for free by aiming at
      * recipients with no challenge.
+     *
+     * A challenge another browser asked for is not outstanding for this one, so a code typed
+     * into the wrong browser is refused without spending the right browser's attempts.
      *
      * @throws OtpRejected|GuestRateLimited
      */
@@ -168,6 +193,7 @@ final class OtpChallenges
         OtpPurpose $purpose,
         #[SensitiveParameter] string $code,
         Request $request,
+        OtpFlow $flow,
     ): SigningOtpChallenge {
         $fingerprint = ClientFingerprint::of($request, $this->digest);
 
@@ -179,9 +205,7 @@ final class OtpChallenges
 
         $now = CarbonImmutable::now();
 
-        $challenge = SigningOtpChallenge::query()
-            ->where('recipient_id', $recipient->getKey())
-            ->where('purpose', $purpose->value)
+        $challenge = $this->forFlow($recipient, $purpose, $flow)
             ->whereNull('burned_at')
             ->whereNull('verified_at')
             ->orderByDesc('id')
@@ -192,7 +216,7 @@ final class OtpChallenges
         }
 
         if ($challenge->expires_at->lessThanOrEqualTo($now)) {
-            $challenge->forceFill(['burned_at' => $now])->save();
+            $this->burn($challenge, $now);
 
             throw OtpRejected::expired();
         }
@@ -200,23 +224,25 @@ final class OtpChallenges
         $maxAttempts = max(1, (int) $this->config->get('esign.signing.otp.max_attempts', 5));
 
         // Counted before the comparison, so a request that dies mid-flight still costs an
-        // attempt. `increment()` is one statement, which is what makes parallel guesses
-        // share the budget instead of each reading the same stale count.
-        $challenge->increment('attempts');
-        $challenge->refresh();
+        // attempt, and reserved conditionally, so no comparison happens past the ceiling.
+        $attempt = $this->reserveAttempt($challenge, $maxAttempts, $now);
+
+        $this->reached('attempt.reserved', $challenge);
 
         if (! hash_equals($challenge->code_hash, $this->hash($code))) {
-            $remaining = max(0, $maxAttempts - $challenge->attempts);
+            $remaining = max(0, $maxAttempts - $attempt);
 
             if ($remaining === 0) {
-                $challenge->forceFill(['burned_at' => $now])->save();
-
-                $this->audit->record(
-                    AuditActor::system('signing.otp'),
-                    'signing.otp.exhausted',
-                    $challenge,
-                    ['recipient' => $recipient->public_id, 'purpose' => $purpose->value],
-                );
+                // Only the request holding the last attempt burns the challenge and records
+                // that it did, so a burst of wrong guesses writes one `exhausted` row.
+                if ($this->burn($challenge, $now)) {
+                    $this->audit->record(
+                        AuditActor::system('signing.otp'),
+                        'signing.otp.exhausted',
+                        $challenge,
+                        ['recipient' => $recipient->public_id, 'purpose' => $purpose->value],
+                    );
+                }
 
                 throw OtpRejected::exhausted();
             }
@@ -224,7 +250,19 @@ final class OtpChallenges
             throw OtpRejected::wrongCode($remaining);
         }
 
-        $challenge->forceFill(['verified_at' => $now])->save();
+        // The code is consumed once. A second correct submission racing this one finds it
+        // already verified and is refused, rather than writing a second verification.
+        $consumed = SigningOtpChallenge::query()
+            ->whereKey($challenge->getKey())
+            ->whereNull('verified_at')
+            ->whereNull('burned_at')
+            ->update(['verified_at' => $now, 'updated_at' => $now]);
+
+        if ($consumed !== 1) {
+            throw OtpRejected::noOpenChallenge();
+        }
+
+        $challenge->refresh();
 
         $this->audit->record(
             AuditActor::system('signing.otp'),
@@ -245,29 +283,26 @@ final class OtpChallenges
     }
 
     /**
-     * Whether this recipient already answered a code for this purpose recently enough to
-     * count.
+     * Whether this attempt already answered a code for this purpose recently enough to count.
      *
      * Used by the session-start POST, which asks for the code and the Continue action in the
      * same submission; a resubmission after a validation failure elsewhere on the form must
-     * not demand a second code.
+     * not demand a second code. Only the same browser following the same link qualifies.
      */
-    public function hasRecentVerification(EnvelopeRecipient $recipient, OtpPurpose $purpose): bool
+    public function hasRecentVerification(EnvelopeRecipient $recipient, OtpPurpose $purpose, OtpFlow $flow): bool
     {
-        return $this->recentVerification($recipient, $purpose) instanceof SigningOtpChallenge;
+        return $this->recentVerification($recipient, $purpose, $flow) instanceof SigningOtpChallenge;
     }
 
     /**
-     * The code this recipient most recently answered for this purpose, while it still counts.
+     * The code this attempt most recently answered for this purpose, while it still counts.
      *
      * This is the record a session started on the strength of it cites (issue #166), so the
      * acceptance made in that session can name the code that admitted its author.
      */
-    public function recentVerification(EnvelopeRecipient $recipient, OtpPurpose $purpose): ?SigningOtpChallenge
+    public function recentVerification(EnvelopeRecipient $recipient, OtpPurpose $purpose, OtpFlow $flow): ?SigningOtpChallenge
     {
-        return SigningOtpChallenge::query()
-            ->where('recipient_id', $recipient->getKey())
-            ->where('purpose', $purpose->value)
+        return $this->forFlow($recipient, $purpose, $flow)
             ->whereNotNull('verified_at')
             // A verified code is never burned by use. Burned here means withdrawn: the address
             // it was sent to was corrected (RecipientContactCorrector), so it no longer counts.
@@ -276,6 +311,98 @@ final class OtpChallenges
             ->orderByDesc('verified_at')
             ->orderByDesc('id')
             ->first();
+    }
+
+    /**
+     * A point between two steps of {@see self::verify()} where a concurrent request could run.
+     *
+     * Does nothing. It exists so a test can stop one verification here, run another to
+     * completion, and resume the first, which is the interleaving two simultaneous requests
+     * produce and the only one the conditional updates have to survive.
+     */
+    protected function reached(string $checkpoint, SigningOtpChallenge $challenge): void {}
+
+    /**
+     * Challenges this attempt asked for.
+     *
+     * A challenge with no `flow_hash` belongs to no attempt and never matches: it was issued
+     * before challenges were bound, and asking for another code is the answer.
+     *
+     * @return Builder<SigningOtpChallenge>
+     */
+    private function forFlow(EnvelopeRecipient $recipient, OtpPurpose $purpose, OtpFlow $flow): Builder
+    {
+        $query = SigningOtpChallenge::query()
+            ->where('recipient_id', $recipient->getKey())
+            ->where('purpose', $purpose->value)
+            ->where('flow_hash', $flow->bindingHash($this->digest));
+
+        return $flow->invitationId === null
+            ? $query->whereNull('invitation_id')
+            : $query->where('invitation_id', $flow->invitationId);
+    }
+
+    /**
+     * Claim the next attempt on an open challenge, and say which one it is.
+     *
+     * A compare-and-swap on the count just read, bounded by the ceiling and by the challenge
+     * still being open. Losing the swap means another request took an attempt in between, so
+     * the count is read again; every loss is somebody else's win, so the loop ends within the
+     * ceiling. Knowing the exact attempt is what lets only the holder of the last one burn the
+     * challenge, and the bound is what keeps a burst of parallel guesses inside the budget.
+     *
+     * @throws OtpRejected
+     */
+    private function reserveAttempt(SigningOtpChallenge $challenge, int $maxAttempts, CarbonImmutable $now): int
+    {
+        while (true) {
+            $current = SigningOtpChallenge::query()
+                ->whereKey($challenge->getKey())
+                ->whereNull('burned_at')
+                ->whereNull('verified_at')
+                ->value('attempts');
+
+            if ($current === null) {
+                throw OtpRejected::noOpenChallenge();
+            }
+
+            // Spent but not yet burned: the request holding the last attempt is still in
+            // flight, and burning is its decision — it may be holding the right code.
+            if ((int) $current >= $maxAttempts) {
+                throw OtpRejected::exhausted();
+            }
+
+            $this->reached('attempt.read', $challenge);
+
+            $reserved = SigningOtpChallenge::query()
+                ->whereKey($challenge->getKey())
+                ->where('attempts', (int) $current)
+                ->whereNull('burned_at')
+                ->whereNull('verified_at')
+                ->update(['attempts' => (int) $current + 1, 'updated_at' => $now]);
+
+            if ($reserved === 1) {
+                $challenge->forceFill(['attempts' => (int) $current + 1]);
+
+                return (int) $current + 1;
+            }
+        }
+    }
+
+    /** Burn an open challenge. True when this call is the one that burned it. */
+    private function burn(SigningOtpChallenge $challenge, CarbonImmutable $now): bool
+    {
+        $burned = SigningOtpChallenge::query()
+            ->whereKey($challenge->getKey())
+            ->whereNull('burned_at')
+            ->whereNull('verified_at')
+            ->update(['burned_at' => $now, 'updated_at' => $now]);
+
+        if ($burned === 1) {
+            $challenge->forceFill(['burned_at' => $now]);
+        }
+
+        return $burned === 1;
     }
 
     /**

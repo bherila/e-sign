@@ -19,6 +19,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use LogicException;
 use Symfony\Component\HttpFoundation\Cookie;
 
 /**
@@ -64,10 +65,16 @@ final class SigningSessionManager
      * form produce one session, and the loser is told the credential is spent rather than
      * being handed a second one.
      *
+     * A `link+otp` session must name the code that admitted it, and a `link` session must not
+     * name one: the session's `otp_challenge_ref` is what every acceptance made in it copies
+     * into the evidence, so a mismatch here would put a verification method on an attestation
+     * with nothing behind it. See {@see self::assertVerificationEvidence()}.
+     *
      * @param  string|null  $returnUrl  Already validated by {@see ReturnUrlPolicy}; this
      *                                  method stores what it is given and validates nothing.
      *
      * @throws GuestAccessDenied
+     * @throws LogicException when the verification and the code do not agree
      */
     public function start(
         RecipientInvitation $invitation,
@@ -77,6 +84,8 @@ final class SigningSessionManager
         ?string $returnUrl = null,
         ?SigningOtpChallenge $otpChallenge = null,
     ): StartedSigningSession {
+        $this->assertVerificationEvidence($invitation, $verification, $otpChallenge);
+
         $fingerprint = ClientFingerprint::of($request, $this->digest);
         $token = SigningToken::generate();
         $now = CarbonImmutable::now();
@@ -124,6 +133,41 @@ final class SigningSessionManager
         );
 
         return new StartedSigningSession($session, $this->cookies->issue($token));
+    }
+
+    /**
+     * Fail closed when the stated verification and the code offered for it disagree.
+     *
+     * Every caller is a controller that has just checked a code, so a disagreement is a
+     * programming error rather than something a guest did, and it stops the session before
+     * any row is written. A `link+otp` session needs a verified code of this recipient that has
+     * not been withdrawn; a `link` session takes none.
+     *
+     * @throws LogicException
+     */
+    private function assertVerificationEvidence(
+        RecipientInvitation $invitation,
+        SigningVerification $verification,
+        ?SigningOtpChallenge $otpChallenge,
+    ): void {
+        if ($verification !== SigningVerification::LinkOtp) {
+            if ($otpChallenge !== null) {
+                throw new LogicException('A session started without a code must not cite one.');
+            }
+
+            return;
+        }
+
+        if ($otpChallenge === null) {
+            throw new LogicException('A link+otp session must cite the code that admitted it.');
+        }
+
+        if ((int) $otpChallenge->recipient_id !== (int) $invitation->recipient_id
+            || $otpChallenge->verified_at === null
+            || $otpChallenge->burned_at !== null
+            || ($otpChallenge->public_id ?? '') === '') {
+            throw new LogicException('A link+otp session must cite a verified code of the same recipient.');
+        }
     }
 
     /**

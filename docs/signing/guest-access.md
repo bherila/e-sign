@@ -12,7 +12,7 @@ execute it. This is how.
 | The signer's page | `resources/js/signing/`, `resources/views/signing/` |
 | Consent notice | `resources/views/signing/consent.md`; an approver's, `consent-approval.md` |
 | Configuration | `config/esign.php`, `signing.*` |
-| Tests | `tests/Feature/Signing/Guest*`, `tests/Feature/Signing/HarmlessGetTest.php`, `tests/Unit/Signing/` |
+| Tests | `tests/Feature/Signing/Guest*`, `tests/Feature/Signing/HarmlessGetTest.php`, `tests/Feature/Signing/OtpVerificationRaceTest.php`, `tests/Feature/Signing/RefusalDisclosureTest.php`, `tests/Unit/Signing/` |
 | Specification | `docs/HANDOFF.md` sections 5 and 8; `docs/signing/state-machine.md` |
 
 Nothing here decides anything about signing. Every rule about who may act, when, what is
@@ -128,6 +128,23 @@ the row's envelope is the envelope in the URL — a live session for one agreeme
 authorization for another. It deliberately does *not* check eligibility: somebody who has
 already signed, or whose turn has not come, still needs to load the page and be told so.
 
+### What a refusal names
+
+A refusal names the agreement only to a caller who has shown a live credential for it. The
+envelope identifier is in every URL on this surface, so it ends up in browser history,
+screenshots and support tickets, and holding it proves nothing.
+
+| Refusal | Title shown |
+|---|---|
+| `RequireSigningSession`: no cookie, a dead one, or a live one for another envelope | never |
+| Landing page or Continue, token does not resolve (unknown, spent, revoked, expired) | no |
+| Landing page or Continue, token resolves but the recipient cannot act now | yes |
+| Rate limited on Continue before the token was looked up | no |
+
+The pages themselves are the same wording either way; only the title line, and the `<title>`
+element that would otherwise repeat it, differ. `tests/Feature/Signing/RefusalDisclosureTest.php`
+checks the HTML and the view data for each case.
+
 
 ## Mailbox codes
 
@@ -148,8 +165,28 @@ the address on the envelope and never to the address that asked for it.
 - Six digits, `random_int`, ten minutes, five attempts.
 - The digest is **keyed** (`KeyedDigest`), because six digits is a twenty-bit space and an
   unkeyed hash of a leaked table is reversed in milliseconds.
+- **A code belongs to the attempt that asked for it.** Asking for a code sets the
+  `esign_otp_flow` cookie (a random value, `HttpOnly`, `SameSite=Lax`, path `/sign` or
+  `/signing` by flow) and the challenge stores its keyed digest; a session-start challenge also
+  stores the invitation it was asked for from. Entering the code, and relying on it later, only
+  works from the same browser and, for a session start, the same link. A retry of that attempt
+  — Continue pressed again after a request died once the code was accepted — is not asked for a
+  second code. Another browser, or a newer link even in the same browser, is a new attempt and
+  gets a new code. Before this, a verification counted for the recipient as a whole for ten
+  minutes, so a resent or forwarded link opened in that window started a session on somebody
+  else's code.
+- The cookie is not a credential: it is worthless without the code, and the code is refused
+  without it. The compatibility resolver sets it whether or not the stated address matched, so
+  the headers say no more than the page.
 - Attempts are counted on the row, so parallel requests share the budget, and reaching the
-  ceiling burns the challenge rather than pausing it.
+  ceiling burns the challenge rather than pausing it. An attempt is reserved with a
+  compare-and-swap on the count, bounded by the ceiling, before the code is compared; a correct
+  code is consumed with a compare-and-swap on `verified_at IS NULL`. Parallel wrong guesses
+  therefore make at most the budgeted number of comparisons, and two correct submissions consume
+  the code once. `tests/Feature/Signing/OtpVerificationRaceTest.php` interleaves verifications
+  deterministically with fibers to hold both.
+- A code issued by a release before the binding has no `flow_hash` and is not accepted; the
+  person asks for another. That is the whole cost of the change during a deploy.
 - Issuing a new code burns the outstanding one: two live codes double the guessing surface and
   make "the code I was just sent" ambiguous.
 - `session_start` and `legacy_resolve` codes are not interchangeable. The legacy code stands in
@@ -392,7 +429,8 @@ full landing-plus-start-plus-refusal sequence logs nothing at all.
 | A forwarded invitation is used by the wrong person | Optional mailbox OTP; reissuing revokes the forwarded credential. | With OTP off, possession of the link is the bar. That is the stated assurance class, not an accident. |
 | Enumerating recipients or envelopes | ULIDs; a 43-character token pattern refused at the router; one identical refusal page for every reason; rate limits per client address. | A determined attacker learns nothing from the refusal page but does learn a ULID exists if they guess one. A ULID is 48 bits of millisecond timestamp and **80 bits** of randomness, not 128 — the creation time of an envelope is often approximately known. 80 bits is still out of reach, and the correction matters because a threat model that rounds its own numbers up is not one to rely on. `GET /signing/{recipient}` carries no rate limit, so probing is free; that is an accepted residual, recorded as G-3 in [`docs/security/review-2026-09.md`](../security/review-2026-09.md). |
 | Guessing a token | 256 bits, plus a per-client start limiter. | None practical. |
-| Guessing an OTP | 20-bit space, but five attempts per challenge, burned on exhaustion, and rate-limited issuance. | A patient attacker who can request many codes gets many five-attempt windows; the per-address issuance limit is what bounds that. |
+| Guessing an OTP | 20-bit space, but five attempts per challenge, reserved atomically so parallel guesses share them, burned on exhaustion, and rate-limited issuance. | A patient attacker who can request many codes gets many five-attempt windows; the per-address issuance limit is what bounds that. |
+| Using a code somebody else asked for | Bound to the asking browser's `esign_otp_flow` cookie and, for a session start, to the link. | Somebody who holds both the forwarded link and that browser's cookie is the person the code went to, as far as this check can tell. |
 | Replaying a session against another envelope | `RequireSigningSession` compares the session's envelope with the URL's. | None known. |
 | Stealing the cookie via XSS | CSP with no inline script, `HttpOnly`. | An XSS in a dependency would still be serious; the CSP is the mitigation, not a guarantee. |
 | Leaking the token through `Referer` | `Referrer-Policy: no-referrer`, and no third-party origin to leak to. | **The token is in a URL path.** The Docker image's nginx does not write `/sign/{envelope}/{token}` or its `/start` to the access log. Any other web server or reverse proxy in front, including the cPanel host's own web server, still does unless the operator excludes those paths; operators who retain such logs retain live credentials for their TTL. The application cannot fix that for a proxy it does not ship. |
@@ -477,7 +515,10 @@ a reviewer looks for it, at three points:
    carries `channel: "email"`, `otp_challenge` (the challenge's public id), `envelope` and
    `recipient`. The code itself never reaches the audit trail.
 2. **At session start.** The session records `otp_challenge_ref`, and `signing.session.started`
-   names the same `otp_challenge`.
+   names the same `otp_challenge`. This holds for both ways in: the landing page's code and the
+   compatibility resolver's. `SigningSessionManager::start()` refuses to write a `link+otp`
+   session that cites no verified code of the same recipient, and a `link` session that cites
+   one, so the evidence cannot claim a code it cannot name.
 3. **At acceptance.** The attestation copies the session's `otp_challenge_ref`. The finalization
    input carries it as `otp_challenge` on each acceptance, so it appears in the evidence
    document's `attestation_chain` and as a `one-time code (email)` line under that party on the
