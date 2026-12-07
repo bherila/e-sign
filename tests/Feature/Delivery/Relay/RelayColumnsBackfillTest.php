@@ -125,6 +125,32 @@ class RelayColumnsBackfillTest extends TestCase
         $this->assertSame('2026-09-08 12:05:00', $this->stamp($unwanted));
     }
 
+    public function test_an_event_recorded_after_the_endpoint_snapshot_is_left_for_the_relay(): void
+    {
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-09-08 12:00:00'));
+        $workspace = Workspace::factory()->create();
+        DB::table('outbox_events')->update(['fanned_out_at' => null]);
+
+        // The previous release is still taking writes: right after the backfill reads the
+        // endpoints, someone registers one and an event it wants is recorded.
+        $late = null;
+        DB::listen(function ($query) use ($workspace, &$late): void {
+            if ($late !== null || ! str_contains($query->sql, 'webhook_endpoints')) {
+                return;
+            }
+            $late = false;
+            CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-09-08 12:01:00'));
+            WebhookEndpoint::factory()->for($workspace)->create();
+            CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-09-08 12:02:00'));
+            $late = $this->event($workspace);
+        });
+
+        $this->backfill();
+
+        $this->assertInstanceOf(OutboxEvent::class, $late);
+        $this->assertNull($this->stamp($late));
+    }
+
     private function firstAttempt(OutboxEvent $event, WebhookEndpoint $endpoint): void
     {
         WebhookDelivery::create([

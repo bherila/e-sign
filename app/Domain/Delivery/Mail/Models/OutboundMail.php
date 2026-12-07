@@ -246,15 +246,29 @@ class OutboundMail extends Model
      * The queue owns the retry and waits `$retryInSeconds` before it; the lease is pushed
      * past that wait so the relay does not mistake a message in its backoff for a stranded
      * one.
+     *
+     * Only a claim this attempt still holds is given back. A worker that stalled past its lease
+     * may have been replaced by a relay dispatch that claimed the row afresh; clearing that live
+     * claim would let this attempt's queued retry send alongside it. The claim's timestamp is
+     * its token: a takeover only happens a full lease after the claim it replaces, so the two
+     * never share one.
      */
     public function releaseClaim(int $retryInSeconds): void
     {
+        if ($this->claimed_at === null) {
+            return;
+        }
+
         $now = CarbonImmutable::now();
 
-        self::query()->whereKey($this->getKey())->toBase()->update([
-            'claimed_at' => null,
-            'lease_expires_at' => RelayLease::from($now->addSeconds(max(0, $retryInSeconds))),
-        ]);
+        self::query()
+            ->whereKey($this->getKey())
+            ->where('claimed_at', $this->claimed_at)
+            ->toBase()
+            ->update([
+                'claimed_at' => null,
+                'lease_expires_at' => RelayLease::from($now->addSeconds(max(0, $retryInSeconds))),
+            ]);
     }
 
     public function recordAttemptStarted(): void

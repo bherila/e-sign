@@ -109,6 +109,11 @@ return new class extends Migration
      */
     private function backfillSettledEvents(): void
     {
+        // The previous release may still be writing. An event recorded after this bound may
+        // have an endpoint registered after the snapshot below; it is left for the relay,
+        // which reads the endpoints as they are when it fans out.
+        $bound = (int) DB::table('outbox_events')->max('id');
+
         $endpoints = DB::table('webhook_endpoints')
             ->whereNull('disabled_at')
             ->get(['id', 'workspace_id', 'created_at', 'event_filter'])
@@ -116,6 +121,7 @@ return new class extends Migration
 
         DB::table('outbox_events')
             ->whereNull('fanned_out_at')
+            ->where('id', '<=', $bound)
             ->select(['id', 'workspace_id', 'event_name', 'created_at'])
             ->chunkById(1000, function ($events) use ($endpoints): void {
                 $attempted = DB::table('webhook_deliveries')

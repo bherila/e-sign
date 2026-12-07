@@ -117,6 +117,33 @@ class MailRelayTest extends TestCase
         $this->assertSame(MailState::SentToProvider, $mail->refresh()->state);
     }
 
+    public function test_a_stalled_worker_giving_its_claim_back_leaves_its_replacements_claim_alone(): void
+    {
+        $mail = $this->enqueue('avery@counterparty.test');
+        $this->dropQueuedJobs();
+
+        // Worker A claims, then stalls past its lease.
+        $stalled = OutboundMail::query()->findOrFail($mail->getKey());
+        $this->assertTrue($stalled->claimForSending());
+        $this->travel(10)->minutes();
+
+        // Worker B, dispatched by the relay, takes the row over.
+        $replacement = OutboundMail::query()->findOrFail($mail->getKey());
+        $this->assertTrue($replacement->claimForSending());
+
+        // A resumes, fails, and gives back the claim it no longer holds.
+        $stalled->releaseClaim(30);
+
+        $row = $mail->refresh();
+        $this->assertNotNull($row->claimed_at);
+        $this->assertTrue($row->claimed_at->equalTo($replacement->claimed_at));
+        $this->assertFalse(OutboundMail::query()->findOrFail($mail->getKey())->claimForSending());
+
+        // B's own release still works.
+        $replacement->releaseClaim(30);
+        $this->assertNull($mail->refresh()->claimed_at);
+    }
+
     public function test_a_scheduling_job_queued_by_the_previous_release_still_writes_its_mail(): void
     {
         $envelope = $this->sentEnvelope();
