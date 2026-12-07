@@ -632,6 +632,14 @@ both write an audit event (`contracts.legal_hold.placed`, `contracts.legal_hold.
 An envelope held through its contract cannot be released with `esign:hold:release`; the
 refusal names the contract.
 
+Placing and releasing take the contract's row lock, which every retention path that destroys an
+instrument's bytes also holds while it decides, so a hold is never overtaken by a destruction
+that had not yet started. A hold that arrives after one had started — an envelope the blob purge
+has already committed to destroying, an imported document whose bytes are gone — is still
+placed, for the rest, and names each instrument it cannot preserve, in the command's output and
+in the audit event's `not_preserved`
+([`docs/operations/retention.md`](../operations/retention.md#how-retention-and-preservation-are-serialized)).
+
 Evidence never reads a contracts table. It asks through
 `App\Domain\Evidence\Contracts\RetentionAnchors`, which this module implements
 (`Retention/ContractRetentionAnchors`). The port has no default binding, so a deployment

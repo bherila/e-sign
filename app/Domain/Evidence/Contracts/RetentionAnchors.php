@@ -55,4 +55,18 @@ interface RetentionAnchors
 
     /** The anchor-level legal hold covering this envelope, described for an operator, or null. */
     public function holdReason(int $envelopeId): ?string;
+
+    /**
+     * Take the row locks of every anchor that can keep or hold this envelope, in id order.
+     *
+     * Called inside a transaction that already holds the envelope's own row lock: envelope
+     * first, anchors second, is the order every path that decides to destroy or preserve takes
+     * them in (docs/operations/retention.md, "How retention and preservation are serialized").
+     * An anchor's own writers — a hold placed on a contract, a correction that moves its end —
+     * lock the anchor row, so once this returns none of them is part-way through, and the
+     * answers {@see retentionReason()} and {@see holdReason()} give are the committed ones.
+     * Locks compile to nothing on SQLite; the caller's conditional write through
+     * {@see whereReleased()} is what holds there.
+     */
+    public function lockFor(int $envelopeId): void;
 }

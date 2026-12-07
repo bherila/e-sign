@@ -23,6 +23,11 @@ use Illuminate\Http\Response;
  * the sender to send it again — so that is what the page says, whichever refusal produced
  * it.
  *
+ * The agreement's title follows the same rule. A caller passes it only once the request has
+ * shown a live credential for that envelope — an invitation token that resolved, or a session
+ * — and never on the strength of an envelope identifier alone, which is in the URL of every
+ * refusal and proves nothing about who is holding it.
+ *
  * Rate limiting is the exception that proves the rule. It is not a statement about the
  * credential, the same request may well succeed later, and the answer therefore carries
  * `Retry-After` and a different status. It still does not say *which* ceiling was hit:

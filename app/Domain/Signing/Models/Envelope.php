@@ -88,6 +88,8 @@ use RuntimeException;
  * @property CarbonImmutable|null $legal_hold_at
  * @property string|null $legal_hold_reason
  * @property string|null $legal_hold_by
+ * @property CarbonImmutable|null $purge_decided_at When the blob purge committed to destroying this envelope's bytes (Evidence\Retention\BlobPurger).
+ * @property CarbonImmutable|null $purge_completed_at When every object that decision named was gone.
  * @property CarbonImmutable|null $deleted_at
  * @property int|null $created_by
  */
@@ -187,6 +189,8 @@ class Envelope extends Model
             'expires_at' => 'immutable_datetime',
             'content_frozen_at' => 'immutable_datetime',
             'legal_hold_at' => 'immutable_datetime',
+            'purge_decided_at' => 'immutable_datetime',
+            'purge_completed_at' => 'immutable_datetime',
             'deleted_at' => 'immutable_datetime',
             'created_at' => 'immutable_datetime',
             'updated_at' => 'immutable_datetime',
