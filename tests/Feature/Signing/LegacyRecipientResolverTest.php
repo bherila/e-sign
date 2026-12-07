@@ -12,6 +12,7 @@ use App\Domain\Signing\Models\Envelope;
 use App\Domain\Signing\Sessions\Models\RecipientInvitation;
 use App\Domain\Signing\Sessions\Models\SigningOtpChallenge;
 use App\Domain\Signing\Sessions\Models\SigningSession;
+use App\Domain\Signing\Sessions\OtpFlowCookie;
 use App\Domain\Signing\Sessions\OtpPurpose;
 use App\Domain\Signing\Sessions\SigningVerification;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -83,6 +84,10 @@ class LegacyRecipientResolverTest extends TestCase
         $wrong->assertOk();
         $this->assertSame($right->getContent(), $wrong->getContent());
 
+        // Both bind the browser, so a cookie in the headers says no more than the page does.
+        $right->assertCookie(OtpFlowCookie::NAME);
+        $wrong->assertCookie(OtpFlowCookie::NAME);
+
         // Only one code went out, and it went to the address on file.
         $this->assertSame(1, OutboundMail::query()->where('kind', MailKind::Otp->value)->count());
         $this->assertSame(
@@ -107,7 +112,7 @@ class LegacyRecipientResolverTest extends TestCase
         $scenario = GuestSigningScenario::sent();
         $recipient = $scenario->recipient();
 
-        $this->post('/signing/'.$recipient->public_id, ['email' => $recipient->email])->assertOk();
+        $this->keepOtpFlow($this->post('/signing/'.$recipient->public_id, ['email' => $recipient->email]))->assertOk();
 
         $response = $this->post('/signing/'.$recipient->public_id.'/verify', [
             'code' => $this->mailedCode(),
@@ -132,6 +137,29 @@ class LegacyRecipientResolverTest extends TestCase
             ->assertSee($scenario->envelope->title);
     }
 
+    /**
+     * The code is only good in the browser that asked for it. Somebody who learns it some other
+     * way gets the same refusal as a wrong code, and spends none of the asker's attempts.
+     */
+    public function test_a_code_entered_in_another_browser_is_refused(): void
+    {
+        $scenario = GuestSigningScenario::sent();
+        $recipient = $scenario->recipient();
+
+        $asked = $this->keepOtpFlow($this->post('/signing/'.$recipient->public_id, ['email' => $recipient->email]));
+        $asked->assertOk();
+        $code = $this->mailedCode();
+
+        $elsewhere = $this->inAnotherBrowser()->post('/signing/'.$recipient->public_id.'/verify', ['code' => $code]);
+        $elsewhere->assertStatus(422);
+        $this->assertSame(0, SigningSession::query()->count());
+        $this->assertSame(0, SigningOtpChallenge::query()->sole()->attempts);
+
+        $this->keepOtpFlow($asked);
+        $this->post('/signing/'.$recipient->public_id.'/verify', ['code' => $code])
+            ->assertRedirect(GuestSigningScenario::sessionUrl($scenario->envelope));
+    }
+
     public function test_a_wrong_code_and_a_code_that_was_never_issued_look_identical(): void
     {
         $scenario = GuestSigningScenario::sent();
@@ -140,7 +168,7 @@ class LegacyRecipientResolverTest extends TestCase
         // No code was ever requested for this recipient.
         $never = $this->post('/signing/'.$recipient->public_id.'/verify', ['code' => '123456']);
 
-        $this->post('/signing/'.$recipient->public_id, ['email' => $recipient->email])->assertOk();
+        $this->keepOtpFlow($this->post('/signing/'.$recipient->public_id, ['email' => $recipient->email]))->assertOk();
         $wrong = $this->post('/signing/'.$recipient->public_id.'/verify', [
             'code' => $this->mailedCode() === '000000' ? '111111' : '000000',
         ]);
@@ -162,11 +190,12 @@ class LegacyRecipientResolverTest extends TestCase
         $scenario = GuestSigningScenario::sent();
         $recipient = $scenario->recipient();
 
-        $this->post('/signing/'.$recipient->public_id, ['email' => $recipient->email])->assertOk();
+        $this->keepOtpFlow($this->post('/signing/'.$recipient->public_id, ['email' => $recipient->email]))->assertOk();
         $code = $this->mailedCode();
 
         $corrected = false;
-        SigningOtpChallenge::saved(function (SigningOtpChallenge $challenge) use ($recipient, &$corrected): void {
+        // The verified challenge is read back once the code is consumed, before the session.
+        SigningOtpChallenge::retrieved(function (SigningOtpChallenge $challenge) use ($recipient, &$corrected): void {
             if ($corrected || $challenge->verified_at === null) {
                 return;
             }
@@ -227,7 +256,7 @@ class LegacyRecipientResolverTest extends TestCase
         $scenario = GuestSigningScenario::sent();
         $recipient = $scenario->recipient();
 
-        $this->post('/signing/'.$recipient->public_id, ['email' => $recipient->email])->assertOk();
+        $this->keepOtpFlow($this->post('/signing/'.$recipient->public_id, ['email' => $recipient->email]))->assertOk();
         $legacyCode = $this->mailedCode();
 
         $issued = $scenario->invite();

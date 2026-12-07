@@ -177,8 +177,14 @@ def sign(args) -> None:
     values = {field_id: png_data_url() for field_id in signatures}
     csrf = payload["csrf_token"]
 
+    # A save quotes the review the page displayed; the server refuses it if the terms moved since.
+    displayed = payload["reviewed"]
     status, _, saved = browser.request(
-        "POST", payload["urls"]["values"], json.dumps({"values": values}).encode(),
+        "POST", payload["urls"]["values"], json.dumps({
+            "values": values,
+            "reviewed_material_sha256": displayed["material_values_sha256"],
+            "reviewed_envelope_version": displayed["envelope_version"],
+        }).encode(),
         {"Content-Type": "application/json", "Accept": "application/json", "X-CSRF-TOKEN": csrf,
          "X-Requested-With": "XMLHttpRequest"},
     )
@@ -470,7 +476,9 @@ def oauth(args) -> None:
     # 12. The Connected agents page lists the connection; the person disconnects it there.
     status, page_state, payload = console(person, "GET", f"/workspaces/{workspace}/agents")
     rows = [row for row in (page_state or {}).get("connections", []) if row.get("client", {}).get("id") == client_id]
-    if status != 200 or len(rows) != 1 or "mcp:use" not in rows[0].get("scopes", []) or not rows[0].get("disconnectUrl"):
+    # Each connection lists every grant its live tokens hold, one per protected resource.
+    mcp_grants = [grant for grant in (rows[0].get("grants", []) if rows else []) if grant.get("resource") == "mcp"]
+    if status != 200 or len(rows) != 1 or not mcp_grants or "mcp:use" not in mcp_grants[0].get("scopes", []) or not rows[0].get("disconnectUrl"):
         fail(f"the Connected agents page answered {status} without this connection", payload)
     status, page_state, payload = console(person, "DELETE", rows[0]["disconnectUrl"])
     if status != 200 or any(row.get("client", {}).get("id") == client_id for row in (page_state or {}).get("connections", [])):

@@ -35,9 +35,12 @@ and the compatibility facade whether the OAuth server is on or off.
   default for a client that does not say) or the REST API (`<APP_URL>/api/v1`) and is refused by
   the other.
 - **Listed, and ended, per workspace.** The workspace's **Connected agents** page lists each
-  connection with its scopes after the role ceiling and its last use; the person, or an owner or
-  administrator, can disconnect it there, which revokes its tokens for that workspace at once
-  (`identity.agent_connection_disconnected`; [workspace-settings.md](workspace-settings.md#connected-agents)).
+  connection with its last use and, for each resource its live access and refresh tokens reach,
+  the scopes they carry after the role ceiling: every grant the client still holds, not only the
+  latest one issued. The person, or an owner or administrator, can disconnect it there, which
+  revokes its tokens for that workspace at once (`identity.agent_connection_disconnected`;
+  [workspace-settings.md](workspace-settings.md#connected-agents)). Download links already given
+  to the agent stay valid until they expire, up to 15 minutes.
   A workspace's **MCP access** switch refuses every MCP caller of that workspace without revoking
   anything.
 - **Only while the person may connect agents.** Owners and administrators set, for each member,

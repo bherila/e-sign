@@ -6,9 +6,11 @@ namespace App\Domain\Identity\OAuth;
 
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditRecorder;
+use App\Domain\Identity\Credentials\Scope;
 use App\Domain\Identity\Models\Workspace;
 use App\Domain\Identity\Models\WorkspaceMembership;
 use App\Models\User;
+use BWH\Auth\OAuth\Server\OAuthResourceIndicator;
 use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Support\Facades\Date;
@@ -25,9 +27,13 @@ use League\OAuth2\Server\Exception\OAuthServerException;
  *
  * A connection is one person, one client, one workspace. It is **live** while Passport holds an
  * unrevoked, unexpired access or refresh token for the three and the client itself is not
- * revoked: exactly what decides whether the agent can still call. The {@see AgentConnection}
- * row only adds what tokens cannot say (when it was made, when it was last used, its latest
- * scopes and audience), and is never read to authorize anything.
+ * revoked: exactly what decides whether the agent can still call. **What it can do** is read
+ * from those same tokens, grant by grant ({@see self::live()}): one client can hold a REST grant
+ * and a narrower MCP grant at once, each usable until it is revoked or expires, so the page lists
+ * the scopes of every live token for each protected resource, never just the latest one's. The
+ * {@see AgentConnection} row only adds what tokens cannot say (when it was made, when it was last
+ * used, and the latest token's scopes and audience, which are activity bookkeeping), and is never
+ * read to authorize anything or to say what a connection may do.
  *
  * It is also what makes a disconnect stick. A token request that validated its refresh token or
  * code just before a disconnect would otherwise store fresh tokens just after it, which the
@@ -58,8 +64,10 @@ final readonly class AgentConnections
     /**
      * Store an access token for a person, a client and a workspace
      * ({@see WorkspaceBoundAccessTokenRepository}): `$persist` runs under this connection's lock.
-     * First issue makes the row; later ones carry the token's scopes and audience forward. On a
-     * disconnected connection only a fresh consent issues, and it starts the connection afresh.
+     * First issue makes the row; later ones record the latest token's scopes and audience, as
+     * bookkeeping: what the connection may do is read from all its live tokens
+     * ({@see self::live()}). On a disconnected connection only a fresh consent issues, and it
+     * starts the connection afresh.
      *
      * @param  list<string>  $scopes
      *
@@ -155,13 +163,18 @@ final readonly class AgentConnections
     }
 
     /**
-     * The workspace's live connections, newest use first, each with its person and client.
+     * The workspace's live connections, newest use first, each with its person, its client and
+     * its live grants: for each protected resource its tokens reach (`mcp`, `rest`; null for a
+     * token bound to no resource this installation still knows), the scopes its unrevoked,
+     * unexpired access and refresh tokens carry together, before the role ceiling. `recorded` is
+     * false when a live refresh token's access token row is gone, so its scopes are not in the
+     * database: they are then the most its resource allows.
      *
-     * @return list<array{connection: AgentConnection, client: Client}>
+     * @return list<array{connection: AgentConnection, client: Client, grants: list<array{resource: string|null, scopes: list<string>, recorded: bool}>}>
      */
     public function live(Workspace $workspace, ?User $onlyFor = null): array
     {
-        $live = $this->liveKeys($workspace);
+        $live = $this->liveGrants($workspace);
 
         if ($live === []) {
             return [];
@@ -188,7 +201,11 @@ final readonly class AgentConnections
             $client = $clients->get($connection->client_id);
 
             if ($client instanceof Client) {
-                $rows[] = ['connection' => $connection, 'client' => $client];
+                $rows[] = [
+                    'connection' => $connection,
+                    'client' => $client,
+                    'grants' => self::grantList($live[self::key($connection->user_id, $connection->client_id)]),
+                ];
             }
         }
 
@@ -217,15 +234,18 @@ final readonly class AgentConnections
             return null;
         }
 
-        return isset($this->liveKeys($workspace)[self::key($connection->user_id, $connection->client_id)]) ? $connection : null;
+        return isset($this->liveGrants($workspace)[self::key($connection->user_id, $connection->client_id)]) ? $connection : null;
     }
 
     /**
      * End one connection: every authorization code, access token and refresh token this person's
-     * client holds for this workspace is revoked, so the agent's next call is refused and it
-     * cannot renew. The row stays, marked `disconnected_at`, so a token request already in flight
-     * issues nothing either. The client's registration stays, so the person can connect it
-     * again, which takes their consent again. Audited with who did it, whose it was, and which client.
+     * client holds for this workspace is revoked, so the agent's next API call is refused and it
+     * cannot renew. Download links it was already given are not credentials and stay valid until
+     * they expire, at most 15 minutes after issue (docs/api/mcp-v1.md "Download links"). The row
+     * stays, marked `disconnected_at`, so a token request already in flight issues nothing
+     * either. The client's registration stays, so the person can connect it again, which takes
+     * their consent again. Audited with who did it, whose it was, which client, and every
+     * protected resource its live tokens reached (`resources`; `resource` is the latest token's).
      *
      * @return int Access tokens revoked.
      */
@@ -237,6 +257,10 @@ final readonly class AgentConnections
             AgentConnection::query()->whereKey($connection->getKey())->lockForUpdate()->first();
             AgentConnection::query()->whereKey($connection->getKey())->update(['disconnected_at' => Date::now()]);
 
+            $reached = array_map(
+                static fn (int|string $resource): ?string => $resource === '' ? null : (string) $resource,
+                array_keys($this->liveGrants($workspace)[self::key($connection->user_id, $connection->client_id)] ?? []),
+            );
             $person = $connection->user ?? User::query()->whereKey($connection->user_id)->firstOrFail();
             $clientName = (string) Passport::client()->newQuery()->whereKey($connection->client_id)->value('name');
             $revoked = $this->tokens->revokeForClient($person, $workspace, $connection->client_id);
@@ -248,6 +272,7 @@ final readonly class AgentConnections
                 'own' => (int) $actor->getKey() === $connection->user_id,
                 'oauth_client' => ['id' => $connection->client_id, 'name' => $clientName],
                 'resource' => $connection->resource,
+                'resources' => $reached,
                 'access_tokens_revoked' => $revoked,
             ]);
 
@@ -256,25 +281,34 @@ final readonly class AgentConnections
     }
 
     /**
-     * `user_id|client_id` of every grant in this workspace that can still call or renew.
+     * Every grant in this workspace that can still call or renew, by `user_id|client_id`, then
+     * by protected resource name ('' for none): the scopes its live tokens carry, and whether
+     * they were all recorded.
      *
-     * @return array<string, true>
+     * Access tokens carry their own scopes and resource. A refresh token carries its resource,
+     * and can renew with at most the scopes of the access token it was issued with, read from
+     * that token's row: `passport:purge` keeps an access token whose refresh token is still live.
+     * Should that row be gone anyway, the refresh token is counted as the most its resource
+     * allows, which is all the authorization server would let it renew with, and flagged.
+     *
+     * @return array<string, array<string, array{scopes: array<string, true>, recorded: bool}>>
      */
-    private function liveKeys(Workspace $workspace): array
+    private function liveGrants(Workspace $workspace): array
     {
         $now = CarbonImmutable::now();
         $live = [];
+        $accessResource = self::resourceColumn('resource_column');
+        $refreshResource = self::resourceColumn('refresh_token_resource_column');
 
         $access = Passport::token()->newQuery()->toBase()
             ->where('workspace_id', $workspace->getKey())
             ->where('revoked', false)
             ->where('expires_at', '>', $now)
             ->whereNotNull('user_id')
-            ->distinct()
-            ->get(['user_id', 'client_id']);
+            ->get(['user_id', 'client_id', 'scopes', $accessResource.' as resource']);
 
         foreach ($access as $row) {
-            $live[self::key($row->user_id, $row->client_id)] = true;
+            self::addGrant($live, $row->user_id, $row->client_id, $row->resource, $row->scopes ?? '[]');
         }
 
         $tokens = Passport::token();
@@ -285,22 +319,101 @@ final readonly class AgentConnections
             ->where('refresh.revoked', false)
             ->where('refresh.expires_at', '>', $now)
             ->get([
+                'access.'.$tokens->getKeyName().' as access_id',
                 'access.user_id as access_user_id',
                 'access.client_id as access_client_id',
+                'access.scopes as access_scopes',
+                'access.'.$accessResource.' as access_resource',
                 'refresh.provider_user_id as refresh_user_id',
                 'refresh.client_id as refresh_client_id',
+                'refresh.'.$refreshResource.' as refresh_resource',
             ]);
 
         foreach ($refresh as $row) {
-            $user = $row->access_user_id ?? $row->refresh_user_id;
-            $client = $row->refresh_client_id ?? $row->access_client_id;
-
-            if ($user !== null && $user !== '' && $client !== null && $client !== '') {
-                $live[self::key($user, $client)] = true;
-            }
+            self::addGrant(
+                $live,
+                $row->access_user_id ?? $row->refresh_user_id,
+                $row->refresh_client_id ?? $row->access_client_id,
+                $row->refresh_resource ?? $row->access_resource,
+                $row->access_id !== null ? ($row->access_scopes ?? '[]') : null,
+            );
         }
 
         return $live;
+    }
+
+    /**
+     * Count one live token towards its grant. `$scopes` is the token's JSON scope list, or null
+     * when it is not recorded anywhere.
+     *
+     * @param  array<string, array<string, array{scopes: array<string, true>, recorded: bool}>>  $live
+     */
+    private static function addGrant(array &$live, mixed $userId, mixed $clientId, mixed $resourceUri, ?string $scopes): void
+    {
+        if ($userId === null || $userId === '' || $clientId === null || $clientId === '') {
+            return;
+        }
+
+        $resource = OAuthResourceIndicator::nameFor($resourceUri) ?? '';
+        $grant = $live[self::key($userId, $clientId)][$resource] ?? ['scopes' => [], 'recorded' => true];
+
+        if ($scopes === null) {
+            $grant['recorded'] = false;
+            // No token bound to no resource can carry a scope.
+            $values = $resource === '' ? [] : self::resourceCeiling($resource);
+        } else {
+            $decoded = json_decode($scopes, true);
+            $values = is_array($decoded) ? $decoded : [];
+        }
+
+        foreach ($values as $value) {
+            if (is_string($value) && $value !== '') {
+                $grant['scopes'][$value] = true;
+            }
+        }
+
+        $live[self::key($userId, $clientId)][$resource] = $grant;
+    }
+
+    /**
+     * One connection's grants for the page, by resource name, the unbound last.
+     *
+     * @param  array<string, array{scopes: array<string, true>, recorded: bool}>  $grants
+     * @return list<array{resource: string|null, scopes: list<string>, recorded: bool}>
+     */
+    private static function grantList(array $grants): array
+    {
+        uksort($grants, static fn (string $a, string $b): int => [$a === '', $a] <=> [$b === '', $b]);
+
+        $list = [];
+
+        foreach ($grants as $resource => $grant) {
+            $list[] = [
+                'resource' => $resource === '' ? null : $resource,
+                'scopes' => array_keys($grant['scopes']),
+                'recorded' => $grant['recorded'],
+            ];
+        }
+
+        return $list;
+    }
+
+    /**
+     * The most a token for this protected resource can carry (config/bherila-auth.php).
+     *
+     * @return list<string>
+     */
+    private static function resourceCeiling(string $resource): array
+    {
+        return OAuthResourceIndicator::resources()[$resource]['scopes'] ?? array_keys(Scope::oauthCatalog());
+    }
+
+    /** The token tables' resource column, as the auth package names it. */
+    private static function resourceColumn(string $key): string
+    {
+        $column = config('bherila-auth.oauth_server.'.$key, 'resource_uri');
+
+        return is_string($column) && $column !== '' ? $column : 'resource_uri';
     }
 
     /** The connection's row, created if this is its first token, locked for this transaction. */

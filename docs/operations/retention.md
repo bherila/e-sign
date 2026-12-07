@@ -117,6 +117,13 @@ re-checked against the row as each deletion runs. A dry run is read by a human, 
 can press "delete" in the UI while they are reading it — the run they then confirm must not
 take that undo away.
 
+A draft is re-checked inside the transaction that deletes it, under its row lock — the lock
+`send()` takes — and the final `DELETE` of the envelope row repeats "still a draft, never sent,
+same version". A send that commits before the sweep reaches the draft is seen and the draft is
+skipped; one that arrives after waits and then finds no envelope. Before this, the check ran
+before the transaction opened, and a send committing in between lost the envelope and its
+invitations.
+
 ### Executed agreements
 
 Only when the policy is set. For each completed envelope whose `completed_at` is older than
@@ -128,7 +135,8 @@ the window, which is not under legal hold, and whose contract (if it has one) al
    download.
 
 Both happen in one transaction, so either the trail says an agreement was scheduled for
-destruction and it was, or neither happened.
+destruction and it was, or neither happened. The hold, state, and contract checks are repeated
+inside that transaction, under the envelope's lock and then its contracts'.
 
 The `artifacts` rows are never touched — the model refuses updates and deletes. After the
 purge, the row still records the kind, the digest, the byte length, the seal key id, the
@@ -195,6 +203,13 @@ longer than `purge_grace_days`. Nothing else makes an object eligible:
   the run reports the envelope as kept, with the contract that keeps it. The envelope stays
   soft-deleted; clear `deleted_at` to restore it.
 
+"At the moment the purge runs" is precise: each envelope is decided under its row lock and its
+contracts', and the decision is recorded in `envelopes.purge_decided_at` before the first object
+is deleted (below). A run that stops part-way — a crash, a storage error — is resumed by the
+next one: a decided envelope is planned again whatever it looks like now, and reported as
+resuming. Once every object it named is gone, `envelopes.purge_completed_at` is set and the
+envelope is not planned again.
+
 Eligibility is inferred from `envelopes.deleted_at` and not from a record that retention was
 what set it. Nothing else in the application writes that column — the model's `$fillable`
 excludes it and no route or queue job deletes an envelope — so the promise that executed
@@ -207,6 +222,74 @@ B-4 in [`docs/security/review-2026-09.md`](../security/review-2026-09.md); closi
 purge immediately) and then clear `deleted_at` on the envelope row. There is no command for
 the second half on purpose: restoring an agreement retention destroyed is not a routine
 operation and should leave a trace in whatever you use to run SQL.
+
+Place the hold first, because it is the half that tells you the truth. If the purge has already
+decided to destroy the envelope's bytes, `esign:hold:place` is refused and says when
+destruction began; the bytes are then gone or going, and only a backup brings them back. If the
+hold is placed, nothing will purge the envelope while it stands. Clear `deleted_at` with the
+same guard, so the statement changes nothing if a purge decided in the meantime:
+
+```sql
+UPDATE envelopes SET deleted_at = NULL WHERE public_id = '<envelope>' AND purge_decided_at IS NULL;
+```
+
+One row changed means it is restored. Clearing `deleted_at` on a decided envelope does not stop
+the purge: the next run finishes what the decision started.
+
+## How retention and preservation are serialized
+
+Every path that destroys — the blob purge, the abandoned-draft sweep, the executed-envelope
+sweep, a privacy erasure, the imported-document purge — and every path that preserves or
+changes eligibility — placing or releasing a hold on an envelope or a contract, a correction
+that moves a contract's end, sending a draft — follows one protocol. Without it, a purge could
+read "not held", a hold could then be placed and report success, and the purge would delete
+the agreement anyway.
+
+**One lock order: the envelope's row, then the rows of the contracts it belongs to, in id
+order, then instrument rows.** A path takes only the locks it needs, but never in another
+order:
+
+| Path | Locks, in order | Then |
+|---|---|---|
+| Blob purge, deciding one envelope | envelope, its contracts | re-checks deleted, held, kept; records `purge_decided_at` |
+| Abandoned-draft sweep, one draft | envelope, its contracts | re-checks draft, never sent, not held; deletes rows |
+| Executed-envelope sweep, one envelope | envelope, its contracts | re-checks completed, not held, not kept; soft-deletes |
+| Privacy erasure | envelope, its contracts | re-checks not held; rewrites contact data |
+| `esign:hold:place` / `esign:hold:release` | envelope | refuses if the purge has decided; writes the hold |
+| `send()` and every other state transition | envelope | the state machine's own compare-and-swap |
+| `esign:contracts:hold place` / `release` | contract | writes the hold; names what it cannot preserve |
+| A term change, and the daily status refresh | contract, then instruments | moves `ended_at` |
+| `esign:contracts:purge-imported` | every contract naming the object | re-checks; deletes; marks `bytes_purged_at` |
+
+**Each check is made against the locked rows, and the writes that commit to destruction or
+to a hold re-state it.** The purge records
+its decision with an `UPDATE ... WHERE` that repeats every predicate — soft-deleted past the
+grace period, no hold of its own, no contract holding or keeping it, not already decided — and
+proceeds only if exactly one row changed. A hold is written with `WHERE legal_hold_at IS NULL
+AND purge_decided_at IS NULL`; the draft sweep deletes the envelope row with `WHERE state =
+'draft' AND sent_at IS NULL AND version = <locked version>`. On MySQL and MariaDB the locks
+serialize the two sides and the conditions confirm it; on SQLite, where `lockForUpdate()`
+compiles to nothing, the conditions are the whole guard. Either way exactly one side wins, and
+the loser is told.
+
+**The decision is durable before anything irreversible happens.** Object storage is not
+transactional and a delete can be slow, so the purge commits `purge_decided_at` (and a
+`retention.artifact_blobs.purge_decided` audit event naming every object) and only then deletes
+objects, outside the transaction. If it stops part-way, the next run resumes from the decision
+rather than re-deciding, so a hold or a correction that arrived in between cannot make
+half-destroyed bytes look kept. `esign:artifacts:verify` skips a decided envelope's artifacts
+as it skips a soft-deleted one's: their bytes are gone on purpose.
+
+**A hold placed after destruction began says so.** On an envelope, it is refused with the time
+destruction began, and nothing is written: a placed hold would read as "this agreement is
+preserved", and it is not. On a contract, the hold is placed for everything it can still
+protect and names, in the command output and in the audit event's `not_preserved`, each
+envelope whose purge had been decided and each imported document whose bytes were already
+removed.
+
+What this does not change: the hold is still this application's restriction, not the
+storage's. A purge that has decided is finished by the next run even if somebody clears
+`purge_decided_at` by hand — clearing it only makes the envelope eligible to be decided again.
 
 ## Legal hold
 
@@ -234,7 +317,12 @@ willingness to write SQL can clear the column.
 What the hold does buy:
 
 - No routine path removes a held agreement — not the sweep, not the blob purge, not a
-  privacy erasure.
+  privacy erasure — and none can overtake a hold that is being placed: placement takes the
+  same row lock every destructive path decides under
+  ([above](#how-retention-and-preservation-are-serialized)).
+- A hold never claims more than it can deliver. Placed on an envelope whose bytes the purge has
+  already committed to destroying, it is refused and says when destruction began; placed on a
+  contract, it names every instrument it cannot preserve.
 - The placement and the release are both on the record, with a reason and an actor.
 - Placing a hold twice is refused, so `legal_hold_at` — often the fact that matters, the
   date preservation was first required — is never overwritten.
@@ -369,9 +457,9 @@ The digest is always recomputed and never taken from an ETag: an ETag is a trans
 whose algorithm depends on how the object was uploaded, which `docs/HANDOFF.md` section 12
 forbids using as this application's document hash.
 
-It skips artifacts belonging to a soft-deleted envelope. Those bytes were removed on
-purpose, and reporting them as missing would make a correctly applied retention policy look
-like data loss.
+It skips artifacts belonging to a soft-deleted envelope, or to one whose blob purge has been
+decided. Those bytes were removed on purpose, and reporting them as missing would make a
+correctly applied retention policy look like data loss.
 
 An in-process validator is a self-check, not an independent one — it shares a library with
 the sealer. What it adds over the read-back check at publication time is elapsed time:
@@ -421,6 +509,7 @@ understands them.
 | `retention.auth_logs.deleted` | `esign:retention:run` |
 | `retention.abandoned_drafts.deleted` | `esign:retention:run` |
 | `retention.executed_envelope.deleted` | `esign:retention:run`, with every artifact digest |
+| `retention.artifact_blobs.purge_decided` | `esign:retention:purge-blobs`, before the first delete, naming every object it committed to destroying |
 | `retention.artifact_blobs.purged` | `esign:retention:purge-blobs`, with every purged digest |
 | `retention.recipient.erased` | `esign:privacy:erase-recipient` |
 | `contracts.imported_document.purged` | `esign:contracts:purge-imported --apply`, one per imported document |

@@ -18,7 +18,10 @@ use App\Domain\Signing\Sessions\GuestThrottle;
 use App\Domain\Signing\Sessions\InvitationIssuer;
 use App\Domain\Signing\Sessions\KeyedDigest;
 use App\Domain\Signing\Sessions\Models\RecipientInvitation;
+use App\Domain\Signing\Sessions\Models\SigningOtpChallenge;
 use App\Domain\Signing\Sessions\OtpChallenges;
+use App\Domain\Signing\Sessions\OtpFlow;
+use App\Domain\Signing\Sessions\OtpFlowCookie;
 use App\Domain\Signing\Sessions\OtpPurpose;
 use App\Domain\Signing\Sessions\OtpRequirement;
 use App\Domain\Signing\Sessions\ReturnUrlPolicy;
@@ -73,6 +76,7 @@ class SigningLandingController extends Controller
         private readonly SigningSessionManager $sessions,
         private readonly OtpRequirement $otpRequirement,
         private readonly OtpChallenges $otp,
+        private readonly OtpFlowCookie $otpFlows,
         private readonly ReturnUrlPolicy $returnUrls,
         private readonly GuestThrottle $throttle,
         private readonly KeyedDigest $digest,
@@ -87,12 +91,18 @@ class SigningLandingController extends Controller
      */
     public function show(Request $request, Envelope $envelope, string $token): Response
     {
+        // The title is the agreement's, and only somebody holding a live invitation for it may
+        // read it. A refusal before the token resolved is the generic page; see
+        // RendersGuestRefusals.
+        $title = null;
+
         try {
             $invitation = $this->invitations->resolve($envelope, $token);
+            $title = $envelope->title;
             $recipient = $this->recipientOf($invitation);
             $this->assertSignable($envelope, $recipient);
         } catch (GuestAccessDenied $denied) {
-            return $this->refuse($denied, $envelope->title);
+            return $this->refuse($denied, $title);
         }
 
         return response()->view('signing.landing', $this->landingData($envelope, $recipient, $token, $request));
@@ -105,6 +115,8 @@ class SigningLandingController extends Controller
      */
     public function start(StartSigningSessionRequest $request, Envelope $envelope, string $token): Response
     {
+        $title = null;
+
         try {
             // Counted before the credential is looked up, so a client working through
             // guessed tokens pays for each attempt whether or not any of them exist.
@@ -115,6 +127,7 @@ class SigningLandingController extends Controller
             );
 
             $invitation = $this->invitations->resolve($envelope, $token);
+            $title = $envelope->title;
             $recipient = $this->recipientOf($invitation);
             $this->assertSignable($envelope, $recipient);
 
@@ -122,16 +135,22 @@ class SigningLandingController extends Controller
             $otpChallenge = null;
 
             if ($this->otpRequirement->for($envelope)) {
-                $answered = $this->settleOtp($request, $envelope, $recipient, $token);
+                // This browser following this link: the attempt a code is asked for, entered
+                // in, and relied on by. Another browser, or a newer link, is another attempt.
+                $flow = $this->otpFlows->flowFor($request, $invitation);
+                $answered = $this->settleOtp($request, $envelope, $recipient, $token, $flow);
 
                 if ($answered instanceof Response) {
+                    $answered->headers->setCookie($this->otpFlows->issue($flow, OtpPurpose::SessionStart));
+
                     return $answered;
                 }
 
                 $verification = SigningVerification::LinkOtp;
-                // The code just answered — or answered moments ago, on a resubmission — is the
-                // record this session cites, and through it every acceptance made in it.
-                $otpChallenge = $this->otp->recentVerification($recipient, OtpPurpose::SessionStart);
+                // The code just answered — or answered moments ago by this same attempt, on a
+                // resubmission — is the record this session cites, and through it every
+                // acceptance made in it.
+                $otpChallenge = $answered;
             }
 
             $started = $this->sessions->start(
@@ -143,9 +162,9 @@ class SigningLandingController extends Controller
                 $otpChallenge,
             );
         } catch (GuestRateLimited $limited) {
-            return $this->tooManyAttempts($limited, $envelope->title);
+            return $this->tooManyAttempts($limited, $title);
         } catch (GuestAccessDenied $denied) {
-            return $this->refuse($denied, $envelope->title);
+            return $this->refuse($denied, $title);
         }
 
         // 303, not 302: the browser must follow a POST's redirect with a GET, and the page it
@@ -158,10 +177,10 @@ class SigningLandingController extends Controller
     /**
      * Mail a code, or check the one that was submitted.
      *
-     * Returns a `Response` when the caller should be shown the code box, and `null` when the
-     * code has been accepted and `start()` should carry on. Two return shapes for one method
-     * is not elegant; the alternative was a boolean plus an out-parameter, or duplicating the
-     * landing render in the caller.
+     * Returns a `Response` when the caller should be shown the code box, and the verified
+     * challenge when the code has been accepted and `start()` should carry on. Two return
+     * shapes for one method is not elegant; the alternative was a boolean plus an
+     * out-parameter, or duplicating the landing render in the caller.
      *
      * @throws GuestRateLimited
      */
@@ -170,17 +189,21 @@ class SigningLandingController extends Controller
         Envelope $envelope,
         EnvelopeRecipient $recipient,
         string $token,
-    ): ?Response {
+        OtpFlow $flow,
+    ): Response|SigningOtpChallenge {
         $code = $request->code();
 
         if ($code === null) {
             // A resubmission after the code was already accepted must not demand a second
-            // one; the challenge stays verified for its own lifetime.
-            if ($this->otp->hasRecentVerification($recipient, OtpPurpose::SessionStart)) {
-                return null;
+            // one; the challenge stays verified for its own lifetime. Only for this attempt:
+            // a code verified in another browser, or for another link, does not count here.
+            $recent = $this->otp->recentVerification($recipient, OtpPurpose::SessionStart, $flow);
+
+            if ($recent instanceof SigningOtpChallenge) {
+                return $recent;
             }
 
-            $challenge = $this->otp->issue($recipient, $envelope, OtpPurpose::SessionStart, $request);
+            $challenge = $this->otp->issue($recipient, $envelope, OtpPurpose::SessionStart, $request, $flow);
 
             return response()->view('signing.landing', $this->landingData(
                 $envelope,
@@ -194,7 +217,7 @@ class SigningLandingController extends Controller
         }
 
         try {
-            $this->otp->verify($recipient, OtpPurpose::SessionStart, $code, $request);
+            return $this->otp->verify($recipient, OtpPurpose::SessionStart, $code, $request, $flow);
         } catch (OtpRejected $rejected) {
             return response()->view('signing.landing', $this->landingData(
                 $envelope,
@@ -205,8 +228,6 @@ class SigningLandingController extends Controller
                 error: $rejected->getMessage(),
             ), 422);
         }
-
-        return null;
     }
 
     /**

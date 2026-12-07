@@ -117,7 +117,8 @@ Access tokens last 15 minutes and the client refreshes them by itself for up to 
 inactivity. To disconnect, use **Disconnect** on the workspace's **Connected agents** page
 ([docs/operations/workspace-settings.md](../operations/workspace-settings.md#connected-agents)):
 the client's tokens for that workspace are revoked at once, its next call is `401`, and it cannot
-refresh. Owners and administrators can disconnect anyone's connection there. Removing the server
+refresh. Download links it was already given keep working until they expire, up to 15 minutes
+([below](#download-links)). Owners and administrators can disconnect anyone's connection there. Removing the server
 from the client alone leaves its tokens to expire. An operator can also refuse every OAuth token
 at once by turning the OAuth server off.
 
@@ -534,10 +535,12 @@ real clients, the console and the switches by hand.
    arrives.
 7. **Audit.** The workspace's audit log shows the draft and the send as the person, with
    `oauth_client` and `via: "mcp"`, and the permission change as the owner.
-8. **Connected agents.** As the sender, the page lists only their own connection with its scopes
-   and last use; as an owner, everyone's and the credentials holding `mcp:use`.
+8. **Connected agents.** As the sender, the page lists only their own connection with the scopes
+   of each grant it holds and its last use; as an owner, everyone's and the credentials holding
+   `mcp:use`.
 9. **Disconnect** the connection there. The agent's next call fails with `401`, and it cannot
-   refresh: it asks to sign in again. The audit log shows `identity.agent_connection_disconnected`.
+   refresh: it asks to sign in again. A download link it fetched before still works until it
+   expires. The audit log shows `identity.agent_connection_disconnected`.
 10. **MCP access off** (Settings, as an owner): reconnect the agent and see every call fail with
     `404`, while a REST call with a service credential still works. Turn it back on.
 11. **Limits.** With `ESIGN_MCP_SEND_CALLS_PER_HOUR=1` on staging, a second send is refused with

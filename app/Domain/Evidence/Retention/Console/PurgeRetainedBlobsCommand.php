@@ -23,7 +23,9 @@ use Illuminate\Contracts\Config\Repository;
  * It selects nothing by prefix and nothing by age of an object. The only thing that makes an
  * object eligible is an `envelopes` row with `deleted_at` older than the grace period, and
  * every candidate is re-checked for a legal hold at the moment it runs — the grace period is
- * long enough for a preservation notice to arrive during it, which is the point.
+ * long enough for a preservation notice to arrive during it, which is the point. The re-check
+ * and the decision are made under the envelope's row lock, and recorded before anything is
+ * deleted; see {@see BlobPurger}.
  */
 final class PurgeRetainedBlobsCommand extends Command
 {
@@ -53,9 +55,15 @@ final class PurgeRetainedBlobsCommand extends Command
             $policy->purgeGraceDays,
         ));
 
+        // A decided entry is neither held nor retained in the plan: an earlier run committed to
+        // destroying it and stopped part-way, and this run finishes it.
         $eligible = array_values(array_filter(
             $planned,
             static fn (array $entry): bool => ! $entry['held'] && $entry['retained'] === null,
+        ));
+        $resuming = array_values(array_filter(
+            $planned,
+            static fn (array $entry): bool => $entry['decided_at'] !== null,
         ));
         $held = count(array_filter($planned, static fn (array $entry): bool => $entry['held']));
         $retained = array_values(array_filter(
@@ -76,6 +84,15 @@ final class PurgeRetainedBlobsCommand extends Command
                 'Envelope %s is kept: %s.',
                 $entry['envelope'],
                 $entry['retained'],
+            ));
+        }
+
+        foreach ($resuming as $entry) {
+            $this->warn(sprintf(
+                'Envelope %s: destruction was decided at %s by a run that did not finish; it is resumed, '
+                .'whatever has happened to the envelope since.',
+                $entry['envelope'],
+                $entry['decided_at'],
             ));
         }
 

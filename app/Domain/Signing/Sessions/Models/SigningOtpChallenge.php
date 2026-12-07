@@ -28,6 +28,8 @@ use Illuminate\Support\Str;
  * @property CarbonImmutable|null $verified_at
  * @property CarbonImmutable|null $burned_at
  * @property string $ip_hash
+ * @property string|null $flow_hash Keyed digest of the `esign_otp_flow` cookie of the browser that asked for it.
+ * @property int|null $invitation_id The invitation a session-start code was asked for from; null for the compatibility resolver.
  */
 class SigningOtpChallenge extends Model
 {
@@ -38,10 +40,12 @@ class SigningOtpChallenge extends Model
         'code_hash',
         'expires_at',
         'ip_hash',
+        'flow_hash',
+        'invitation_id',
     ];
 
     /** @var list<string> */
-    protected $hidden = ['code_hash', 'ip_hash'];
+    protected $hidden = ['code_hash', 'ip_hash', 'flow_hash'];
 
     protected function casts(): array
     {

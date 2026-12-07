@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Requests\Signing;
 
 use App\Domain\Preparation\Schema\FieldDefinition;
+use App\Domain\Signing\Envelopes\ReviewedContent;
 use App\Domain\Signing\Fields\FieldMateriality;
 use App\Domain\Signing\Sessions\GuestSigningContext;
 use Illuminate\Contracts\Validation\Validator;
@@ -13,7 +14,12 @@ use Illuminate\Foundation\Http\FormRequest;
 /**
  * POST /sign/{envelope}/session/values — the recipient saves what they have filled in.
  *
- * What this checks is *whose fields these are*, and only that. Types are normalised by
+ * Besides the values, a save states the review the page displayed
+ * (`reviewed_material_sha256`, `reviewed_envelope_version`), exactly as the acceptance does.
+ * The state machine compares them with the locked envelope and refuses a page showing
+ * superseded terms as `stale_review`; see {@see ReviewedContent}.
+ *
+ * What this checks about the values is *whose fields these are*, and only that. Types are normalised by
  * `FieldValueValidator` inside the state machine, and signature images are decoded and
  * re-encoded by `SignatureImage`; duplicating either here would create a second definition
  * of what a valid value is, and the two would drift.
@@ -45,6 +51,11 @@ class SubmitSigningValuesRequest extends FormRequest
             // Present rather than required: clearing the last value a recipient had typed is
             // a legitimate submission, and `[]` is how a client says it.
             'values' => ['present', 'array', 'max:500'],
+            // What the page displayed when it saved: the pair the acceptance quotes, checked by
+            // the state machine against the locked envelope before anything is written. A page
+            // that sends neither is refused rather than trusted to be current.
+            'reviewed_material_sha256' => ['required', 'string', 'regex:/^[0-9a-f]{64}$/D'],
+            'reviewed_envelope_version' => ['required', 'integer', 'min:1'],
         ];
     }
 
@@ -79,6 +90,14 @@ class SubmitSigningValuesRequest extends FormRequest
         $values = $this->validated()['values'] ?? [];
 
         return $values;
+    }
+
+    public function reviewed(): ReviewedContent
+    {
+        return new ReviewedContent(
+            materialValuesSha256: (string) $this->validated('reviewed_material_sha256'),
+            envelopeVersion: (int) $this->validated('reviewed_envelope_version'),
+        );
     }
 
     /**
