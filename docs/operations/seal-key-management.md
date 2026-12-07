@@ -203,7 +203,11 @@ others.
 
 Retain the old certificate and its chain indefinitely with the export material. The old
 *private key* is not needed for verification and should be destroyed on the schedule your key
-policy sets.
+policy sets. Evidence exports resolve the certificate they bundle the same way verification
+does — by the artifact's recorded key id, checked against its recorded fingerprint — so an
+export of a document sealed under a retired key carries that key's certificate only while it
+stays listed in `ESIGN_SEAL_RETIRED_KEYS`. Without it, the export says the certificate is
+unavailable (`seal-certificate-unavailable.txt`) rather than bundling the active one.
 
 Envelopes already sent are unaffected: their assurance level is fixed at send, and the
 finalization that runs later uses whatever material is configured then, recording that key id
