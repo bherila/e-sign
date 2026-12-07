@@ -62,8 +62,11 @@ final class AgentSendSettingTest extends TestCase
         $changes = AuditEvent::query()->where('action', AgentSendSetting::AUDIT_ACTION)->orderBy('id')->get();
 
         $this->assertCount(2, $changes);
-        $this->assertSame(['workspace' => $this->workspace->public_id, 'from' => false, 'to' => true], $changes[0]->payload);
-        $this->assertSame(['workspace' => $this->workspace->public_id, 'from' => true, 'to' => false], $changes[1]->payload);
+        // Equal, not identical: MySQL's JSON column stores an object's keys in its own order.
+        $this->assertEquals(['workspace' => $this->workspace->public_id, 'from' => false, 'to' => true], $changes[0]->payload);
+        $this->assertEquals(['workspace' => $this->workspace->public_id, 'from' => true, 'to' => false], $changes[1]->payload);
+        $this->assertFalse($changes[0]->payload['from']);
+        $this->assertTrue($changes[0]->payload['to']);
         $this->assertSame('user', $changes[0]->actor_type);
         $this->assertSame((string) $this->owner->getKey(), $changes[0]->actor_id);
     }
