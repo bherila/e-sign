@@ -5,6 +5,7 @@ use App\Domain\Contracts\Console\RefreshContractStatusCommand;
 use App\Domain\Delivery\Events\Console\ExpireCommand;
 use App\Domain\Delivery\Events\Console\RemindCommand;
 use App\Domain\Delivery\Health\SchedulerHeartbeat;
+use App\Domain\Delivery\Relay\Console\RelayCommand;
 use App\Domain\Evidence\Finalization\Console\ResumeCommand;
 use App\Domain\Evidence\Sealing\Readiness\AttestSealReadiness;
 use App\Domain\Integration\SendRequests\Console\SettleSendRequestsCommand;
@@ -134,6 +135,28 @@ Schedule::command(ResumeCommand::class)
     ->everyFiveMinutes()
     ->withoutOverlapping()
     ->name('finalization:resume');
+
+/*
+ * The safety net under every after-commit dispatch in the Delivery module
+ * (docs/delivery/webhooks.md and docs/delivery/mail.md, "Durability").
+ *
+ * An outbox event, a webhook attempt, a message, and an envelope event's mail obligation are
+ * all committed rows; the job that acts on each is dispatched after the commit, from memory,
+ * and a process that dies in between leaves the row with nothing coming for it. This pass
+ * reads the rows and finishes what the job would have: events never fanned out, envelope mail
+ * never written, retries never written, and attempts and messages whose job is gone. It only
+ * touches rows a full lease old (`esign.delivery.relay.lease_seconds`, default 300), so a
+ * healthy queue is never second-guessed.
+ *
+ * Every minute because these are the waits a signer and a receiver feel: an invitation, a
+ * completion webhook. Idempotent and claim-based, so two servers each running it, or an
+ * overlapping tick, act on disjoint rows. `withoutOverlapping(10)` rather than the default
+ * day-long mutex: a scheduler killed mid-pass must not switch recovery off until tomorrow.
+ */
+Schedule::command(RelayCommand::class)
+    ->everyMinute()
+    ->withoutOverlapping(10)
+    ->name('delivery:relay');
 
 /*
  * The safety net under the contract trigger (docs/contracts/README.md).

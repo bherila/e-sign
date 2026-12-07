@@ -56,8 +56,8 @@ ESIGN_HEALTH_ALLOW_CIDRS=127.0.0.1/32,::1/128
 | `scheduler` | Heartbeat cache key refreshed within `esign.health.scheduler_warn_seconds` (default 180s) | Heartbeat older than that, within `esign.health.scheduler_fail_seconds` (default 600s) | Heartbeat older than that, or never recorded |
 | `storage` | Write, read-back, and delete of a small probe file on the default disk succeed | — | Any step fails |
 | `mail` | `mail.default` is a delivering transport, or the app is not in production | — | `mail.default` is `log` or `array` while `APP_ENV=production` |
-| `mail_backlog` | No message is stuck in `queued` beyond `esign.mail.backlog_warn_seconds` (default 300s) and fewer than `esign.mail.failed_warn_count` (default 1) reached `failed` in the last 24h | Oldest `queued` message is older than the warn threshold, or the 24h `failed` count has reached `failed_warn_count` | Oldest `queued` message is older than `esign.mail.backlog_fail_seconds` (default 1800s), the 24h `failed` count has reached `esign.mail.failed_fail_count` (default 25), or the outbox table is unreadable |
-| `webhook_backlog` | No overdue delivery, and no disabled endpoint | Oldest overdue delivery exceeds `esign.delivery.webhooks.backlog_warn_seconds` (default 300s), or ≥1 endpoint is disabled | Oldest overdue delivery exceeds `esign.delivery.webhooks.backlog_fail_seconds` (default 1800s), or the outbox tables are unavailable |
+| `mail_backlog` | No message is stuck in `queued`, and no envelope event's mail is unwritten, beyond `esign.mail.backlog_warn_seconds` (default 300s), and fewer than `esign.mail.failed_warn_count` (default 1) reached `failed` in the last 24h | Oldest `queued` message, or oldest envelope event whose mail is not yet written, is older than the warn threshold, or the 24h `failed` count has reached `failed_warn_count` | Either age exceeds `esign.mail.backlog_fail_seconds` (default 1800s), the 24h `failed` count has reached `esign.mail.failed_fail_count` (default 25), or the outbox tables are unreadable |
+| `webhook_backlog` | No overdue work, and no disabled endpoint | The oldest overdue work — a delivery past its due time, an event not yet fanned out, or a retry that was never written — exceeds `esign.delivery.webhooks.backlog_warn_seconds` (default 300s), or ≥1 endpoint is disabled | That age exceeds `esign.delivery.webhooks.backlog_fail_seconds` (default 1800s), or the outbox tables are unavailable |
 | `signing_material` | Certificate and private key paths are configured and readable, the certificate expires more than `esign.health.cert_warn_days` (default 30) days out, and every seal key id named by a published artifact resolves to a certificate here | Unset outside production, or the certificate expires within the warn window | Unset in production, unreadable, unparseable, expired, or **some published artifact names a seal key id this deployment can no longer resolve**. With `ESIGN_SEAL_READINESS=attested` and no readable key in this process (the Docker web role), the worker's attestation is reported instead: `fail` when it is missing, older than `esign.seal.readiness_max_age_minutes`, records the material unusable, or names an expired certificate; `warn` inside the expiry window; the rotation half is then the worker's to check |
 | `oauth_signing_keys` | Agent OAuth is off (no signing keys configured), or the key pair Passport loads (the `PASSPORT_*_KEY` variables, which may hold the key or a path to it, else `storage/oauth-*.key`) loads as Passport loads it, is RSA of at least 2048 bits, and signs a probe value that its public half verifies | — | Agent OAuth is on but a key is missing, unreadable, not a key, or a file with permissions wider than 600/660 (Passport refuses those); is not RSA; is below 2048 bits (the token signer refuses it); or the two halves do not belong together. Any of these fails every token exchange and every OAuth request. Never prints key material or paths, only where each key came from. Also in `esign:doctor` |
 | `tsa` | `ESIGN_TSA_URL` unset, or set and parses as `http`/`https` | — | Set but not a valid `http(s)` URL |
@@ -101,11 +101,24 @@ if the worst is a `warn`, `fail` if any probe `fail`s.
   sent because no queue worker is running on the `mail` queue. It counts `queued` only: a
   message at `sent_to_provider` is out of the application's hands, and counting it would make
   a working deployment look broken whenever a provider was slow with feedback. `sent_to_provider`
-  is not delivery — see `docs/delivery/mail.md`.
+  is not delivery — see `docs/delivery/mail.md`. It also counts the step before a message
+  exists: an envelope event that owes mail writes an `envelope_mail_intents` row in its
+  transaction, and one still unscheduled is mail that should exist and does not. A lost
+  scheduling job leaves no `outbound_mails` row to be old, so without this a lost completion
+  notice would read as an empty, healthy outbox. Both ages are cleared by
+  `esign:delivery:relay` (every minute) once they are a relay lease old, so a backlog that
+  outlives the warn threshold means the relay or the mail worker is not running.
 - **`webhook_backlog` measures overdue work, not scheduled work.** A retry deliberately
   waiting twelve hours for a broken receiver is the retry schedule doing its job; counting it
   as backlog would make a healthy instance with one bad endpoint look like a stalled queue.
-  Only deliveries whose `next_attempt_at` has passed count towards the age. A disabled
+  Only deliveries whose `next_attempt_at` has passed count towards the age — and two kinds of
+  work that have no pending delivery at all: an event not yet fanned out
+  (`outbox_events.fanned_out_at` null, aged from when it was recorded), and a failed attempt
+  whose promised retry was never written (aged from when it fell due). Starting from delivery
+  rows alone, an event whose fan-out job was lost would never appear. These are the sets
+  `esign:delivery:relay` recovers every minute, read by the same queries, so a backlog that
+  survives past the warn threshold means the relay is not running (check the `scheduler`
+  probe) or is failing. A disabled
   endpoint warns rather than fails: delivery to it has stopped and an operator needs to know,
   but the instance is not unready. The message names no endpoint and no URL;
   `php artisan esign:webhook:backlog` prints the same snapshot with more detail, and

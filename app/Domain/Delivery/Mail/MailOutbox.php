@@ -6,9 +6,11 @@ namespace App\Domain\Delivery\Mail;
 
 use App\Domain\Delivery\Mail\Jobs\SendOutboundMail;
 use App\Domain\Delivery\Mail\Models\OutboundMail;
+use App\Domain\Delivery\Relay\RelayLease;
 use App\Domain\Evidence\Retention\Exceptions\RestoreDrillActive;
 use App\Domain\Evidence\Retention\RestoreDrill;
 use App\Domain\Identity\Models\Workspace;
+use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
@@ -28,6 +30,12 @@ use Illuminate\Support\Facades\DB;
  * exists.
  *
  * The state it writes is `queued`, which means only that the row exists.
+ *
+ * The after-commit dispatch is the fast path, not the guarantee: a process that dies
+ * between the commit and the dispatch leaves a `queued` row with no job. Every row is
+ * written with a lease (`lease_expires_at`), and once it runs out with the row still
+ * `queued` and unclaimed, `esign:delivery:relay` dispatches the send again
+ * (docs/delivery/mail.md, "Durability").
  */
 final class MailOutbox
 {
@@ -78,6 +86,7 @@ final class MailOutbox
                 'context' => $context->toArray(),
                 'state' => MailState::Queued,
                 'state_changed_at' => Carbon::now(),
+                'lease_expires_at' => RelayLease::from(CarbonImmutable::now()),
                 'related_type' => $related?->getMorphClass(),
                 'related_id' => $related === null ? null : (string) $related->getKey(),
             ]);
@@ -125,6 +134,7 @@ final class MailOutbox
                 'context' => $original->context,
                 'state' => MailState::Queued,
                 'state_changed_at' => Carbon::now(),
+                'lease_expires_at' => RelayLease::from(CarbonImmutable::now()),
                 'related_type' => $original->related_type,
                 'related_id' => $original->related_id,
                 'resent_from_id' => $original->getKey(),

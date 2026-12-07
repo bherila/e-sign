@@ -8,7 +8,9 @@ use App\Domain\Delivery\Mail\MailContext;
 use App\Domain\Delivery\Mail\MailEventSource;
 use App\Domain\Delivery\Mail\MailKind;
 use App\Domain\Delivery\Mail\MailState;
+use App\Domain\Delivery\Relay\RelayLease;
 use App\Domain\Identity\Models\Workspace;
+use Carbon\CarbonImmutable;
 use Database\Factories\OutboundMailFactory;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\Factory;
@@ -45,6 +47,8 @@ use Illuminate\Support\Str;
  * @property string|null $related_type
  * @property string|null $related_id
  * @property int|null $resent_from_id
+ * @property CarbonImmutable|null $lease_expires_at
+ * @property CarbonImmutable|null $claimed_at
  */
 class OutboundMail extends Model
 {
@@ -60,6 +64,7 @@ class OutboundMail extends Model
         'context',
         'state',
         'state_changed_at',
+        'lease_expires_at',
         'related_type',
         'related_id',
         'resent_from_id',
@@ -76,6 +81,12 @@ class OutboundMail extends Model
         'attempts' => 0,
     ];
 
+    /**
+     * The claim this model took in {@see claimForSending()}, as stored, kept apart from the
+     * attributes: a reload after a refused settlement must not swap it for a replacement's.
+     */
+    private ?string $sendingClaim = null;
+
     protected function casts(): array
     {
         return [
@@ -84,6 +95,8 @@ class OutboundMail extends Model
             'context' => 'array',
             'state_changed_at' => 'datetime',
             'attempts' => 'integer',
+            'lease_expires_at' => 'immutable_datetime',
+            'claimed_at' => 'immutable_datetime',
         ];
     }
 
@@ -140,13 +153,65 @@ class OutboundMail extends Model
      * A transport accepted the bytes and named the message. This is the strongest thing the
      * application can say on its own; it is not delivery.
      */
-    public function markSentToProvider(string $mailer, ?string $messageId): void
+    /**
+     * Record the hand-over to the transport. Returns false, writing nothing, when this worker's
+     * claim was taken over meanwhile (see {@see saveUnderClaim()}).
+     */
+    public function markSentToProvider(string $mailer, ?string $messageId): bool
     {
         $this->mailer = $mailer;
         $this->message_id = $messageId;
         $this->last_error = null;
         $this->forgetOneTimeCode();
-        $this->moveTo(MailState::SentToProvider);
+        $this->state = MailState::SentToProvider;
+        $this->state_changed_at = Carbon::now();
+
+        return $this->saveUnderClaim();
+    }
+
+    /**
+     * Save an attempt's outcome only while the row is still `queued` under the claim this
+     * model took.
+     *
+     * A worker that stalled past its lease may resume after the relay's replacement has sent
+     * the message and the provider has reported on it. Written unconditionally, its outcome
+     * would overwrite the replacement's Message-ID, so later feedback could no longer find the
+     * row, and would move a delivered, bounced or complained message back to
+     * `sent_to_provider` or put a stale error on it. Under a claim that is no longer the row's,
+     * nothing is written and the model is reloaded to what the row now holds.
+     *
+     * A model that never took a claim writes as before.
+     */
+    private function saveUnderClaim(): bool
+    {
+        $claim = $this->sendingClaim;
+
+        if ($claim === null) {
+            $this->save();
+
+            return true;
+        }
+
+        if ($this->usesTimestamps()) {
+            $this->updateTimestamps();
+        }
+
+        $updated = self::query()
+            ->whereKey($this->getKey())
+            ->where('state', MailState::Queued->value)
+            ->where('claimed_at', $claim)
+            ->toBase()
+            ->update($this->getDirty());
+
+        if ($updated !== 1) {
+            $this->refresh();
+
+            return false;
+        }
+
+        $this->syncOriginal();
+
+        return true;
     }
 
     /**
@@ -185,21 +250,109 @@ class OutboundMail extends Model
      *
      * @param  string  $redactedError  Already through MailErrorRedactor.
      */
-    public function recordAttemptFailure(string $mailer, string $redactedError): void
+    public function recordAttemptFailure(string $mailer, string $redactedError): bool
     {
         $this->mailer = $mailer;
         $this->last_error = $redactedError;
         $this->state_changed_at = Carbon::now();
-        $this->save();
+
+        return $this->saveUnderClaim();
     }
 
     /**
      * @param  string  $redactedError  Already through MailErrorRedactor.
      */
-    public function markFailed(string $redactedError): void
+    /**
+     * The queue gave up on a job for this message. Returns false, writing nothing, while
+     * another worker holds a live claim on it: a job whose lease ran out may exhaust its
+     * retries after the relay's replacement has started sending, and that replacement's
+     * outcome is the one to record. A claim older than the lease belongs to nobody alive.
+     */
+    public function markFailed(string $redactedError): bool
     {
-        $this->last_error = $redactedError;
-        $this->moveTo(MailState::Failed);
+        $now = CarbonImmutable::now();
+
+        $updated = self::query()
+            ->whereKey($this->getKey())
+            ->where('state', MailState::Queued->value)
+            ->where(fn (Builder $query) => $query
+                ->whereNull('claimed_at')
+                ->orWhere('claimed_at', '<=', RelayLease::cutoff($now))
+                ->when($this->sendingClaim !== null, fn (Builder $mine) => $mine->orWhere('claimed_at', $this->sendingClaim)))
+            ->toBase()
+            ->update([
+                'state' => MailState::Failed->value,
+                'last_error' => $redactedError,
+                'state_changed_at' => $now,
+                'updated_at' => $now,
+            ]);
+
+        $this->refresh();
+
+        return $updated === 1;
+    }
+
+    /**
+     * Take this message for one send attempt, or learn that a live worker already has.
+     *
+     * A compare-and-swap rather than a read, because the relay may dispatch a message
+     * again once its lease runs out and the original job may only have been slow: two
+     * workers holding the same `queued` row must not both hand it to a transport. A claim
+     * older than the lease belongs to a worker that died mid-send, and is taken over.
+     */
+    public function claimForSending(): bool
+    {
+        $now = CarbonImmutable::now();
+
+        $claimed = self::query()
+            ->whereKey($this->getKey())
+            ->where('state', MailState::Queued->value)
+            ->where(fn (Builder $query) => $query
+                ->whereNull('claimed_at')
+                ->orWhere('claimed_at', '<=', RelayLease::cutoff($now)))
+            ->toBase()
+            ->update(['claimed_at' => $now, 'lease_expires_at' => RelayLease::from($now)]);
+
+        if ($claimed !== 1) {
+            return false;
+        }
+
+        $this->forceFill(['claimed_at' => $now, 'lease_expires_at' => RelayLease::from($now)]);
+        $this->syncOriginalAttributes(['claimed_at', 'lease_expires_at']);
+        $this->sendingClaim = $this->getRawOriginal('claimed_at');
+
+        return true;
+    }
+
+    /**
+     * Give the claim back after an attempt the queue will retry.
+     *
+     * The queue owns the retry and waits `$retryInSeconds` before it; the lease is pushed
+     * past that wait so the relay does not mistake a message in its backoff for a stranded
+     * one.
+     *
+     * Only a claim this attempt still holds is given back. A worker that stalled past its lease
+     * may have been replaced by a relay dispatch that claimed the row afresh; clearing that live
+     * claim would let this attempt's queued retry send alongside it. The claim's timestamp is
+     * its token: a takeover only happens a full lease after the claim it replaces, so the two
+     * never share one.
+     */
+    public function releaseClaim(int $retryInSeconds): void
+    {
+        if ($this->sendingClaim === null) {
+            return;
+        }
+
+        $now = CarbonImmutable::now();
+
+        self::query()
+            ->whereKey($this->getKey())
+            ->where('claimed_at', $this->sendingClaim)
+            ->toBase()
+            ->update([
+                'claimed_at' => null,
+                'lease_expires_at' => RelayLease::from($now->addSeconds(max(0, $retryInSeconds))),
+            ]);
     }
 
     public function recordAttemptStarted(): void
@@ -264,12 +417,5 @@ class OutboundMail extends Model
     protected static function newFactory(): Factory
     {
         return OutboundMailFactory::new();
-    }
-
-    private function moveTo(MailState $state): void
-    {
-        $this->state = $state;
-        $this->state_changed_at = Carbon::now();
-        $this->save();
     }
 }

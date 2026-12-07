@@ -30,6 +30,7 @@ use App\Domain\Delivery\Outbound\DestinationPolicy;
 use App\Domain\Delivery\Outbound\HostResolver;
 use App\Domain\Delivery\Outbound\SystemHostResolver;
 use App\Domain\Delivery\Queue\Console\WorkBoundedCommand;
+use App\Domain\Delivery\Relay\Console\RelayCommand;
 use App\Domain\Delivery\Webhooks\Console\BacklogCommand;
 use App\Domain\Delivery\Webhooks\Console\EndpointCreateCommand;
 use App\Domain\Delivery\Webhooks\Console\EndpointDisableCommand;
@@ -199,6 +200,7 @@ final class DeliveryServiceProvider extends ServiceProvider
                 RemindCommand::class,
                 ExpireCommand::class,
                 WorkBoundedCommand::class,
+                RelayCommand::class,
             ]);
         }
     }

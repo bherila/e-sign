@@ -33,6 +33,13 @@ use Throwable;
  * Retries are bounded by config (`esign.mail.tries`, `esign.mail.backoff`). While attempts
  * remain the row stays `queued`, because that is what is true — nothing has been handed
  * over. Only when the queue gives up does `failed()` write `failed`.
+ *
+ * The unique lock is not the only guard any more. The relay (`esign:delivery:relay`)
+ * dispatches a message again once its lease has run out, and a process that died holding
+ * the lock would otherwise block that for `uniqueFor()`. So the relay releases a stale lock
+ * before it dispatches, and this job claims the row itself before it sends
+ * ({@see OutboundMail::claimForSending()}): a second copy that finds the row claimed returns
+ * without sending.
  */
 class SendOutboundMail implements ShouldBeUnique, ShouldQueue
 {
@@ -107,7 +114,31 @@ class SendOutboundMail implements ShouldBeUnique, ShouldQueue
             return;
         }
 
-        $sender->send($mail);
+        if (! $mail->claimForSending()) {
+            // A live copy of this job is sending it right now and will record the outcome.
+            return;
+        }
+
+        try {
+            $sender->send($mail);
+        } catch (Throwable $exception) {
+            // The queue retries after its backoff; the claim goes back so that retry can
+            // take it, and the lease moves past the wait so the relay leaves it alone.
+            $mail->releaseClaim($this->delayBeforeNextAttempt());
+
+            throw $exception;
+        }
+    }
+
+    /**
+     * The pause the queue will take before the next attempt: the backoff entry for this
+     * attempt, the last entry repeating, as the queue itself reads the list.
+     */
+    private function delayBeforeNextAttempt(): int
+    {
+        $backoff = $this->backoff();
+
+        return $backoff[min(max(0, $this->attempts() - 1), count($backoff) - 1)];
     }
 
     /**
@@ -129,7 +160,11 @@ class SendOutboundMail implements ShouldBeUnique, ShouldQueue
             ? 'The send job failed without an exception.'
             : $redactor->text($exception->getMessage());
 
-        $mail->markFailed($reason);
+        if (! $mail->markFailed($reason)) {
+            // A replacement worker holds a live claim on it; its outcome is the one to record.
+            return;
+        }
+
         $mail->recordEvent(MailEventSource::App, 'failed', [
             'attempts' => $mail->attempts,
             'error' => $reason,

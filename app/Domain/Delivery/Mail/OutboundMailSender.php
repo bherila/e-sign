@@ -80,12 +80,15 @@ final class OutboundMailSender
 
             // Still `queued`: nothing has been handed over, and the queue decides whether
             // there is another attempt.
-            $mail->recordAttemptFailure($mailerName, $redacted);
-            $mail->recordEvent(MailEventSource::App, 'attempt_failed', [
-                'attempt' => $mail->attempts,
-                'mailer' => $mailerName,
-                'error' => $redacted,
-            ]);
+            // A worker whose claim was taken over records nothing: the row is its
+            // replacement's now.
+            if ($mail->recordAttemptFailure($mailerName, $redacted)) {
+                $mail->recordEvent(MailEventSource::App, 'attempt_failed', [
+                    'attempt' => $mail->attempts,
+                    'mailer' => $mailerName,
+                    'error' => $redacted,
+                ]);
+            }
 
             throw $exception;
         }
@@ -96,7 +99,12 @@ final class OutboundMailSender
         // papering over with a locally invented identifier.
         $messageId = MessageId::normalize($this->providerMessageId($sent));
 
-        $mail->markSentToProvider($mailerName, $messageId);
+        if (! $mail->markSentToProvider($mailerName, $messageId)) {
+            // This worker stalled past its lease and the relay's replacement settled the
+            // message; its outcome, and whatever the provider has said since, stand.
+            return;
+        }
+
         $mail->recordEvent(MailEventSource::App, 'sent_to_provider', [
             'attempt' => $mail->attempts,
             'mailer' => $mailerName,

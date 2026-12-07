@@ -341,6 +341,38 @@ return [
             'backlog_warn_seconds' => (int) env('ESIGN_WEBHOOK_BACKLOG_WARN_SECONDS', 300),
             'backlog_fail_seconds' => (int) env('ESIGN_WEBHOOK_BACKLOG_FAIL_SECONDS', 1800),
         ],
+
+        /*
+        | The delivery relay, `esign:delivery:relay`, scheduled every minute in
+        | routes/console.php. The queue jobs dispatched after each commit are
+        | the fast path; the relay reads the durable rows and recovers what a
+        | lost job left behind: events never fanned out, attempts and messages
+        | whose job vanished, retries whose successor was never written, and
+        | envelope events whose mail was never written. docs/delivery/webhooks.md
+        | and docs/delivery/mail.md, "Durability".
+        |
+        | `lease_seconds` is how long a dispatched job is presumed alive before
+        | its row counts as stranded (minimum 60). It is also how long a worker's
+        | claim on an attempt holds, so it must comfortably exceed one attempt:
+        | the webhook timeouts above, or one SMTP/API hand-off. Lowering it
+        | speeds recovery and costs only redundant jobs, which the claims turn
+        | into no-ops.
+        |
+        | `batch` bounds each category per pass, so a large backlog drains over
+        | a few minutes rather than in one long run. `retry_lookback_hours` is
+        | how far back the relay looks for a failed attempt whose successor was
+        | never written; this release writes the two together, so only rows
+        | from an earlier release can be in that state.
+        */
+        'relay' => [
+            'lease_seconds' => (int) env('ESIGN_DELIVERY_RELAY_LEASE_SECONDS', 300),
+            'batch' => (int) env('ESIGN_DELIVERY_RELAY_BATCH', 200),
+            'retry_lookback_hours' => (int) env('ESIGN_DELIVERY_RELAY_RETRY_LOOKBACK_HOURS', 168),
+            // Send attempts after which the relay gives a stranded message up as failed rather
+            // than dispatching it again: a message whose workers keep stopping without an
+            // outcome is otherwise re-sent every lease, forever.
+            'mail_attempt_ceiling' => (int) env('ESIGN_DELIVERY_RELAY_MAIL_ATTEMPT_CEILING', 10),
+        ],
     ],
 
     /*

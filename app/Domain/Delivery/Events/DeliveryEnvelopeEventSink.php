@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\Delivery\Events;
 
 use App\Domain\Delivery\Events\Jobs\ScheduleEnvelopeMail;
+use App\Domain\Delivery\Events\Models\EnvelopeMailIntent;
 use App\Domain\Delivery\Webhooks\OutboxWriter;
 use App\Domain\Signing\Contracts\EnvelopeEventSink;
 use App\Domain\Signing\Envelopes\EnvelopeEvent;
@@ -26,6 +27,11 @@ use RuntimeException;
  *    `->afterCommit()`, so a queue worker cannot pick it up before the transition is durable
  *    and cannot pick it up at all if the transition is rolled back. Mail has no undo, and an
  *    invitation sent for an envelope that never left `draft` cannot be recalled.
+ *
+ *    What *is* written inside the transaction is the obligation: an {@see EnvelopeMailIntent}
+ *    row beside the outbox event. The job is the fast path; if the process dies between the
+ *    commit and the dispatch, `esign:delivery:relay` finds the intent unscheduled and runs
+ *    it. Either way the messages are written once (`EnvelopeMailIntents::run()`).
  *
  * Nothing here talks to a network, opens a socket, or renders a template. That is what
  * {@see EnvelopeEventSink} requires of an implementation: it is called while the envelope row
@@ -66,7 +72,7 @@ final readonly class DeliveryEnvelopeEventSink implements EnvelopeEventSink
             );
         }
 
-        $this->outbox->record(
+        $recorded = $this->outbox->record(
             $workspace,
             $event->value,
             $this->data($envelope, $event, $payload),
@@ -76,7 +82,13 @@ final readonly class DeliveryEnvelopeEventSink implements EnvelopeEventSink
             return;
         }
 
-        ScheduleEnvelopeMail::dispatch($envelope->public_id, $event->value)
+        $intent = EnvelopeMailIntent::query()->create([
+            'outbox_event_id' => $recorded->getKey(),
+            'envelope_public_id' => $envelope->public_id,
+            'event_name' => $event->value,
+        ]);
+
+        ScheduleEnvelopeMail::dispatch($envelope->public_id, $event->value, $intent->getKey())
             ->onQueue((string) $this->config->get('esign.mail.queue', 'mail'))
             ->afterCommit();
     }
