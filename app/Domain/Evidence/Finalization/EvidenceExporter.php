@@ -4,12 +4,13 @@ declare(strict_types=1);
 
 namespace App\Domain\Evidence\Finalization;
 
-use App\Domain\Evidence\Contracts\SealIdentity;
 use App\Domain\Evidence\Finalization\Artifacts\Artifact;
 use App\Domain\Evidence\Finalization\Artifacts\ArtifactKind;
 use App\Domain\Evidence\Finalization\Artifacts\ArtifactStore;
 use App\Domain\Evidence\Finalization\Exceptions\FinalizationException;
 use App\Domain\Evidence\Sealing\Exceptions\SealingException;
+use App\Domain\Evidence\Sealing\Exceptions\SealKeyUnknownException;
+use App\Domain\Evidence\Sealing\SealCertificateDirectory;
 use App\Domain\Preparation\Documents\DocumentBlobStore;
 use App\Domain\Preparation\Documents\Models\DocumentRevision;
 use App\Domain\Preparation\Documents\RevisionKind;
@@ -37,6 +38,19 @@ use ZipArchive;
  * to trust the application's signature over its own list of it. The executed PDF inside the
  * archive carries the seal that matters, and the manifest says so.
  *
+ * ## Which certificate is bundled
+ *
+ * `seal-certificate.pem` is the certificate the executed PDF was sealed under — resolved by
+ * the `seal_key_id` the artifact recorded, through {@see SealCertificateDirectory}, and
+ * bundled only if it hashes to the `seal_certificate_sha256` the artifact recorded. It is
+ * never read from the active seal configuration: after a rotation that would put the new
+ * key's certificate beside a manifest naming the old one. When the recorded certificate is not
+ * available on this deployment (its key id is not configured, its file cannot be read, or the
+ * file configured for it is a different certificate), nothing is substituted. The archive
+ * carries `seal-certificate-unavailable.txt` saying which certificate is missing and why, and
+ * the manifest records `seal_certificate_included: false`. The certificate is also embedded in
+ * the executed PDF's signature, which is what actually verifies it.
+ *
  * The archive is written to a temporary file rather than built in memory, because an export
  * is the one operation whose size is the sum of every artifact plus the original upload, and
  * the caller streams it. Deleting that file is the caller's job, which is why the path is
@@ -48,10 +62,13 @@ final readonly class EvidenceExporter
 
     public const MANIFEST_VERSION = 1;
 
+    /** The file an export carries in place of the certificate when it cannot be bundled. */
+    public const CERTIFICATE_UNAVAILABLE = 'seal-certificate-unavailable.txt';
+
     public function __construct(
         private ArtifactStore $store,
         private DocumentBlobStore $documents,
-        private SealIdentity $sealIdentity,
+        private SealCertificateDirectory $certificates,
     ) {}
 
     /**
@@ -108,21 +125,29 @@ final readonly class EvidenceExporter
             ];
         }
 
-        $certificate = $this->certificateChain();
+        $executed = $artifacts->get(ArtifactKind::ExecutedPdf->value.':0');
+        $executed = $executed instanceof Artifact ? $executed : null;
 
-        if ($certificate !== null) {
+        $certificate = $this->certificateChain($executed);
+
+        if ($certificate['pem'] !== null) {
             $members['seal-certificate.pem'] = [
-                'bytes' => $certificate,
+                'bytes' => $certificate['pem'],
                 'recorded_sha256' => null,
-                'covers' => 'The service seal certificate, leaf first, followed by any configured chain '
-                    .'above it. This is the certificate the executed PDF was sealed under; it is not a '
-                    .'certificate belonging to any signer.',
+                'covers' => 'The service seal certificate, leaf first, followed by any chain configured '
+                    .'above it. This is the certificate the executed PDF was sealed under: it was resolved '
+                    .'by the seal key id the artifact recorded and its SHA-256 fingerprint matches the one '
+                    .'the artifact recorded. It is not a certificate belonging to any signer.',
+            ];
+        } else {
+            $members[self::CERTIFICATE_UNAVAILABLE] = [
+                'bytes' => $certificate['notice']."\n",
+                'recorded_sha256' => null,
+                'covers' => 'Why this export carries no seal certificate file. Nothing was substituted for it.',
             ];
         }
 
-        $executed = $artifacts->get(ArtifactKind::ExecutedPdf->value.':0');
-
-        if ($executed instanceof Artifact && $executed->validation_report !== null) {
+        if ($executed !== null && $executed->validation_report !== null) {
             $members['validation-report.json'] = [
                 'bytes' => CanonicalValue::encode($executed->validation_report),
                 'recorded_sha256' => null,
@@ -131,13 +156,14 @@ final readonly class EvidenceExporter
             ];
         }
 
-        return $this->write($envelope, $members, $executed);
+        return $this->write($envelope, $members, $executed, $certificate['notice']);
     }
 
     /**
      * @param  array<string, array{bytes: string, recorded_sha256: string|null, covers: string}>  $members
+     * @param  string|null  $certificateNotice  Why the seal certificate is not bundled, or null when it is.
      */
-    private function write(Envelope $envelope, array $members, ?Artifact $executed): string
+    private function write(Envelope $envelope, array $members, ?Artifact $executed, ?string $certificateNotice): string
     {
         $path = tempnam(sys_get_temp_dir(), 'esign-evidence-');
 
@@ -185,8 +211,10 @@ final readonly class EvidenceExporter
                 'assurance_level_reached' => $executed?->assurance_level_reached?->value,
                 'seal_key_id' => $executed?->seal_key_id ?? '',
                 'seal_certificate_sha256' => $executed?->seal_certificate_sha256 ?? '',
+                'seal_certificate_included' => $certificateNotice === null,
                 'files' => $entries,
                 'notes' => [
+                    ...($certificateNotice === null ? [] : [$certificateNotice]),
                     'Every digest above is SHA-256 over the complete bytes of the named file, computed '
                         .'outside that file.',
                     'This manifest is not signed. The seal that matters is the one inside '
@@ -266,19 +294,79 @@ final readonly class EvidenceExporter
         return $found;
     }
 
-    /** The seal certificate followed by any configured chain, or null when unreadable. */
-    private function certificateChain(): ?string
+    /**
+     * The certificate (and chain) the executed PDF was sealed under, or why it cannot be given.
+     *
+     * Resolved by the key id the artifact recorded and accepted only when it hashes to the
+     * fingerprint the artifact recorded — so a rotation, or a retired key id pointed at the
+     * wrong file, can never put a different certificate beside a manifest that names this one.
+     *
+     * The notice names the key id and fingerprint, never a filesystem path: an export leaves
+     * the deployment, and where the operator keeps certificates is not part of the evidence.
+     *
+     * @return array{pem: string|null, notice: string|null}
+     */
+    private function certificateChain(?Artifact $executed): array
     {
-        try {
-            $chain = $this->sealIdentity->chainPem();
+        $keyId = (string) ($executed?->seal_key_id ?? '');
+        $fingerprint = strtolower((string) ($executed?->seal_certificate_sha256 ?? ''));
 
-            return rtrim($this->sealIdentity->certificatePem())."\n".ltrim($chain);
-        } catch (SealingException) {
-            // An export of an old artifact must still be possible after the material it was
-            // sealed with has been rotated out of the configuration. The certificate is also
-            // embedded in the executed PDF's CMS, which is what actually verifies it.
-            return null;
+        if ($keyId === '' || $fingerprint === '') {
+            return $this->certificateUnavailable(
+                $keyId,
+                $fingerprint,
+                'the executed agreement did not record which seal key and certificate sealed it, so no '
+                .'certificate can be confirmed to be the one that did',
+            );
         }
+
+        try {
+            $certificate = $this->certificates->certificateFor($keyId);
+        } catch (SealKeyUnknownException) {
+            return $this->certificateUnavailable(
+                $keyId,
+                $fingerprint,
+                'its seal key id is not configured on this deployment (neither the active key nor a '
+                .'retired one)',
+            );
+        } catch (SealingException) {
+            return $this->certificateUnavailable(
+                $keyId,
+                $fingerprint,
+                'the certificate configured for its seal key id could not be read on this deployment',
+            );
+        }
+
+        if (! $certificate->matchesFingerprint($fingerprint)) {
+            return $this->certificateUnavailable(
+                $keyId,
+                $fingerprint,
+                'the certificate configured for its seal key id does not match the fingerprint the '
+                .'artifact recorded (SHA-256 '.$certificate->fingerprint.'), so it is not the certificate '
+                .'that sealed it',
+            );
+        }
+
+        return [
+            'pem' => rtrim($certificate->certificatePem)."\n".ltrim($certificate->chainPem),
+            'notice' => null,
+        ];
+    }
+
+    /**
+     * @return array{pem: null, notice: string}
+     */
+    private function certificateUnavailable(string $keyId, string $fingerprint, string $reason): array
+    {
+        return [
+            'pem' => null,
+            'notice' => 'No seal certificate is included in this export: the certificate the executed '
+                .'agreement was sealed under (seal key id "'.($keyId === '' ? 'unrecorded' : $keyId).'", '
+                .'certificate SHA-256 '.($fingerprint === '' ? 'unrecorded' : $fingerprint).') is not '
+                .'available, because '.$reason.'. No other certificate was substituted. The certificate '
+                .'is also embedded in the signature inside '.$this->memberName(ArtifactKind::ExecutedPdf)
+                .', which is what verifies the seal.',
+        ];
     }
 
     private function memberName(ArtifactKind $kind, int $slot = 0): string

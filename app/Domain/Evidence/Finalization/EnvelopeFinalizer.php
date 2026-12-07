@@ -47,7 +47,9 @@ use Throwable;
  * 3. lock envelope ─ re-check state, generation, and that nothing is published ─ insert artifact rows
  *    ─ markCompleted() ─ run(published)      (one transaction; the completion event is inside it)
  *
- * 4. any failure after step 1 ─ run(failed, redacted) ─ markFinalizationFailed() ─ publish nothing
+ * 4. any failure after step 1 ─ run(failed, redacted) ─ publish nothing
+ *    ─ lock envelope ─ only if this run is still the newest and the envelope still finalizing:
+ *      markFinalizationFailed()
  * ```
  *
  * ## Why each step is where it is
@@ -132,7 +134,7 @@ final readonly class EnvelopeFinalizer
                 );
             }
 
-            $this->markFailed($envelope, $failure);
+            $this->markFailed($run, $failure);
 
             throw $failure instanceof FinalizationException
                 ? $failure
@@ -617,27 +619,47 @@ final readonly class EnvelopeFinalizer
     }
 
     /**
-     * Put the envelope into `finalization_failed`, if it is still somewhere that can go there.
+     * Put the envelope into `finalization_failed`, if this attempt still speaks for it.
      *
-     * An illegal transition here is expected rather than exceptional: by the time a failure is
-     * being recorded the envelope may have been cancelled or completed by another attempt, and
-     * in both cases the state it is in is the right one. What must never happen is a failure
-     * being silently swallowed into `completed`, and that cannot happen because only
-     * {@see publish()} calls `markCompleted()`.
+     * Two guards, both checked under the envelope lock — the same compare-and-swap
+     * {@see publish()} applies, for the same reason:
+     *
+     *  - **The envelope is still `finalizing`.** By the time a failure is recorded it may have
+     *    been completed by another attempt or moved by an operator, and in both cases the state
+     *    it is in is the right one. What must never happen is a failure being silently
+     *    swallowed into `completed`, and that cannot happen because only {@see publish()} calls
+     *    `markCompleted()`.
+     *  - **This run is still the newest generation.** A newer attempt that started while this
+     *    one worked owns the envelope now; this one could never have published (publication
+     *    refuses an obsolete generation), so its failure must not fail the envelope either.
+     *    Otherwise an old attempt erroring late would push the envelope out of `finalizing`
+     *    and the healthy newer attempt would find nothing to publish into. The obsolete run's
+     *    own row already records its error; that is where it belongs.
      */
-    private function markFailed(Envelope $envelope, Throwable $failure): void
+    private function markFailed(FinalizationRun $run, Throwable $failure): void
     {
-        try {
-            $envelope->refresh();
+        $reason = $this->redact($failure->getMessage());
 
-            $this->stateMachine->markFinalizationFailed(
-                $envelope,
-                $this->redact($failure->getMessage()),
-                $envelope->version,
-            );
+        try {
+            DB::transaction(function () use ($run, $reason): void {
+                $locked = Envelope::query()->whereKey($run->envelope_id)->lockForUpdate()->first();
+
+                if ($locked === null || $locked->state !== EnvelopeState::Finalizing) {
+                    return;
+                }
+
+                $latest = (int) FinalizationRun::query()->where('envelope_id', $run->envelope_id)->max('generation');
+
+                if ($latest !== $run->generation) {
+                    return;
+                }
+
+                $this->stateMachine->markFinalizationFailed($locked, $reason, $locked->version);
+            });
         } catch (SigningException|ModelNotFoundException) {
-            // The envelope is no longer finalizing. Its current state is the legal outcome of
-            // whatever else happened; the run row records why this attempt did not publish.
+            // The envelope moved between the read and the transition. Its current state is the
+            // legal outcome of whatever else happened; the run row records why this attempt did
+            // not publish.
         }
     }
 

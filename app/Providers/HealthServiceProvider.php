@@ -11,6 +11,7 @@ use App\Domain\Delivery\Health\Probes\Doctor\DocumentIsolationProbe;
 use App\Domain\Delivery\Health\Probes\FinalizationBacklogProbe;
 use App\Domain\Delivery\Health\Probes\MailBacklogProbe;
 use App\Domain\Delivery\Health\Probes\MailProbe;
+use App\Domain\Delivery\Health\Probes\OAuthSigningKeysProbe;
 use App\Domain\Delivery\Health\Probes\QueueProbe;
 use App\Domain\Delivery\Health\Probes\SchedulerHeartbeatProbe;
 use App\Domain\Delivery\Health\Probes\SigningMaterialProbe;
@@ -34,6 +35,7 @@ class HealthServiceProvider extends ServiceProvider
                 $app->make(MailBacklogProbe::class),
                 $app->make(WebhookBacklogProbe::class),
                 $app->make(SigningMaterialProbe::class),
+                $app->make(OAuthSigningKeysProbe::class),
                 $app->make(TsaProbe::class),
                 $app->make(ArtifactIntegrityProbe::class),
                 $app->make(FinalizationBacklogProbe::class),
