@@ -261,9 +261,12 @@ export function SigningPage({ payload }: SigningPageProps) {
           </p>
         )}
 
-        {state.error === null ? null : (
+        {state.error === null && !state.stale ? null : (
           <div className="text-destructive mt-4 rounded-md border border-destructive/40 p-3 text-sm" role="alert">
-            <p>{state.error}</p>
+            <p>
+              {state.error ??
+                "This agreement changed after this page loaded. Reload to review the current version before saving or signing."}
+            </p>
             {state.stale ? (
               <a
                 href={payload.urls.reload}

@@ -227,6 +227,11 @@ describe("a save refused because the agreement changed", () => {
     expect(signButton()).toBeDisabled();
     expect(screen.getByText(/This agreement has changed. Reload the page/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save what I have filled in" })).toBeDisabled();
+
+    // Further edits do not hide the way out: only a reload answers a stale review.
+    fireEvent.click(screen.getByLabelText(/Buyer acknowledges the confidentiality term/));
+    expect(screen.getByRole("link", { name: "Reload and review the current version" })).toBeInTheDocument();
+    expect(signButton()).toBeDisabled();
   });
 
   it("offers assent again only once the reloaded page displays the current terms", async () => {

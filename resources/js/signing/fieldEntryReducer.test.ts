@@ -270,6 +270,14 @@ describe("a save refused as a stale review", () => {
     expect(current.error).toBe("Changed");
   });
 
+  it("keeps the stale warning through further edits", () => {
+    let current = staleAfterSave();
+    current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_ack", value: false });
+
+    expect(current.stale).toBe(true);
+    expect(current.error).toBe("Changed");
+  });
+
   it("refuses signing until the page is reloaded, whatever else happens", () => {
     let current = staleAfterSave();
     current = fieldEntryReducer(current, { type: "dismiss_error" });

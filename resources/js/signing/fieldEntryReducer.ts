@@ -108,8 +108,9 @@ export function fieldEntryReducer(
           ...state.generations,
           [action.fieldId]: (state.generations[action.fieldId] ?? 0) + 1,
         },
-        // An edit invalidates the last failure: the signer has done something about it.
-        error: null,
+        // An edit invalidates the last failure: the signer has done something about it. Not a
+        // stale review, though: only a reload with the current terms answers that.
+        error: state.stale ? state.error : null,
       };
     }
 
