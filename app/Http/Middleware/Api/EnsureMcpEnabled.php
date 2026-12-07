@@ -7,6 +7,7 @@ namespace App\Http\Middleware\Api;
 use App\Domain\Integration\Native\ApiException;
 use App\Domain\Integration\Native\ErrorCode;
 use Closure;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -23,14 +24,23 @@ class EnsureMcpEnabled
     public function handle(Request $request, Closure $next): Response
     {
         if (! (bool) config('esign.mcp.enabled', false)) {
-            $refusal = ApiException::of(
-                ErrorCode::NotFound,
-                'No such endpoint on the native API. GET /api/v1/openapi.json lists everything that exists.',
-            );
-
-            return response()->json($refusal->toArray(), $refusal->status());
+            return self::notFound();
         }
 
         return $next($request);
+    }
+
+    /**
+     * What an address that does not exist answers on this API. Also the answer of a workspace
+     * that has switched MCP access off ({@see EnsureWorkspaceMcpEnabled}).
+     */
+    public static function notFound(): JsonResponse
+    {
+        $refusal = ApiException::of(
+            ErrorCode::NotFound,
+            'No such endpoint on the native API. GET /api/v1/openapi.json lists everything that exists.',
+        );
+
+        return response()->json($refusal->toArray(), $refusal->status());
     }
 }

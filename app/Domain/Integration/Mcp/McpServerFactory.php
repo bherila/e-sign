@@ -13,6 +13,7 @@ use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Router;
+use Illuminate\Support\Facades\Log;
 use LogicException;
 use Mcp\Schema\Request\CallToolRequest;
 use Mcp\Schema\Result\CallToolResult;
@@ -23,6 +24,7 @@ use Mcp\Server\Capability\Registry\ReferenceHandler;
 use Mcp\Server\Handler\Request\CallToolHandler;
 use Mcp\Server\RequestContext;
 use Mcp\Server\Server;
+use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 
 /**
@@ -36,6 +38,10 @@ use Psr\Log\NullLogger;
  * verified here, {@see GrantedAgentApiTransport}), and its result is checked against its output
  * schema before it leaves ({@see ValidatedCallToolHandler}). The send tools are offered only
  * while the workspace lets agents send ({@see AgentSendPolicy}), read once per request.
+ *
+ * Every `tools/call` is also logged, identifiers only ({@see ObservedToolHandler}), and spends
+ * one of the caller's tool calls ({@see LimitedToolHandler}, {@see ToolCallLimits}), which
+ * whoami reports as `limits`.
  *
  * Stateless: no protocol session is kept, so `initialize` returns no `Mcp-Session-Id` and every
  * request stands alone. Under PHP-FPM there is nothing to keep one in between requests, and
@@ -97,12 +103,19 @@ TEXT;
             $transport = new GrantedAgentApiTransport($transport, $this->app->make(ToolCallGrant::class), $grant, $token);
         }
 
+        $who = McpCaller::of($principal);
+        $limits = $this->app->make(ToolCallLimits::class);
+
         $tools = new RestToolCaller(
             $transport,
             $this->app->make(AuditChannel::class),
-            // True exactly when this connection is offered send_envelope: the setting is on and the
-            // credential holds the scope.
-            ['agents_may_send' => $report->isAvailable(McpToolCatalog::SEND_OPERATION)],
+            [
+                // True exactly when this connection is offered send_envelope: the setting is on and
+                // the credential holds the scope.
+                'agents_may_send' => $report->isAvailable(McpToolCatalog::SEND_OPERATION),
+                // Read when whoami runs, so `remaining` counts the whoami call itself.
+                'limits' => fn (): array => $limits->report($who, $this->catalog),
+            ],
         );
 
         $logger = new NullLogger;
@@ -147,19 +160,37 @@ TEXT;
             ->setContainer($this->app)
             ->setRegistry($registry)
             ->setReferenceHandler($referenceHandler)
-            ->addRequestHandler(new WithheldToolHandler(
-                new ValidatedCallToolHandler(
-                    new CallToolHandler($registry, $referenceHandler, $logger, $validator),
-                    $registry,
-                    $validator,
-                    array_fill_keys($available, $version),
-                    $logger,
+            ->addRequestHandler(new ObservedToolHandler(
+                new WithheldToolHandler(
+                    new LimitedToolHandler(
+                        new ValidatedCallToolHandler(
+                            new CallToolHandler($registry, $referenceHandler, $logger, $validator),
+                            $registry,
+                            $validator,
+                            array_fill_keys($available, $version),
+                            $logger,
+                        ),
+                        $this->catalog,
+                        $limits,
+                        $who,
+                    ),
+                    $this->catalog,
+                    $availability,
+                    $caller,
                 ),
                 $this->catalog,
-                $availability,
-                $caller,
+                $who,
+                $this->toolLog(),
             ))
             ->build();
+    }
+
+    /** Where each tool call's log line goes: `esign.mcp.log_channel`, or the default channel. */
+    private function toolLog(): LoggerInterface
+    {
+        $channel = config('esign.mcp.log_channel');
+
+        return Log::channel(is_string($channel) && $channel !== '' ? $channel : null);
     }
 
     /**

@@ -1,0 +1,87 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Domain\Identity\OAuth;
+
+use App\Domain\Identity\Models\Workspace;
+use App\Models\User;
+use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Str;
+
+/**
+ * What the console knows about one OAuth connection: a person, the client they connected and the
+ * workspace they chose on the consent screen, when it was made and when it was last used.
+ *
+ * Bookkeeping only. It authorizes nothing: whether the connection is live is decided by its
+ * Passport tokens, and what it may do by the token's scopes and the person's role, every call
+ * ({@see AgentConnections}, App\Http\Middleware\AuthenticateApiCaller).
+ *
+ * @property int $id
+ * @property string $public_id
+ * @property int $workspace_id
+ * @property int $user_id
+ * @property string $client_id
+ * @property string|null $resource
+ * @property list<string>|null $scopes
+ * @property CarbonImmutable $created_at
+ * @property CarbonImmutable|null $last_used_at
+ * @property CarbonImmutable|null $disconnected_at Set by a disconnect; cleared only by a fresh consent.
+ * @property-read Workspace|null $workspace
+ * @property-read User|null $user
+ */
+class AgentConnection extends Model
+{
+    public const UPDATED_AT = null;
+
+    protected $table = 'agent_connections';
+
+    protected $fillable = [
+        'workspace_id',
+        'user_id',
+        'client_id',
+        'resource',
+        'scopes',
+        'last_used_at',
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'scopes' => 'array',
+            'created_at' => 'immutable_datetime',
+            'last_used_at' => 'immutable_datetime',
+            'disconnected_at' => 'immutable_datetime',
+        ];
+    }
+
+    protected static function booted(): void
+    {
+        static::creating(static function (self $connection): void {
+            $connection->public_id ??= (string) Str::ulid();
+        });
+    }
+
+    public function getRouteKeyName(): string
+    {
+        return 'public_id';
+    }
+
+    /**
+     * @return BelongsTo<Workspace, $this>
+     */
+    public function workspace(): BelongsTo
+    {
+        return $this->belongsTo(Workspace::class);
+    }
+
+    /**
+     * @return BelongsTo<User, $this>
+     */
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class);
+    }
+}

@@ -48,6 +48,7 @@ class WorkspaceBoundAuthCodeRepository extends ResourceAuthCodeRepository
         }
 
         app(OAuthWorkspaceBinding::class)->set($workspace);
+        app(OAuthWorkspaceBinding::class)->exchangingCode($codeId);
 
         return false;
     }

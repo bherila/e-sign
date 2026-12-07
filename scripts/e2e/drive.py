@@ -6,9 +6,12 @@ Plays the two outside parties the stack serves, over real HTTP and nothing else:
 * the consumer, through the Firma-compatible facade with its API key (`send`, `download`);
 * the guest signer, through the signing pages as a browser does (`sign`): landing GET, Continue
   POST, values POST, accept POST, carrying the session cookies and the CSRF token forward;
-* a person connecting a chat client to the MCP endpoint with OAuth (`oauth`, issue #242): the
-  client's discovery and registration, the person's sign-in and consent in the browser, the PKCE
-  code exchange, and the client's calls with the token it was issued.
+* a person connecting a chat client to the MCP endpoint with OAuth (`oauth`, issues #242 and
+  #243): the client's discovery and registration, the person's sign-in and consent in the browser,
+  the PKCE code exchange, and the client's calls with the token it was issued: listing contracts,
+  preparing a draft from a template the person published, and sending it once the person has let
+  agents send. The person then disconnects the client on the Connected agents page and the token
+  and its refresh are refused. Prints `<client id> <envelope id>` for the scenario's audit checks.
 
 Standard library only. The stack is reached over HTTPS through its TLS front end, trusting that
 front end's own root (`--ca`) and nothing else. Cookies are kept by hand, so every `Set-Cookie`
@@ -237,6 +240,33 @@ def json_call(browser: Browser, method: str, url: str, body: dict | None = None,
     return status, head, decoded, payload
 
 
+def multipart(field: str, filename: str, content: bytes, content_type: str) -> tuple[bytes, str]:
+    """One file as multipart/form-data, as a browser's upload sends it."""
+    boundary = "e2e-" + secrets.token_hex(12)
+    body = (
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{filename}\"\r\n"
+        f"Content-Type: {content_type}\r\n\r\n"
+    ).encode() + content + f"\r\n--{boundary}--\r\n".encode()
+    return body, f"multipart/form-data; boundary={boundary}"
+
+
+def console(person: Browser, method: str, url: str, body: dict | None = None, raw: tuple[bytes, str] | None = None):
+    """A signed-in console request, carrying the CSRF token the last response set."""
+    headers = {"Accept": "application/json", "X-XSRF-TOKEN": urllib.parse.unquote(person.cookies.get("XSRF-TOKEN", ""))}
+    if raw is not None:
+        data, headers["Content-Type"] = raw
+    elif body is not None:
+        data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
+    else:
+        data = None
+    status, _, payload = person.request(method, url, data, headers)
+    try:
+        decoded = json.loads(payload) if payload else None
+    except ValueError:
+        decoded = None
+    return status, decoded, payload
+
+
 def oauth(args) -> None:
     """Connect an MCP client as a person, from nothing but the endpoint's URL."""
     client = Browser(args.base)
@@ -264,7 +294,7 @@ def oauth(args) -> None:
         fail("the authorization server metadata does not match the resource's", payload)
 
     # 2. The client registers itself: public, no secret.
-    scope = "mcp:use envelopes:read templates:read"
+    scope = "mcp:use envelopes:read envelopes:write templates:read contracts:read"
     status, _, registered, payload = json_call(client, "POST", server["registration_endpoint"], {
         "client_name": "End-to-end agent", "redirect_uris": [redirect_uri],
         "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
@@ -347,7 +377,93 @@ def oauth(args) -> None:
     }).encode(), {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"})
     if status != 200:
         fail(f"refreshing answered {status}", page)
-    print(f"OAuth: connected client {client_id} to workspace {args.workspace} as its owner")
+    tokens = json.loads(page)
+    bearer = {"Authorization": "Bearer " + tokens["access_token"]}
+    workspace = whoami["workspace"]["id"]
+    print(f"OAuth: connected client {client_id} to workspace {args.workspace} as its owner", file=sys.stderr)
+
+    calls = iter(range(10, 100))
+
+    def tool(name: str, arguments: dict) -> tuple[int, dict, bytes]:
+        status, _, body, payload = json_call(client, "POST", "/api/v1/mcp", {
+            "jsonrpc": "2.0", "id": next(calls), "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        }, {**mcp_headers, **bearer})
+        return status, (body or {}).get("result") or {}, payload
+
+    # 8. Reads: the workspace's contracts, which include the agreement signed above.
+    status, result, payload = tool("list_contracts", {})
+    contracts = (result.get("structuredContent") or {}).get("data")
+    if status != 200 or result.get("isError") or not isinstance(contracts, list) or not contracts:
+        fail(f"list_contracts answered {status} without the signed agreement's contract", payload)
+
+    # 9. The person publishes a template in the console, as they would before asking an agent.
+    with open(args.template_pdf, "rb") as handle:
+        upload = multipart("file", "e2e-nda.pdf", handle.read(), "application/pdf")
+    with open(args.template_schema, encoding="utf-8") as handle:
+        schema = json.load(handle)
+    status, document, payload = console(person, "POST", f"/workspaces/{workspace}/documents", raw=upload)
+    if status != 201:
+        fail(f"uploading the template's document answered {status}", payload)
+    status, template, payload = console(person, "POST", f"/workspaces/{workspace}/templates", {"name": "E2E agent NDA"})
+    if status != 201:
+        fail(f"creating the template answered {status}", payload)
+    status, version, payload = console(person, "POST", f"/workspaces/{workspace}/templates/{template['id']}/versions", {
+        "document_id": document["id"], "field_schema": schema,
+    })
+    if status != 201:
+        fail(f"creating the template version answered {status}", payload)
+    status, _, payload = console(person, "POST", f"/workspaces/{workspace}/templates/{template['id']}/versions/{version['version']}/publish")
+    if status != 200:
+        fail(f"publishing the template version answered {status}", payload)
+
+    # 10. The agent prepares a draft from it.
+    status, result, payload = tool("create_draft_from_template", {
+        "template_version_id": version["id"],
+        "title": "E2E agent draft",
+        "recipients": [
+            {"id": "buyer", "name": "E2E Buyer", "email": "buyer@e2e.example.test"},
+            {"id": "counterparty", "name": "E2E Counterparty", "email": "counterparty@e2e.example.test"},
+        ],
+        "values": {"buyer_printed_name": "E2E Buyer", "agreement_effective_date": "2026-07-01"},
+        "idempotency_key": "e2e-agent-draft",
+    })
+    draft = result.get("structuredContent") or {}
+    if status != 200 or result.get("isError") or draft.get("state") != "draft":
+        fail(f"create_draft_from_template answered {status}", payload)
+
+    # 11. Sending waits for the workspace: refused, then allowed by the owner, then sent.
+    send = {"envelope": draft["id"], "idempotency_key": "e2e-agent-send"}
+    status, result, payload = tool("send_envelope", send)
+    if status != 200 or not result.get("isError") or "agent_send_disabled" not in json.dumps(result):
+        fail(f"send_envelope ran before the workspace let agents send ({status})", payload)
+    status, settings, payload = console(person, "PUT", f"/workspaces/{workspace}/settings/agents", {"agents_may_send": True})
+    if status != 200 or not (settings or {}).get("agents", {}).get("maySend"):
+        fail(f"turning on Agents may send envelopes answered {status}", payload)
+    status, result, payload = tool("send_envelope", send)
+    if status != 200 or result.get("isError") or (result.get("structuredContent") or {}).get("state") != "sent":
+        fail(f"send_envelope answered {status}", payload)
+
+    # 12. The Connected agents page lists the connection; the person disconnects it there.
+    status, page_state, payload = console(person, "GET", f"/workspaces/{workspace}/agents")
+    rows = [row for row in (page_state or {}).get("connections", []) if row.get("client", {}).get("id") == client_id]
+    if status != 200 or len(rows) != 1 or "mcp:use" not in rows[0].get("scopes", []) or not rows[0].get("disconnectUrl"):
+        fail(f"the Connected agents page answered {status} without this connection", payload)
+    status, page_state, payload = console(person, "DELETE", rows[0]["disconnectUrl"])
+    if status != 200 or any(row.get("client", {}).get("id") == client_id for row in (page_state or {}).get("connections", [])):
+        fail(f"disconnecting answered {status}", payload)
+
+    # 13. Disconnected: the token is refused at once, and it cannot be renewed.
+    status, _, _, payload = json_call(client, "POST", "/api/v1/mcp", initialize, {**mcp_headers, **bearer})
+    if status != 401:
+        fail(f"the MCP endpoint accepted a disconnected token ({status})", payload)
+    status, _, page = client.request("POST", server["token_endpoint"], urllib.parse.urlencode({
+        "grant_type": "refresh_token", "client_id": client_id, "refresh_token": tokens["refresh_token"],
+    }).encode(), {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"})
+    if status == 200:
+        fail("a disconnected connection refreshed its token", page)
+    print(f"OAuth: listed contracts, drafted and sent {draft['id']}, disconnected {client_id}", file=sys.stderr)
+    print(f"{client_id} {draft['id']}")
 
 
 def main() -> None:
@@ -382,6 +498,8 @@ def main() -> None:
     p.add_argument("--email", required=True)
     p.add_argument("--password", required=True)
     p.add_argument("--workspace", required=True)
+    p.add_argument("--template-pdf", required=True)
+    p.add_argument("--template-schema", required=True)
     p.set_defaults(run=oauth)
 
     args = parser.parse_args()

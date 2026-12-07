@@ -15,9 +15,14 @@
 #      is then killed with SIGKILL. The profile's own recovery must complete it exactly once.
 #   4. The sealed PDF downloaded through the facade must hash to the published artifact's digest,
 #      and `esign:artifacts:verify` must re-read every artifact and validate its seal.
-#   5. The owner connects an MCP client with OAuth (issue #242): discovery from the endpoint's
-#      challenge, self-registration, sign-in and consent for the workspace, the PKCE exchange, and
-#      calls with the issued token. Proves the profile's Passport keys sign and verify tokens.
+#   5. The owner connects an MCP client with OAuth (issues #242, #243): discovery from the
+#      endpoint's challenge, self-registration, sign-in and consent for the workspace, the PKCE
+#      exchange, and calls with the issued token. Proves the profile's Passport keys sign and
+#      verify tokens. The agent lists contracts, drafts from a template the owner published, is
+#      refused sending until the owner turns on "Agents may send envelopes", then sends; the
+#      owner disconnects it on the Connected agents page and its token and refresh are refused.
+#      The audit trail must name the owner, the client and `via: mcp` for the draft and the send,
+#      and record the setting change and the disconnect.
 #
 # Hooks the profile defines before calling e2e_run:
 #
@@ -143,7 +148,24 @@ e2e_download() {
 
 e2e_oauth() {
     log "Connecting an MCP client as the owner, with OAuth"
-    drive oauth --email "$E2E_OWNER" --password "$E2E_OWNER_PASSWORD" --workspace e2e
+    local out client envelope count
+    out=$(drive oauth --email "$E2E_OWNER" --password "$E2E_OWNER_PASSWORD" --workspace e2e \
+        --template-pdf "${E2E_DIR}/../../tests/Fixtures/pdf/nda-two-signers.pdf" \
+        --template-schema "${E2E_DIR}/../../tests/Fixtures/schema/nda-two-signers.json") \
+        || die "The OAuth walk-through failed"
+    read -r client envelope <<<"$out"
+    [ -n "$client" ] && [ -n "$envelope" ] || die "The OAuth walk-through printed no client and envelope"
+
+    log "Checking the agent's audit trail"
+    [ "$(sql "SELECT state FROM envelopes WHERE public_id='${envelope}'")" = sent ] \
+        || die "The agent's envelope is not sent"
+    count=$(sql "SELECT COUNT(*) FROM esign_audit_events WHERE action IN ('integration.native.envelope_created', 'integration.native.envelope_sent') AND actor_type='user' AND JSON_UNQUOTE(JSON_EXTRACT(payload, '\$.via'))='mcp' AND JSON_UNQUOTE(JSON_EXTRACT(payload, '\$.oauth_client.id'))='${client}'")
+    [ "$count" = 2 ] || die "Expected the draft and the send audited as the owner via MCP, found ${count}"
+    count=$(sql "SELECT COUNT(*) FROM esign_audit_events WHERE action='identity.workspace_agent_send_changed' AND actor_type='user'")
+    [ "$count" = 1 ] || die "Expected one audited change of Agents may send envelopes, found ${count}"
+    count=$(sql "SELECT COUNT(*) FROM esign_audit_events WHERE action='identity.agent_connection_disconnected' AND actor_type='user' AND JSON_UNQUOTE(JSON_EXTRACT(payload, '\$.oauth_client.id'))='${client}'")
+    [ "$count" = 1 ] || die "Expected the disconnect audited, found ${count}"
+    echo "audited: draft and send via MCP as the owner, the setting change, the disconnect"
 }
 
 e2e_run() {

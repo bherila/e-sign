@@ -18,6 +18,7 @@ use App\Http\Controllers\Api\V1\WebhookEndpointController;
 use App\Http\Middleware\Api\ApiErrorBoundary;
 use App\Http\Middleware\Api\ApiIdempotency;
 use App\Http\Middleware\Api\EnsureMcpEnabled;
+use App\Http\Middleware\Api\EnsureWorkspaceMcpEnabled;
 use Bherila\McpLaravelBridge\Http\McpHttpSecurityMiddleware;
 use BWH\Auth\Http\Middleware\ExpectOAuthResource;
 use Illuminate\Support\Facades\Route;
@@ -107,6 +108,8 @@ use Illuminate\Support\Facades\Route;
 |   ExpectOAuthResource:mcp    this endpoint's OAuth audience: a token for the REST API is
 |                              refused here, and a 401 names this endpoint's resource metadata
 |   api-caller                 the same middleware, and so the same failure throttling, as REST
+|   EnsureWorkspaceMcpEnabled  the workspace's own switch ("MCP access", issue #243): off, its
+|                              callers get the same 404 as a switched-off endpoint
 |   require-scope:mcp:use      admission to the endpoint; each tool also needs its own scope
 |
 | GET and DELETE reach the SDK, which answers 405: the server keeps no session, so there is no
@@ -125,6 +128,7 @@ Route::prefix('v1')
                 ApiErrorBoundary::class,
                 ExpectOAuthResource::class.':mcp',
                 'api-caller',
+                EnsureWorkspaceMcpEnabled::class,
                 'require-scope:mcp:use',
             ]);
 

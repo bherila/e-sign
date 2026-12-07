@@ -40,6 +40,7 @@ return Application::configure(basePath: dirname(__DIR__))
             Route::group([], base_path('routes/documents.php'));
             Route::group([], base_path('routes/members.php'));
             Route::group([], base_path('routes/settings.php'));
+            Route::group([], base_path('routes/agents.php'));
             Route::group([], base_path('routes/agreements.php'));
             Route::group([], base_path('routes/contracts.php'));
             Route::group([], base_path('routes/templates.php'));

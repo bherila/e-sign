@@ -27,9 +27,29 @@ final class OAuthWorkspaceBinding
 {
     private ?int $workspaceId = null;
 
+    /** The authorization code this request is exchanging, once validated. */
+    private ?string $authCodeId = null;
+
+    /** Bind the grant's workspace; whatever code an earlier grant in this scope exchanged is forgotten. */
     public function set(Workspace $workspace): void
     {
         $this->workspaceId = (int) $workspace->getKey();
+        $this->authCodeId = null;
+    }
+
+    /**
+     * The authorization code this token request exchanges, as {@see WorkspaceBoundAuthCodeRepository}
+     * validated it; null for a refresh. {@see AgentConnections} reads it to tell a fresh consent,
+     * which may reopen a disconnected connection, from a renewal, which may not.
+     */
+    public function exchangingCode(string $codeId): void
+    {
+        $this->authCodeId = $codeId;
+    }
+
+    public function authCodeId(): ?string
+    {
+        return $this->authCodeId;
     }
 
     public function workspaceIdOrFail(): int

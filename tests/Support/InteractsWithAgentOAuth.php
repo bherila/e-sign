@@ -77,6 +77,15 @@ trait InteractsWithAgentOAuth
      */
     protected function approveAgent(User $user, string $clientId, string $scope, ?string $workspace, array $extra = []): array
     {
+        // The router keeps the controller it built for an earlier request, and with it the guard
+        // that request signed in to: after forgetGuards() that guard would still answer with the
+        // earlier person. A new request in production builds a new controller.
+        $authorize = $this->app['router']->getRoutes()->getByName('passport.authorizations.authorize');
+
+        if ($authorize !== null) {
+            $authorize->controller = null;
+        }
+
         $verifier = rtrim(strtr(base64_encode(random_bytes(48)), '+/', '-_'), '=');
 
         $this->actingAs($user)->get('/oauth/authorize?'.http_build_query([
@@ -99,14 +108,15 @@ trait InteractsWithAgentOAuth
     }
 
     /**
-     * The whole flow: register, consent for `$workspace`, exchange the code.
+     * The whole flow: register (unless a client already registered is given), consent for
+     * `$workspace`, exchange the code.
      *
      * @param  array<string, string>  $extra  authorization and token parameters, e.g. a `resource`
      * @return array{access_token: string, refresh_token: string, client_id: string}
      */
-    protected function connectAgent(User $user, Workspace $workspace, string $scope, array $extra = []): array
+    protected function connectAgent(User $user, Workspace $workspace, string $scope, array $extra = [], ?string $clientId = null): array
     {
-        $clientId = $this->registerAgentClient($scope);
+        $clientId ??= $this->registerAgentClient($scope);
         [$approval, $verifier] = $this->approveAgent($user, $clientId, $scope, (string) $workspace->public_id, $extra);
         $approval->assertRedirect();
         parse_str((string) parse_url((string) $approval->headers->get('Location'), PHP_URL_QUERY), $query);

@@ -26,26 +26,62 @@ final class AgentTokens
      */
     public function revokeFor(User $person, Workspace $workspace): int
     {
+        $revoked = $this->revoke($person, $workspace, null);
+
+        // The console's record of those connections goes with them (App\Domain\Identity\OAuth\
+        // AgentConnections); rejoining and consenting again starts a new one.
+        AgentConnection::query()
+            ->where('workspace_id', $workspace->getKey())
+            ->where('user_id', $person->getKey())
+            ->delete();
+
+        return $revoked;
+    }
+
+    /**
+     * Revoke what this person's one client holds for this workspace: the "Disconnect" of the
+     * Connected agents page ({@see AgentConnections::disconnect()}). The same client's
+     * connections to the person's other workspaces, and other clients, are left alone.
+     *
+     * @return int Access tokens revoked that were not already.
+     */
+    public function revokeForClient(User $person, Workspace $workspace, string $clientId): int
+    {
+        return $this->revoke($person, $workspace, $clientId);
+    }
+
+    private function revoke(User $person, Workspace $workspace, ?string $clientId): int
+    {
         $tokenIds = Passport::token()->newQuery()
             ->where('user_id', $person->getKey())
             ->where('workspace_id', $workspace->getKey())
+            ->when($clientId !== null, static fn ($query) => $query->where('client_id', $clientId))
             ->pluck('id');
 
         Passport::refreshToken()->newQuery()
             ->where('workspace_id', $workspace->getKey())
-            ->where(static function ($query) use ($tokenIds, $person): void {
+            ->where(static function ($query) use ($tokenIds, $person, $clientId): void {
                 $query->whereIn('access_token_id', $tokenIds)
-                    ->orWhere('provider_user_id', (string) $person->getKey());
+                    ->orWhere(static function ($orphan) use ($person, $clientId): void {
+                        // A refresh token whose access row was purged, by its own owner record.
+                        $orphan->where('provider_user_id', (string) $person->getKey());
+
+                        if ($clientId !== null) {
+                            $orphan->where('client_id', $clientId);
+                        }
+                    });
             })
             ->update(['revoked' => true]);
 
         Passport::authCode()->newQuery()
             ->where('user_id', $person->getKey())
             ->where('workspace_id', $workspace->getKey())
+            ->when($clientId !== null, static fn ($query) => $query->where('client_id', $clientId))
             ->update(['revoked' => true]);
 
         return Passport::token()->newQuery()
             ->whereIn('id', $tokenIds)
+            ->where('revoked', false)
             ->update(['revoked' => true]);
     }
 }

@@ -7,6 +7,7 @@ namespace App\Domain\Integration\Mcp;
 use App\Domain\Identity\Audit\AuditChannel;
 use Bherila\McpLaravelBridge\Http\AgentApiTransport;
 use Bherila\McpLaravelBridge\Http\AgentApiTransportResponse;
+use Closure;
 use Mcp\Schema\Content\TextContent;
 use Mcp\Schema\Result\CallToolResult;
 use RuntimeException;
@@ -34,10 +35,12 @@ use stdClass;
 final readonly class RestToolCaller
 {
     /** Every fact a tool may add to its result ({@see McpTool::$facts}). */
-    public const FACTS = ['agents_may_send'];
+    public const FACTS = ['agents_may_send', 'limits'];
 
     /**
-     * @param  array<string, scalar|null>  $facts  This connection's value of each of {@see FACTS}.
+     * @param  array<string, mixed>  $facts  This connection's value of each of {@see FACTS}; a
+     *                                       Closure is called when the tool runs, for a value that
+     *                                       changes within the request (what is left of a limit).
      */
     public function __construct(
         private AgentApiTransport $transport,
@@ -118,7 +121,8 @@ final readonly class RestToolCaller
                 throw new RuntimeException("The MCP connection was built without the fact [{$property}] the {$tool->name()} tool reports.");
             }
 
-            $result[$property] = $this->facts[$property];
+            $fact = $this->facts[$property];
+            $result[$property] = $fact instanceof Closure ? $fact() : $fact;
         }
 
         return new CallToolResult(
