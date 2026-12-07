@@ -29,7 +29,7 @@ class RefusalDisclosureTest extends TestCase
     use InteractsWithSigningSession;
     use RefreshDatabase;
 
-    private const TITLE = 'Synthetic Confidential Supply Agreement 7Q';
+    private const TITLE = 'Synthetic Confidential Supply Agreement Quokkafern';
 
     public function test_a_signing_page_without_a_cookie_does_not_name_the_agreement(): void
     {
@@ -111,7 +111,7 @@ class RefusalDisclosureTest extends TestCase
     {
         $response->assertForbidden();
         $response->assertDontSee(self::TITLE, false);
-        $response->assertDontSee('7Q', false);
+        $response->assertDontSee('Quokkafern', false);
         $this->assertNull($response->viewData('title'));
     }
 }
