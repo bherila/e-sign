@@ -11,7 +11,7 @@
 # rsync-based *update* does not need to carry every time but a *first install from nothing*
 # does: the built public/build assets (already inside `public/`, called out here because a
 # git archive alone would not have them — see the build step below), htaccess-append.txt (for an
-# ea-phpNN handler block in a manual install; the shared action handles CI deploys), and
+# ea-phpNN handler block in a manual cPanel install), and
 # INSTALL.md.
 #
 # Usage:

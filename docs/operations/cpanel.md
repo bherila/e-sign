@@ -118,31 +118,28 @@ application reaches the CLI) and a `# JOB:` id:
 * * * * * cd "$HOME/bwh-esign" && /path/to/php -d memory_limit=1G artisan esign:queue:work-bounded > /dev/null 2>&1 # JOB:bwh-esign-queue-worker
 ```
 
-**The deploy workflow installs them.** `.github/workflows/deploy.yml` passes the bounded-worker
-line to the pinned shared cPanel deployment action, which also supplies the scheduler line. The
-action replaces only this application's lines and preserves every other application on the
-account. It locks the shared crontab, refuses to write after a failed read, keeps the previous
-version under `~/.crontab-backups`, installs from a file and reads it back. A fresh account gets
-both lines on its first deploy, and a hand edit lasts only until the next deploy. Change the
-eSign-specific worker line in the workflow; the shared scheduler behavior belongs to the action.
+**On a cPanel account, install them yourself** (see the crontab warning below). This
+repository's own GitHub deployment does not target cPanel: `.github/workflows/deploy.yml` deploys
+to a plain Linux host whose crontab carries equivalent lines behind a gate marker that each
+deploy pauses and restores ([.github/workflows/README.md](../../.github/workflows/README.md)).
 
-The deploy then runs `esign:doctor` on the host, and confirms through `/health/ready` that web
+That deploy then runs `esign:doctor` on the host, and confirms through `/health/ready` that web
 requests read documents in a child process (`document_isolation` is `ok`). Both run from
-`scripts/deploy/verify-live.sh`, the action's verification hook, after the release is serving and the
-cron lines are installed; either failing fails the deploy.
+`scripts/deploy/verify-live.sh`, the action's verification hook, after the release is serving and
+cron is restored; either failing fails the deploy.
 
-### Atomic releases (shared action v2)
+### Atomic releases (GitHub deployment)
 
 The workflow uses the shared action's atomic mode (`stable-directory` layout). Each deploy builds a
 versioned candidate under `~/.deployments/<deploy-dir>/releases/`, runs migrations against it, and only
-then swaps it into `~/<deploy-dir>`; the document root remains a symlink to that directory's `public/`.
+then swaps it into `~/<deploy-dir>`; the web server's document root is that directory's `public/`.
 The previous three releases are kept.
 
 What persists across releases:
 
 - `storage/`, shared by every release (`persistent-paths: storage`): uploaded documents
   (`storage/app/documents`), logs and framework caches.
-- `.env`, copied forward from the selected release into each candidate (it is never uploaded).
+- `.env`, installed into each candidate from a server-owned file (it is never uploaded).
 - Outside the application directory and so untouched: the seal certificate and key
   (`~/.config/esign/keys`), the delegated-access public key and `.env` backups (`~/.config/e-sign`),
   and the account crontab.
@@ -154,8 +151,7 @@ keep such files under `~/.config/e-sign` instead.
 `scripts/deploy/quiesce.sh` waits for running Artisan processes (the bounded worker, ad-hoc commands)
 before `storage` is moved. If a deploy fails after migrations began, the selected release stays in
 maintenance (`failure-policy: maintenance`); finish or recover it deliberately, then set the
-`ATOMIC_RECOVERY_RELEASE_ID` variable to the owner the failed run reported. `initial-live-commit` in the
-workflow matters only for the first conversion.
+`ATOMIC_RECOVERY_RELEASE_ID` variable to the owner the failed run reported.
 
 **Edit crontabs via a file, never a pipeline through `crontab`.** `crontab -l | ... | crontab -`
 silently replaces the *entire* crontab — every other job already on the account, not just this

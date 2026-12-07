@@ -38,9 +38,10 @@ gating the rest by touched path:
 | `auth-manager-integration` | backend changed | auth-manager's real delegated-access transport, from its `main` branch, against this commit over HTTPS, each on its own database in one disposable MySQL container (`docs/operations/delegated-access.md`). |
 | `result` | always | Aggregating gate; fails if any of the above failed or was cancelled. |
 
-`deploy.yml` (cPanel, off until `DEPLOY_ENABLED`) runs the suite, then calls the pinned shared
-deployment action for guarded rsync, migrations, cron and generic health checks. It follows that
-with `esign:doctor` and the authenticated document-isolation readiness probe.
+`deploy.yml` (a plain Linux host, off until `DEPLOY_ENABLED`) runs the suite, then calls the
+pinned shared deployment action for guarded rsync, migrations, the cron pause and generic health
+checks. It follows that with `esign:doctor` and the authenticated document-isolation readiness
+probe ([.github/workflows/README.md](../../.github/workflows/README.md)).
 `publish-image.yml` and `release-bundle.yml` publish artifacts and attach an SBOM.
 `publish-image.yml` also attests build provenance and the SBOM to the published manifest
 digest, verifiable with `gh attestation verify` (DOCKER.md, "Provenance and SBOM").
