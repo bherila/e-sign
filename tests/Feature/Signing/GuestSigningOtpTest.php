@@ -7,12 +7,21 @@ namespace Tests\Feature\Signing;
 use App\Domain\Delivery\Mail\MailKind;
 use App\Domain\Delivery\Mail\Models\OutboundMail;
 use App\Domain\Identity\Audit\AuditEvent;
+use App\Domain\Signing\Sessions\InvitationIssuer;
 use App\Domain\Signing\Sessions\Models\SigningOtpChallenge;
 use App\Domain\Signing\Sessions\Models\SigningSession;
+use App\Domain\Signing\Sessions\OtpChallenges;
+use App\Domain\Signing\Sessions\OtpFlow;
+use App\Domain\Signing\Sessions\OtpPurpose;
 use App\Domain\Signing\Sessions\SigningCookie;
+use App\Domain\Signing\Sessions\SigningSessionManager;
+use App\Domain\Signing\Sessions\SigningToken;
 use App\Domain\Signing\Sessions\SigningVerification;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Request;
+use LogicException;
+use RuntimeException;
 use Tests\Support\GuestSigningScenario;
 use Tests\Support\InteractsWithSigningSession;
 use Tests\Support\ReadsMailedOtpCodes;
@@ -76,7 +85,7 @@ class GuestSigningOtpTest extends TestCase
         $issued = $scenario->invite();
         $url = GuestSigningScenario::startUrl($scenario->envelope, GuestSigningScenario::tokenOf($issued));
 
-        $this->post($url)->assertOk();
+        $this->keepOtpFlow($this->post($url))->assertOk();
 
         $response = $this->post($url, ['code' => $this->mailedCode()]);
 
@@ -99,7 +108,7 @@ class GuestSigningOtpTest extends TestCase
         $issued = $scenario->invite();
         $url = GuestSigningScenario::startUrl($scenario->envelope, GuestSigningScenario::tokenOf($issued));
 
-        $this->post($url)->assertOk();
+        $this->keepOtpFlow($this->post($url))->assertOk();
         $this->post($url, ['code' => $this->mailedCode()])->assertRedirect();
 
         $challenge = SigningOtpChallenge::query()->firstOrFail();
@@ -123,7 +132,7 @@ class GuestSigningOtpTest extends TestCase
         $issued = $scenario->invite();
         $url = GuestSigningScenario::startUrl($scenario->envelope, GuestSigningScenario::tokenOf($issued));
 
-        $this->post($url)->assertOk();
+        $this->keepOtpFlow($this->post($url))->assertOk();
         $this->post($url, ['code' => $this->wrongCode()])->assertStatus(422);
 
         $this->assertSame(1, SigningOtpChallenge::query()->firstOrFail()->attempts);
@@ -139,7 +148,7 @@ class GuestSigningOtpTest extends TestCase
         $issued = $scenario->invite();
         $url = GuestSigningScenario::startUrl($scenario->envelope, GuestSigningScenario::tokenOf($issued));
 
-        $this->post($url)->assertOk();
+        $this->keepOtpFlow($this->post($url))->assertOk();
         $code = $this->mailedCode();
 
         $this->post($url, ['code' => $this->wrongCode()])->assertStatus(422);
@@ -154,6 +163,159 @@ class GuestSigningOtpTest extends TestCase
         AuditEvent::query()->where('action', 'signing.otp.exhausted')->firstOrFail();
     }
 
+    /**
+     * The code belongs to the browser that asked for it. Somebody else who learns it — read over
+     * a shoulder, or from a forwarded message — cannot spend it from their own browser, and
+     * trying costs the person who asked nothing.
+     */
+    public function test_a_code_entered_in_another_browser_is_refused_and_costs_the_asker_nothing(): void
+    {
+        config()->set('esign.signing.require_otp', true);
+
+        $scenario = GuestSigningScenario::sent();
+        $issued = $scenario->invite();
+        $url = GuestSigningScenario::startUrl($scenario->envelope, GuestSigningScenario::tokenOf($issued));
+
+        $asked = $this->keepOtpFlow($this->post($url))->assertOk();
+        $code = $this->mailedCode();
+
+        $this->inAnotherBrowser()->post($url, ['code' => $code])->assertStatus(422);
+
+        $challenge = SigningOtpChallenge::query()->sole();
+        $this->assertSame(0, $challenge->attempts);
+        $this->assertNull($challenge->verified_at);
+        $this->assertSame(0, SigningSession::query()->count());
+
+        // The browser that asked can still use it.
+        $this->keepOtpFlow($asked);
+        $this->post($url, ['code' => $code])->assertRedirect(GuestSigningScenario::sessionUrl($scenario->envelope));
+        $this->assertSame($challenge->public_id, SigningSession::query()->sole()->otp_challenge_ref);
+    }
+
+    /**
+     * The request that accepted the code died before the session existed. The same browser,
+     * pressing Continue on the same link again, is the same attempt and is not asked for a
+     * second code; another browser holding the same link is not that attempt and is.
+     */
+    public function test_only_a_retry_from_the_same_browser_relies_on_a_code_it_already_entered(): void
+    {
+        config()->set('esign.signing.require_otp', true);
+
+        $scenario = GuestSigningScenario::sent();
+        $issued = $scenario->invite();
+        $url = GuestSigningScenario::startUrl($scenario->envelope, GuestSigningScenario::tokenOf($issued));
+
+        $asked = $this->keepOtpFlow($this->post($url))->assertOk();
+
+        $failed = false;
+        SigningSession::creating(function () use (&$failed): void {
+            if (! $failed) {
+                $failed = true;
+
+                throw new RuntimeException('Synthetic failure after the code was accepted.');
+            }
+        });
+
+        $this->post($url, ['code' => $this->mailedCode()])->assertStatus(500);
+        $this->assertTrue($failed);
+        $this->assertSame(0, SigningSession::query()->count());
+
+        $challenge = SigningOtpChallenge::query()->whereNotNull('verified_at')->sole();
+        $this->assertNull($issued->invitation->refresh()->consumed_at, 'The failed request spent nothing.');
+
+        // Another browser with the same link is asked for its own code.
+        $other = $this->inAnotherBrowser()->post($url);
+        $other->assertOk();
+        $other->assertSee('code');
+        $this->assertSame(0, SigningSession::query()->count());
+        $this->assertSame(2, SigningOtpChallenge::query()->count());
+
+        // The browser that entered the code continues without a second one.
+        $this->inAnotherBrowser()->keepOtpFlow($asked);
+        $this->post($url)->assertRedirect(GuestSigningScenario::sessionUrl($scenario->envelope));
+
+        $session = SigningSession::query()->sole();
+        $this->assertSame(SigningVerification::LinkOtp, $session->verification_method);
+        $this->assertSame($challenge->public_id, $session->otp_challenge_ref);
+    }
+
+    /**
+     * A newer link is a new attempt even in the browser that verified the last one. Before the
+     * binding, a resent or forwarded link opened within the code's lifetime started a session
+     * on a verification somebody else made.
+     */
+    public function test_a_newer_link_does_not_inherit_a_verification_even_in_the_same_browser(): void
+    {
+        config()->set('esign.signing.require_otp', true);
+
+        $scenario = GuestSigningScenario::sent();
+        $first = $scenario->invite();
+        $firstUrl = GuestSigningScenario::startUrl($scenario->envelope, GuestSigningScenario::tokenOf($first));
+
+        $this->keepOtpFlow($this->post($firstUrl))->assertOk();
+        $this->post($firstUrl, ['code' => $this->mailedCode()])->assertRedirect();
+        $this->assertSame(1, SigningSession::query()->count());
+
+        $second = $scenario->invite();
+        $secondUrl = GuestSigningScenario::startUrl($scenario->envelope, GuestSigningScenario::tokenOf($second));
+
+        $sameBrowser = $this->post($secondUrl);
+        $sameBrowser->assertOk();
+        $sameBrowser->assertCookieMissing(SigningCookie::NAME);
+
+        $otherBrowser = $this->inAnotherBrowser()->post($secondUrl);
+        $otherBrowser->assertOk();
+        $otherBrowser->assertCookieMissing(SigningCookie::NAME);
+
+        $this->assertSame(1, SigningSession::query()->count());
+        $this->assertNull($second->invitation->refresh()->consumed_at);
+    }
+
+    /**
+     * The session manager will not write a `link+otp` session that names no code, nor a `link`
+     * session that names one. Every caller checks a code first, so this is a guard against a
+     * caller that forgets, and it stops before the invitation is spent.
+     */
+    public function test_a_session_never_claims_a_code_it_does_not_cite(): void
+    {
+        $scenario = GuestSigningScenario::sent();
+        $issued = $scenario->invite();
+        $sessions = $this->app->make(SigningSessionManager::class);
+        $invitations = $this->app->make(InvitationIssuer::class);
+
+        try {
+            $sessions->start($issued->invitation, Request::create('/sign'), SigningVerification::LinkOtp, $invitations);
+            $this->fail('A link+otp session without its code must not start.');
+        } catch (LogicException) {
+            // Refused.
+        }
+
+        $this->assertSame(0, SigningSession::query()->count());
+        $this->assertNull($issued->invitation->refresh()->consumed_at);
+
+        $flow = new OtpFlow(SigningToken::generate(), $issued->invitation->getKey());
+        $unverified = $this->app->make(OtpChallenges::class)->issue(
+            $scenario->recipient(), $scenario->envelope, OtpPurpose::SessionStart, Request::create('/sign'), $flow,
+        );
+
+        try {
+            $sessions->start($issued->invitation, Request::create('/sign'), SigningVerification::LinkOtp, $invitations, otpChallenge: $unverified);
+            $this->fail('A code that was never answered admits nobody.');
+        } catch (LogicException) {
+            // Refused.
+        }
+
+        try {
+            $sessions->start($issued->invitation, Request::create('/sign'), SigningVerification::Link, $invitations, otpChallenge: $unverified);
+            $this->fail('A link session must not cite a code.');
+        } catch (LogicException) {
+            // Refused.
+        }
+
+        $this->assertSame(0, SigningSession::query()->count());
+        $this->assertNull($issued->invitation->refresh()->consumed_at);
+    }
+
     public function test_an_expired_code_is_refused(): void
     {
         config()->set('esign.signing.require_otp', true);
@@ -163,7 +325,7 @@ class GuestSigningOtpTest extends TestCase
         $issued = $scenario->invite();
         $url = GuestSigningScenario::startUrl($scenario->envelope, GuestSigningScenario::tokenOf($issued));
 
-        $this->post($url)->assertOk();
+        $this->keepOtpFlow($this->post($url))->assertOk();
         $code = $this->mailedCode();
 
         CarbonImmutable::setTestNow(CarbonImmutable::now()->addMinutes(11));
@@ -184,10 +346,10 @@ class GuestSigningOtpTest extends TestCase
         $issued = $scenario->invite();
         $url = GuestSigningScenario::startUrl($scenario->envelope, GuestSigningScenario::tokenOf($issued));
 
-        $this->post($url)->assertOk();
+        $this->keepOtpFlow($this->post($url))->assertOk();
         $first = $this->mailedCode();
 
-        $this->post($url)->assertOk();
+        $this->keepOtpFlow($this->post($url))->assertOk();
 
         $this->assertSame(2, SigningOtpChallenge::query()->count());
         $this->post($url, ['code' => $first])->assertStatus(422);
@@ -203,8 +365,8 @@ class GuestSigningOtpTest extends TestCase
         $issued = $scenario->invite();
         $url = GuestSigningScenario::startUrl($scenario->envelope, GuestSigningScenario::tokenOf($issued));
 
-        $this->post($url)->assertOk();
-        $this->post($url)->assertOk();
+        $this->keepOtpFlow($this->post($url))->assertOk();
+        $this->keepOtpFlow($this->post($url))->assertOk();
 
         $response = $this->post($url);
         $response->assertStatus(429);
@@ -223,7 +385,7 @@ class GuestSigningOtpTest extends TestCase
         $issued = $scenario->invite();
         $url = GuestSigningScenario::startUrl($scenario->envelope, GuestSigningScenario::tokenOf($issued));
 
-        $this->post($url)->assertOk();
+        $this->keepOtpFlow($this->post($url))->assertOk();
         $this->post($url)->assertStatus(429);
     }
 

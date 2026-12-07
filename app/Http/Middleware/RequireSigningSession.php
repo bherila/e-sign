@@ -52,7 +52,7 @@ class RequireSigningSession
             $session = $this->sessions->require($request, $envelope);
             $recipient = $this->sessions->recipientFor($session);
         } catch (GuestAccessDenied $denied) {
-            return $this->refuse($denied, $envelope);
+            return $this->refuse($denied);
         }
 
         $this->sessions->touch($session);
@@ -105,12 +105,18 @@ class RequireSigningSession
      * caller can construct one — which they cannot, because it needs the token. So the page
      * says to open the link from the invitation again, which is the one instruction that is
      * always correct and reveals nothing.
+     *
+     * Nothing about the agreement either, the title included. Everybody refused here has
+     * failed the check that would have said which envelope they may see: no cookie, a dead
+     * one, or a live one for a different envelope. An envelope identifier on its own is not
+     * an authorization to learn what the agreement is called, and it travels in places a
+     * credential does not — browser history, a shared screenshot, a support ticket.
      */
-    private function refuse(GuestAccessDenied $denied, Envelope $envelope): Response
+    private function refuse(GuestAccessDenied $denied): Response
     {
         return response()->view('signing.no-session', [
             'reason' => $denied->reason,
-            'title' => $envelope->title,
+            'title' => null,
         ], 403);
     }
 }
