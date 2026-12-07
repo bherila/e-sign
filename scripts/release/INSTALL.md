@@ -55,8 +55,7 @@ The check passes while no provider identity cutover is recorded; once one is, it
 configuration disagrees with it. See `docs/operations/provider-identity.md`.
 
 Optional: to let people connect agents to their workspaces with OAuth, run `php artisan
-passport:keys` once and set `OAUTH_SERVER_ENABLED=true` in `.env`
-(`docs/operations/agent-oauth.md`).
+passport:keys` once (`docs/operations/agent-oauth.md`). The key pair is what turns it on.
 
 ## 6. Bootstrap the first owner
 

@@ -1,14 +1,16 @@
 # Runbook: OAuth for agents (per-person connections)
 
 e-sign can act as an OAuth 2.1 authorization server, so a person can connect a chat client or
-another agent to **one of their workspaces** without anyone issuing a shared key. It is off until
-an operator turns it on. Issue #242, part 3 of #239; the API side is in
+another agent to **one of their workspaces** without anyone issuing a shared key. It is on wherever
+its signing keys are configured and off where they are not; there is no other installation-wide
+switch. Who may connect an agent, and what it may do, is decided in the app, per workspace and per
+person. Issue #242, part 3 of #239; the API side is in
 [`docs/api/native-v1.md`](../api/native-v1.md#oauth-for-a-persons-agent) and
 [`docs/api/mcp-v1.md`](../api/mcp-v1.md#with-oauth-as-a-person).
 
 | | |
 |---|---|
-| Switch | `OAUTH_SERVER_ENABLED` (default `false`) |
+| On when | both signing keys are configured |
 | Signing keys | `PASSPORT_PRIVATE_KEY` and `PASSPORT_PUBLIC_KEY`, or `storage/oauth-private.key` and `storage/oauth-public.key` |
 | Configuration | `bherila-auth.oauth_server` in `config/bherila-auth.php`, `config/passport.php` |
 | Code | `app/Domain/Identity/OAuth`, `app/Http/Middleware/AuthenticateApiCaller.php`, `app/Http/Middleware/OAuth`, `app/Providers/AgentOAuthServiceProvider.php` |
@@ -52,10 +54,11 @@ public client and proves possession with S256 PKCE. `compat:firma-v1` is not an 
 
 ## Turning it on
 
-1. **Provision the signing keys** for the deployment profile (below). They sign every access token;
-   without them the server cannot issue or verify one.
-2. **Set `OAUTH_SERVER_ENABLED=true`** and rebuild the configuration cache (`php artisan
-   config:cache`, or restart the containers: the Docker entrypoint rebuilds it).
+1. **Provision the signing keys** for the deployment profile (below). They sign every access token,
+   and configuring them is what turns the server on.
+2. **Rebuild the configuration cache** (`php artisan config:cache`, or restart the containers: the
+   Docker entrypoint rebuilds it), since whether the keys are there is read with the rest of the
+   configuration.
 3. **Check discovery** from outside:
 
    ```sh
@@ -82,7 +85,7 @@ printf 'PASSPORT_PRIVATE_KEY="%s"\n' "$(awk '{printf "%s\\n", $0}' oauth-private
 printf 'PASSPORT_PUBLIC_KEY="%s"\n' "$(awk '{printf "%s\\n", $0}' oauth-public.key)"
 ```
 
-Append the two printed lines and `OAUTH_SERVER_ENABLED=true` to the env file, then delete the two
+Append the two printed lines to the env file, then delete the two
 `.key` files (the secret store holds the env file). Every role reads the same env file; only the
 web role uses the keys. They are a **secret** like `APP_KEY`, and unrelated to the seal key in
 `/etc/esign/keys`.
@@ -97,8 +100,8 @@ php artisan passport:keys
 
 It writes `storage/oauth-private.key` (`0600`) and `storage/oauth-public.key`, and refuses to
 overwrite an existing pair without `--force`. Leave `PASSPORT_PRIVATE_KEY` and
-`PASSPORT_PUBLIC_KEY` unset so the files are used. Then set `OAUTH_SERVER_ENABLED=true` in `.env`.
-The environment-variable form above works here too, if the account prefers to keep every secret in
+`PASSPORT_PUBLIC_KEY` unset so the files are used, and rebuild the configuration cache if the
+account keeps one. The environment-variable form above works here too, if the account prefers to keep every secret in
 `.env`.
 
 ### CI
@@ -122,8 +125,13 @@ with the rest of the deployment's secrets ([backups.md](backups.md)) all the sam
 
 ## Turning it off
 
-Set `OAUTH_SERVER_ENABLED=false` and rebuild the configuration. Discovery, registration, consent
-and the token endpoint answer `404`, every OAuth access token is refused at once, and the API is
-back to service credentials only. Tokens already issued stay in the database and work again if the
-server is turned back on before they expire (15 minutes for an access token, 30 days for a refresh
-token).
+Day to day, nothing here is needed: a workspace's owner or administrators decide in the app who
+may connect agents and what they may do, and a workspace's **MCP access** switch refuses every MCP
+caller of that workspace ([workspace-settings.md](workspace-settings.md#connected-agents)).
+
+To take the whole server down, in an incident say, remove the signing keys from the deployment
+(unset both variables, or move the two `storage/oauth-*.key` files out of `storage/`; keep a copy)
+and rebuild the configuration. Discovery, registration, consent and the token endpoint answer
+`404`, every OAuth access token is refused at once, and the API is back to service credentials
+only. Tokens already issued stay in the database and work again if the same keys are put back
+before they expire (15 minutes for an access token, 30 days for a refresh token).

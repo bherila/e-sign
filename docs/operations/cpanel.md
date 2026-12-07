@@ -86,7 +86,7 @@ sha256sum -c bwh-esign-<version>.tar.gz.sha256
 
    ```bash
    php artisan passport:keys
-   # then OAUTH_SERVER_ENABLED=true in .env
+   # the key pair turns the agent OAuth server on; there is no other switch
    ```
 6. **Bootstrap the first owner.** There is no default administrator and the first person to
    sign in is never promoted automatically — see
