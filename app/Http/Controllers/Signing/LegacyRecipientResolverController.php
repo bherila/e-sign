@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Signing;
 
-use App\Domain\Signing\Envelopes\EnvelopeState;
-use App\Domain\Signing\Envelopes\RecipientState;
 use App\Domain\Signing\Models\Envelope;
 use App\Domain\Signing\Models\EnvelopeRecipient;
 use App\Domain\Signing\Sessions\ClientFingerprint;
@@ -13,18 +11,15 @@ use App\Domain\Signing\Sessions\Exceptions\GuestAccessDenied;
 use App\Domain\Signing\Sessions\Exceptions\GuestRateLimited;
 use App\Domain\Signing\Sessions\Exceptions\OtpRejected;
 use App\Domain\Signing\Sessions\GuestThrottle;
-use App\Domain\Signing\Sessions\InvitationIssuer;
 use App\Domain\Signing\Sessions\KeyedDigest;
+use App\Domain\Signing\Sessions\MailboxSessionOpener;
 use App\Domain\Signing\Sessions\OtpChallenges;
 use App\Domain\Signing\Sessions\OtpFlowCookie;
 use App\Domain\Signing\Sessions\OtpPurpose;
-use App\Domain\Signing\Sessions\SigningSessionManager;
-use App\Domain\Signing\Sessions\SigningVerification;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Signing\ResolveLegacyRecipientRequest;
 use App\Http\Requests\Signing\VerifyLegacyRecipientRequest;
 use Illuminate\Contracts\Config\Repository;
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -82,8 +77,7 @@ class LegacyRecipientResolverController extends Controller
     public function __construct(
         private readonly OtpChallenges $otp,
         private readonly OtpFlowCookie $otpFlows,
-        private readonly InvitationIssuer $invitations,
-        private readonly SigningSessionManager $sessions,
+        private readonly MailboxSessionOpener $opener,
         private readonly GuestThrottle $throttle,
         private readonly KeyedDigest $digest,
         private readonly Repository $config,
@@ -147,9 +141,9 @@ class LegacyRecipientResolverController extends Controller
                 // recipient). A correction that committed since the check above changed the
                 // address, so nothing is sent; one that comes after burns this code.
                 DB::transaction(function () use ($recipient, $request, $flow): void {
-                    [$envelope, $locked] = $this->lockForSigning($recipient);
+                    [$envelope, $locked] = $this->opener->lockForSigning($recipient);
 
-                    if ($this->addressMatches($locked, $request->email()) && $this->signable($envelope, $locked)) {
+                    if ($this->addressMatches($locked, $request->email()) && $this->opener->signable($envelope, $locked)) {
                         $this->otp->issue($locked, $envelope, OtpPurpose::LegacyResolve, $request, $flow);
                     }
                 });
@@ -180,34 +174,9 @@ class LegacyRecipientResolverController extends Controller
         try {
             $challenge = $this->otp->verify($recipient, OtpPurpose::LegacyResolve, $request->code(), $request, $flow);
 
-            // Held in the order a contact correction takes them (envelope, then recipient), so
-            // a correction either commits first, burns this code and is seen here, or waits
-            // until the session below exists and then ends it with the rest.
-            [$envelope, $started] = DB::transaction(function () use ($recipient, $challenge, $request): array {
-                [$envelope, $locked] = $this->lockForSigning($recipient);
-
-                // The code went to the address on file when it was sent. A correction since
-                // then burned it, and the mailbox it proved is no longer this recipient's.
-                if ($challenge->newQuery()->whereKey($challenge->getKey())->whereNull('burned_at')->doesntExist()) {
-                    throw OtpRejected::noOpenChallenge();
-                }
-
-                if (! $this->signable($envelope, $locked)) {
-                    throw GuestAccessDenied::recipientNotActive($locked->state->value);
-                }
-
-                // Minted and spent inside this request. The plaintext never reaches a page, a
-                // redirect, or a log; it exists to create the row the session points back at.
-                $issued = $this->invitations->issue($locked);
-
-                return [$envelope, $this->sessions->start(
-                    $issued->invitation->refresh(),
-                    $request,
-                    SigningVerification::LinkOtp,
-                    $this->invitations,
-                    otpChallenge: $challenge,
-                )];
-            });
+            // Minted, spent and opened in this request, under the locks a contact correction
+            // takes. Shared with the spent-link flow: see MailboxSessionOpener.
+            [$envelope, $started] = $this->opener->open($recipient, $challenge, $request);
         } catch (OtpRejected) {
             // One message for every rejection: a wrong code, an expired one, and one that was
             // never issued because the address did not match must be indistinguishable.
@@ -247,27 +216,7 @@ class LegacyRecipientResolverController extends Controller
     {
         $envelope = $recipient->envelope()->first();
 
-        return $envelope instanceof Envelope && $this->signable($envelope, $recipient);
-    }
-
-    private function signable(Envelope $envelope, EnvelopeRecipient $recipient): bool
-    {
-        return in_array($envelope->state, [EnvelopeState::Sent, EnvelopeState::InProgress], true)
-            && $recipient->state === RecipientState::Active;
-    }
-
-    /**
-     * The envelope and the recipient, locked in the order a contact correction locks them,
-     * so nothing here interleaves with one. Call inside a transaction.
-     *
-     * @return array{Envelope, EnvelopeRecipient}
-     */
-    private function lockForSigning(EnvelopeRecipient $recipient): array
-    {
-        $envelope = Envelope::query()->whereKey($recipient->envelope_id)->lockForUpdate()->firstOrFail();
-        $locked = EnvelopeRecipient::query()->whereKey($recipient->getKey())->lockForUpdate()->firstOrFail();
-
-        return [$envelope, $locked];
+        return $envelope instanceof Envelope && $this->opener->signable($envelope, $recipient);
     }
 
     private function otpLength(): int

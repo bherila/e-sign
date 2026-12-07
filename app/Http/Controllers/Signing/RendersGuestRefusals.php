@@ -36,12 +36,23 @@ use Illuminate\Http\Response;
  */
 trait RendersGuestRefusals
 {
-    /** 403 with the same page for every access refusal. */
-    protected function refuse(GuestAccessDenied $denied, ?string $agreementTitle = null): Response
-    {
+    /**
+     * 403 with the same page for every access refusal.
+     *
+     * `$reverifyUrl` is passed for a refused invitation link, and for every refused invitation
+     * link alike, whatever the reason: it is the "Send me a code" button, which re-verifies the
+     * mailbox from a spent link (`SpentLinkReverification`). Offering it only where the token
+     * was spent would make the button itself the oracle the page exists to avoid.
+     */
+    protected function refuse(
+        GuestAccessDenied $denied,
+        ?string $agreementTitle = null,
+        ?string $reverifyUrl = null,
+    ): Response {
         return response()->view('signing.unavailable', [
             'reason' => $denied->reason,
             'title' => $agreementTitle,
+            'reverifyUrl' => $reverifyUrl,
         ], 403);
     }
 

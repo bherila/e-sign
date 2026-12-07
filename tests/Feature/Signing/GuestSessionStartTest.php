@@ -191,9 +191,15 @@ class GuestSessionStartTest extends TestCase
         );
     }
 
+    /**
+     * Also without the token in the "Send me a code" form's action: each page posts back the
+     * token in its own URL, which the visitor is already holding.
+     */
     private function withoutReasonComment(string|false $html): string
     {
-        return (string) preg_replace('/<!--\s*reason:.*?-->/s', '', (string) $html);
+        $html = (string) preg_replace('/<!--\s*reason:.*?-->/s', '', (string) $html);
+
+        return (string) preg_replace('#/[A-Za-z0-9_-]{'.SigningToken::ENCODED_LENGTH.'}/code"#', '/{token}/code"', $html);
     }
 
     public function test_the_session_expiry_slides_on_each_authorized_request(): void

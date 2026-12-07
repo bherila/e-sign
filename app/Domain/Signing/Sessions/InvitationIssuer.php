@@ -158,13 +158,103 @@ final class InvitationIssuer
     {
         $invitation = $this->lookup($envelope, $token);
 
-        if ($invitation === null
-            || $invitation->refusalReason() !== 'consumed'
-            || $invitation->expires_at->lessThanOrEqualTo(CarbonImmutable::now())) {
-            return null;
+        return $invitation !== null && self::isOnlySpent($invitation) ? $invitation : null;
+    }
+
+    /**
+     * {@see self::findSpent()}, by the token's verifier rather than the token.
+     *
+     * For the queued half of the spent-link flow (`SpentLinkReverification`), which is handed
+     * the SHA-256 verifier — the value `recipient_invitations.token_hash` already holds — so the
+     * plaintext credential never reaches a queue payload.
+     */
+    public function findSpentByVerifier(int $envelopeId, string $tokenHash): ?RecipientInvitation
+    {
+        $invitation = RecipientInvitation::query()
+            ->where('token_hash', $tokenHash)
+            ->where('envelope_id', $envelopeId)
+            ->with('recipient')
+            ->first();
+
+        return $invitation !== null && self::isOnlySpent($invitation) ? $invitation : null;
+    }
+
+    /** Consumed, and nothing else: not revoked, and not past its own expiry. */
+    public static function isOnlySpent(RecipientInvitation $invitation): bool
+    {
+        return $invitation->refusalReason() === 'consumed'
+            && $invitation->expires_at->greaterThan(CarbonImmutable::now());
+    }
+
+    /**
+     * Withdraw a spent invitation, so the link stops leading anywhere at all.
+     *
+     * {@see self::revokeAllFor()} touches only live invitations, because a spent one used to
+     * be inert. It is not any more: a spent link reaches its own session again from the browser
+     * that spent it, and can ask for a code to re-verify the mailbox from another one. So when
+     * the mailbox is proved again through that link, the link is retired with the reason, and
+     * it can do neither again. Returns false when the row was already revoked.
+     */
+    public function revokeSpent(RecipientInvitation $invitation, string $reason): bool
+    {
+        $now = CarbonImmutable::now();
+
+        $revoked = RecipientInvitation::query()
+            ->whereKey($invitation->getKey())
+            ->whereNotNull('consumed_at')
+            ->whereNull('revoked_at')
+            ->update([
+                'revoked_at' => $now,
+                'revoked_reason' => mb_substr($reason, 0, 64),
+                'updated_at' => $now,
+            ]);
+
+        if ($revoked !== 1) {
+            return false;
         }
 
-        return $invitation;
+        $invitation->forceFill(['revoked_at' => $now, 'revoked_reason' => mb_substr($reason, 0, 64)]);
+
+        $this->audit->record(
+            AuditActor::system('signing.invitations'),
+            'signing.invitation.revoked',
+            $invitation,
+            ['count' => 1, 'reason' => $reason, 'spent' => true],
+        );
+
+        return true;
+    }
+
+    /**
+     * Withdraw every spent invitation a recipient holds, for the same reason as
+     * {@see self::revokeSpent()}: a correction of the recipient's address means the mailbox those
+     * links went to is no longer theirs, and a spent link must not be able to ask for a code on
+     * their behalf. Returns how many rows were affected.
+     */
+    public function revokeAllSpentFor(EnvelopeRecipient $recipient, string $reason): int
+    {
+        $now = CarbonImmutable::now();
+
+        $revoked = RecipientInvitation::query()
+            ->where('recipient_id', $recipient->getKey())
+            ->whereNotNull('consumed_at')
+            ->whereNull('revoked_at')
+            ->update([
+                'revoked_at' => $now,
+                'revoked_reason' => mb_substr($reason, 0, 64),
+                'updated_at' => $now,
+            ]);
+
+        if ($revoked > 0) {
+            $this->audit->record(
+                AuditActor::system('signing.invitations'),
+                'signing.invitation.revoked',
+                $recipient,
+                ['count' => $revoked, 'reason' => $reason, 'spent' => true],
+            );
+        }
+
+        return $revoked;
     }
 
     /**

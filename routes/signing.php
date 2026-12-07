@@ -9,6 +9,7 @@ use App\Http\Controllers\Signing\SigningDocumentController;
 use App\Http\Controllers\Signing\SigningLandingController;
 use App\Http\Controllers\Signing\SigningSessionController;
 use App\Http\Controllers\Signing\SigningValuesController;
+use App\Http\Controllers\Signing\SpentLinkReverifyController;
 use App\Http\Middleware\RequireSigningSession;
 use App\Http\Middleware\SigningSecurityHeaders;
 use Illuminate\Support\Facades\Route;
@@ -79,6 +80,19 @@ Route::middleware(['web', SigningSecurityHeaders::class])
         */
         Route::post('/sign/{envelope}/{token}/start', [SigningLandingController::class, 'start'])
             ->name('start');
+
+        /*
+        | "Send me a code" on a refused invitation link, and the code it mails.
+        | Re-verifies the mailbox from a link that has already been spent, so the
+        | signer can carry on in another browser. The first answers every token
+        | with the same page and decides on the queue whether to mail anything —
+        | see App\Domain\Signing\Sessions\SpentLinkReverification.
+        */
+        Route::post('/sign/{envelope}/{token}/code', [SpentLinkReverifyController::class, 'request'])
+            ->name('reverify.request');
+
+        Route::post('/sign/{envelope}/{token}/code/verify', [SpentLinkReverifyController::class, 'verify'])
+            ->name('reverify.verify');
 
         /*
         | Everything past here needs the esign_signing cookie and a session whose

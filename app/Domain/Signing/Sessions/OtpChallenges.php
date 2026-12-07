@@ -108,8 +108,34 @@ class OtpChallenges
         Request $request,
         OtpFlow $flow,
     ): SigningOtpChallenge {
-        $fingerprint = ClientFingerprint::of($request, $this->digest);
+        return $this->issueBound(
+            $recipient,
+            $envelope,
+            $purpose,
+            ClientFingerprint::of($request, $this->digest)->ipHash,
+            $flow->bindingHash($this->digest),
+            $flow->invitationId,
+        );
+    }
 
+    /**
+     * {@see self::issue()}, for a caller that is not holding the request: a queued job that
+     * decides whether to mail a code after the response has gone (`SpentLinkReverification`).
+     *
+     * It is given what `issue()` would have derived from the request and the flow — the
+     * client's keyed address digest, the flow's binding digest, and the invitation the attempt
+     * follows — and never the cookie value itself. Every limit and every write is the same.
+     *
+     * @throws GuestRateLimited
+     */
+    public function issueBound(
+        EnvelopeRecipient $recipient,
+        Envelope $envelope,
+        OtpPurpose $purpose,
+        string $ipHash,
+        string $flowHash,
+        ?int $invitationId,
+    ): SigningOtpChallenge {
         $this->throttle->hit(
             'otp_issue_per_address',
             $this->digest->of('signing.otp.address', mb_strtolower($recipient->email)),
@@ -118,7 +144,7 @@ class OtpChallenges
 
         $this->throttle->hit(
             'otp_issue_per_ip',
-            $fingerprint->ipHash,
+            $ipHash,
             (int) $this->config->get('esign.signing.otp.per_ip_per_hour', 20),
         );
 
@@ -139,9 +165,9 @@ class OtpChallenges
             'purpose' => $purpose->value,
             'code_hash' => $this->hash($code),
             'expires_at' => $now->addMinutes($this->ttlMinutes()),
-            'ip_hash' => $fingerprint->ipHash,
-            'flow_hash' => $flow->bindingHash($this->digest),
-            'invitation_id' => $flow->invitationId,
+            'ip_hash' => $ipHash,
+            'flow_hash' => $flowHash,
+            'invitation_id' => $invitationId,
         ]);
 
         $this->outbox->enqueue(
