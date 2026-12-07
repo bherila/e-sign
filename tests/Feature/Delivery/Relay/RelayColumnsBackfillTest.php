@@ -71,7 +71,7 @@ class RelayColumnsBackfillTest extends TestCase
     private function backfill(): void
     {
         /** @var Migration $migration */
-        $migration = require database_path('migrations/2026_12_16_000001_add_delivery_relay_columns.php');
+        $migration = require database_path('migrations/2026_12_17_000001_add_delivery_relay_columns.php');
 
         (fn () => $this->backfillSettledEvents())->call($migration);
     }
