@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Domain\Integration\Mcp;
 
+use App\Domain\Integration\Observability\IdempotencyOutcome;
+use App\Domain\Integration\Observability\RequestCorrelation;
 use Mcp\Schema\Content\TextContent;
 use Mcp\Schema\JsonRpc\Error;
 use Mcp\Schema\JsonRpc\Request;
@@ -17,10 +19,13 @@ use Throwable;
 
 /**
  * One structured log line per `tools/call` (docs/api/mcp-v1.md, "Observability"): which tool,
- * how long it took, how it ended, who called and in which workspace.
+ * how long it took, how it ended, who called and in which workspace, which request it was, and
+ * what the idempotency layer did with a write.
  *
  *     MCP tool call {"tool":"send_envelope","outcome":"tool_error","error_code":"agent_send_disabled",
- *                    "duration_ms":4.2,"caller_kind":"oauth","oauth_client_id":"…","workspace_id":7}
+ *                    "duration_ms":4.2,"request_id":"01J…","idempotency":null,"caller_kind":"oauth",
+ *                    "workspace_id":7,"oauth_client_id":"…","person_ref":"prs_…",
+ *                    "connection_id":"01J…","token_ref":"tok_…"}
  *
  * `outcome` is `ok`, `tool_error` (the tool ran, or was refused, and answered `isError` with a
  * REST error whose `code` is `error_code`), or `protocol_error` (a JSON-RPC error, such as
@@ -28,9 +33,15 @@ use Throwable;
  * something threw. Outermost, so a refusal for scope, for the workspace's send setting and for a
  * limit are all counted and timed.
  *
+ * `request_id` is the HTTP request's ({@see RequestCorrelation}), also on the `API agent request`
+ * line of the in-process REST call the tool made and in the response's `X-Request-Id`.
+ * `idempotency` is what the REST request's idempotency layer reported ({@see IdempotencyOutcome}):
+ * null for a read, and for a write refused before it ran.
+ *
  * Identifiers only, by construction: the line is built from the tool's catalog name, the error
- * code, the timing and {@see McpCaller::logContext()}. Arguments, results, error messages,
- * names and email addresses are never read into it. A tool name that is not in the catalog is
+ * code, the timing, the request id, the idempotency outcome and {@see McpCaller::logContext()}.
+ * Arguments (the idempotency key among them), results, error messages, tokens, names and email
+ * addresses are never read into it. A tool name that is not in the catalog is
  * logged as `(unknown)`, since a client can put anything there.
  *
  * There is no metrics facility in this application; this log line is the metric. Every field is
@@ -50,6 +61,7 @@ final readonly class ObservedToolHandler implements RequestHandlerInterface
         private McpToolCatalog $catalog,
         private McpCaller $caller,
         private LoggerInterface $log,
+        private RequestCorrelation $correlation,
     ) {}
 
     public function supports(Request $request): bool
@@ -64,6 +76,8 @@ final readonly class ObservedToolHandler implements RequestHandlerInterface
         }
 
         $started = hrtime(true);
+        // What this call's REST request reports, and nothing left over from an earlier call.
+        $this->correlation->forgetIdempotency();
 
         try {
             $response = $this->inner->handle($request, $session);
@@ -88,6 +102,8 @@ final readonly class ObservedToolHandler implements RequestHandlerInterface
             'outcome' => $outcome,
             'error_code' => $code,
             'duration_ms' => round((hrtime(true) - $started) / 1_000_000, 1),
+            'request_id' => $this->correlation->requestId(),
+            'idempotency' => $this->correlation->idempotency()?->value,
             ...$this->caller->logContext(),
         ]);
     }

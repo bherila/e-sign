@@ -73,6 +73,36 @@ public client and proves possession with S256 PKCE. `compat:firma-v1` is not an 
 
 ---
 
+## Logs
+
+Every REST request an agent makes and every MCP tool call it makes writes one line with
+identifiers only: the request id (also in the response's `X-Request-Id`), the client's id, an
+opaque keyed reference to the person (`person_ref`), the connection's public id
+(`connection_id`, the id a disconnect is audited under), an opaque keyed reference to the access
+token used (`token_ref`), and for a write what the idempotency layer did (`none`, `first`,
+`replayed`, `refused`). Never a token, a name, an email address, an idempotency key, arguments or
+contents. The fields, and how to use them to diagnose a disconnect race or a repeated write, are
+in [native-v1.md](../api/native-v1.md#observability) and
+[mcp-v1.md](../api/mcp-v1.md#observability).
+
+`person_ref` and `token_ref` are keyed by a key derived from `APP_KEY`; rotating it changes every
+reference from then on, so lines from before and after a rotation do not join on them.
+`connection_id` and `request_id` are not keyed and are unaffected.
+
+What the lines cannot say yet:
+
+- **Which refresh-token family a token belongs to.** `connection_id` is the closest stable id: one
+  per person, client and workspace, kept across refreshes, disconnects and fresh consents. A
+  family in the stricter sense (one chain of rotations from one consent) needs the auth package's
+  credential lineage (`bherila-auth.oauth_server.revocation.enabled`), which is off here and adds
+  tables of its own. Until it is on, a fresh consent after a disconnect is told apart by
+  `token_ref` and time, not by a family id.
+- **A request id from a proxy in front of the application.** Every id is generated here; an
+  inbound `X-Request-Id` is ignored, because a client can put anything in it. Honouring one from
+  a trusted proxy only would need a trusted-proxy rule of its own.
+
+---
+
 ## Turning it on
 
 1. **Provision the signing keys** for the deployment profile (below). They sign every access token,

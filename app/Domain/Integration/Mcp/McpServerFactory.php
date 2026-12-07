@@ -6,6 +6,7 @@ namespace App\Domain\Integration\Mcp;
 
 use App\Domain\Identity\Audit\AuditChannel;
 use App\Domain\Identity\Credentials\CurrentPrincipal;
+use App\Domain\Integration\Observability\RequestCorrelation;
 use Bherila\McpLaravelBridge\Http\InternalAgentApiTransport;
 use Bherila\McpLaravelBridge\Mcp\ValidatedCallToolHandler;
 use Illuminate\Contracts\Debug\ExceptionHandler;
@@ -181,6 +182,7 @@ TEXT;
                 $this->catalog,
                 $who,
                 $this->toolLog(),
+                $this->app->make(RequestCorrelation::class),
             ))
             ->build();
     }

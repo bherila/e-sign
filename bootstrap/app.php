@@ -9,6 +9,7 @@ use App\Domain\Identity\Credentials\Console\RotateServiceCredentialCommand;
 use App\Domain\Integration\Native\ErrorCode;
 use App\Domain\Integration\SendRequests\Console\SettleSendRequestsCommand;
 use App\Domain\Preparation\Drafting\Console\DraftingEnginesCommand;
+use App\Http\Middleware\Api\AssignRequestId;
 use App\Http\Middleware\Api\McpRequestSizeLimit;
 use App\Http\Middleware\AuthenticateApiCaller;
 use App\Http\Middleware\AuthenticateServiceCredential;
@@ -104,7 +105,12 @@ return Application::configure(basePath: dirname(__DIR__))
         // JSON body before any route middleware runs, which is the work the ceiling exists
         // to refuse. McpRequestSizeLimit is the same ceiling for the MCP endpoint
         // (`esign.mcp.max_request_bytes`), for the same reason.
-        $middleware->prepend([SecurityHeaders::class, FirmaRequestSizeLimit::class, McpRequestSizeLimit::class]);
+        //
+        // AssignRequestId comes right after SecurityHeaders so that an `/api/v1` response these
+        // ceilings or the router answer on their own (413, 405) still carries `X-Request-Id`; it
+        // is also on the API route groups, for the in-process requests MCP tools make
+        // (App\Http\Middleware\Api\AssignRequestId).
+        $middleware->prepend([SecurityHeaders::class, AssignRequestId::class, FirmaRequestSizeLimit::class, McpRequestSizeLimit::class]);
 
         // A draft's source and its values are text whose edges matter: four leading spaces
         // open a Markdown code block, and a value's leading spaces and line breaks are kept on

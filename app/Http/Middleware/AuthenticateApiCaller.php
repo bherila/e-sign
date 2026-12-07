@@ -8,10 +8,12 @@ use App\Domain\Identity\Credentials\AuthFailureThrottle;
 use App\Domain\Identity\Credentials\CurrentPrincipal;
 use App\Domain\Identity\Models\Workspace;
 use App\Domain\Identity\Models\WorkspaceMembership;
+use App\Domain\Identity\OAuth\AgentConnection;
 use App\Domain\Identity\OAuth\AgentConnections;
 use App\Domain\Identity\OAuth\AgentGrant;
 use App\Domain\Identity\OAuth\AgentScopeCeiling;
 use App\Domain\Integration\Mcp\ToolCallGrant;
+use App\Domain\Integration\Observability\RequestCorrelation;
 use App\Models\User;
 use BWH\Auth\OAuth\Server\OAuthProtectedResource;
 use BWH\Auth\OAuth\Server\OAuthResourceIndicator;
@@ -70,6 +72,9 @@ use Symfony\Component\HttpFoundation\Response;
  * ({@see AuthFailureThrottle}), and, while the OAuth server is on, carry
  * `resource_metadata` naming this route's own resource (RFC 9728), whichever kind of caller
  * failed, so a client can discover how to connect from its first refused request.
+ *
+ * The grant it binds is also on the request's attributes ({@see self::GRANT_ATTRIBUTE}), where
+ * App\Http\Middleware\Api\LogAgentRequest finds it to log the request.
  */
 class AuthenticateApiCaller
 {
@@ -84,6 +89,7 @@ class AuthenticateApiCaller
         private readonly ToolCallGrant $toolCall,
         private readonly AgentConnections $connections,
         private readonly ProviderIdentityTokens $providerTokens,
+        private readonly RequestCorrelation $correlation,
     ) {}
 
     public function handle(Request $request, Closure $next): Response
@@ -229,7 +235,20 @@ class AuthenticateApiCaller
             resource: $resource,
             scopes: AgentScopeCeiling::effective(is_array($scopes) ? $scopes : [], $membership->role),
             maySend: $permissions->maySend(),
+            connectionId: self::connectionId($workspace, $user, (string) $client->getKey()),
         );
+    }
+
+    /** The connection's public id, for log lines only; null for a token older than the record. */
+    private static function connectionId(Workspace $workspace, User $user, string $clientId): ?string
+    {
+        $id = AgentConnection::query()
+            ->where('workspace_id', $workspace->getKey())
+            ->where('user_id', $user->getKey())
+            ->where('client_id', $clientId)
+            ->value('public_id');
+
+        return is_string($id) ? $id : null;
     }
 
     private function deny(Request $request, string $reason): JsonResponse
@@ -239,6 +258,7 @@ class AuthenticateApiCaller
         // The token is not in this array and must never be added to it.
         Log::warning('OAuth access token authentication failed.', [
             'reason' => $reason,
+            'request_id' => $this->correlation->requestId(),
             'ip' => $request->ip(),
             'method' => $request->method(),
             'path' => '/'.ltrim($request->path(), '/'),

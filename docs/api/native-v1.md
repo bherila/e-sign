@@ -275,6 +275,59 @@ where the upstream contract lacks it.
 
 ---
 
+## Observability
+
+**Every response carries `X-Request-Id`**, a ULID the server generates for the request, errors
+and refusals included. Quote it when reporting a problem: it is on every log line the request
+wrote. An `X-Request-Id` the client sends is ignored, not echoed or logged, because a client could
+put anything in it. An MCP tool's in-process REST call keeps the MCP request's id
+([mcp-v1.md](mcp-v1.md#observability)).
+
+**Every request an agent makes with a person's OAuth token** writes one structured line, `API
+agent request`, at `info`, to the default log channel, after the error boundary has rendered any
+failure:
+
+```json
+{"method": "POST", "route": "/api/v1/envelopes/{envelope}/send", "status": 200, "duration_ms": 31.4,
+ "via": "rest", "request_id": "01J…", "caller_kind": "oauth", "workspace_id": 7,
+ "oauth_client_id": "…", "person_ref": "prs_…", "connection_id": "01J…", "token_ref": "tok_…",
+ "idempotency": "first"}
+```
+
+| Field | |
+|---|---|
+| `method`, `route`, `status` | the route's **template**, never its path: no id from the URL, nothing from the query |
+| `duration_ms` | from the request reaching the line's middleware to its response |
+| `via` | `rest` for a request from outside; `mcp` for the in-process call an MCP tool made |
+| `request_id` | the response's `X-Request-Id` |
+| `workspace_id` | the workspace's internal id |
+| `oauth_client_id` | the OAuth client's id |
+| `person_ref` | the person, as `prs_` and 20 hex characters: an HMAC-SHA256 of their internal user id under a key derived from `APP_KEY`. Stable for a person, meaningless without the key. Never a name or an email address |
+| `connection_id` | the public id of the connection (this person, this client, this workspace): the id the Connected agents page and the `identity.agent_connection_disconnected` audit event name. It survives every refresh, so it identifies the grant's whole family. Null for a token older than the connection record |
+| `token_ref` | the access token used, as `tok_` and 20 hex characters: an HMAC of its id (`jti`), never of the token. It changes on every refresh and every fresh consent |
+| `idempotency` | for a write: `none` (no `Idempotency-Key`), `first` (a new key, claimed and run), `replayed` (the stored response, nothing ran) or `refused` (`idempotency_key_reused`, `idempotency_key_in_flight`, or a key too long). Null for a read, and for a write refused before the idempotency layer (authentication, scope) |
+
+**Never logged:** the token or any part of it, the idempotency key, the body, the query, header
+values, response contents (a webhook secret among them), and anyone's name or email address.
+`tests/Feature/Integration/OAuth/AgentRequestLogTest.php` puts a marker in the person's name and
+email, the query, the body and the key, and checks that no line logged during the request
+contains it, the token, the refresh token or the token's id.
+
+A refused OAuth token writes the warning `OAuth access token authentication failed.` instead,
+with its `reason` and `request_id`. A service credential's requests write no line here; it is
+named by its public `esk_…` prefix on the MCP endpoint's lines.
+
+**Diagnosing a disconnect race or a repeated write.** Filter on `connection_id` and order by
+time: a call after `identity.agent_connection_disconnected` for the same connection is either a
+refusal (the warning above) or a different `token_ref`, from a fresh consent. Two writes with the
+same effect are told apart by `idempotency`: `first` then `replayed` is a retry the key absorbed;
+`none` twice, or `first` twice under different `request_id`s, is two actions. To check whether a
+line names a given person, compute their reference (`php artisan tinker`,
+`App\Domain\Identity\OAuth\LogPseudonym::person($userId)`) and compare; the reverse is not
+possible. Rotating `APP_KEY` changes every reference from then on.
+
+---
+
 ## Pagination
 
 Cursor-based, on every list:

@@ -13,6 +13,7 @@ use App\Domain\Integration\Native\ArtifactLocator;
 use App\Domain\Integration\Native\Console\PruneIdempotencyKeysCommand;
 use App\Domain\Integration\Native\FinalizedArtifactLocator;
 use App\Domain\Integration\Native\OpenApiDocument;
+use App\Domain\Integration\Observability\RequestCorrelation;
 use Bherila\McpLaravelBridge\Http\McpHttpPolicy;
 use Bherila\McpLaravelBridge\OpenApi\SchemaCatalog;
 use Illuminate\Contracts\Debug\ExceptionHandler;
@@ -68,6 +69,9 @@ final class IntegrationServiceProvider extends ServiceProvider
         $this->app->singleton(McpToolCatalog::class);
         // Per request: it remembers the request's last limit refusal for the Retry-After header.
         $this->app->scoped(ToolCallLimits::class);
+        // Per request, and shared with the in-process REST requests an MCP tool makes: the request
+        // id and the idempotency outcome their log lines report.
+        $this->app->scoped(RequestCorrelation::class);
 
         $this->app->singleton(McpHttpPolicy::class, static fn (): McpHttpPolicy => new McpHttpPolicy(
             allowedOrigins: static fn (): array => array_values((array) config('esign.mcp.allowed_origins', [])),

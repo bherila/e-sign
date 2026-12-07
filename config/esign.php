@@ -731,8 +731,9 @@ return [
     | limit off. The REST API is not limited by these.
     |
     | `log_channel` is where each tool call's log line goes (tool, outcome,
-    | duration, caller kind, workspace; never arguments or results); null is
-    | the default channel.
+    | duration, request id, idempotency outcome, caller kind, workspace, and
+    | opaque references to an OAuth caller's person, connection and token;
+    | never arguments or results); null is the default channel.
     |
     | Each workspace can also switch the endpoint off for its own callers
     | ("MCP access" on its Settings page, App\Domain\Identity\Agents\
