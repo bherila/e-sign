@@ -8,6 +8,7 @@ use App\Domain\Delivery\Health\Probes\SigningMaterialProbe;
 use App\Domain\Evidence\Contracts\SealIdentity;
 use App\Domain\Evidence\Finalization\Artifacts\Artifact;
 use App\Domain\Evidence\Finalization\Artifacts\ArtifactKind;
+use App\Domain\Evidence\Finalization\EvidenceExporter;
 use App\Domain\Evidence\Retention\ArtifactIntegrityVerifier;
 use App\Domain\Evidence\Sealing\Console\RotateSealCommand;
 use App\Domain\Evidence\Sealing\SealCertificate;
@@ -19,6 +20,7 @@ use Illuminate\Support\Facades\Storage;
 use Tests\Support\FinalizationScenario;
 use Tests\Support\SealingFixtures;
 use Tests\TestCase;
+use ZipArchive;
 
 /**
  * The rotation drill: the whole point of issue #29.
@@ -38,6 +40,10 @@ use Tests\TestCase;
  *     prevent, so the failure has to be visible.
  *  4. **The new envelope seals under key B**, and `esign:artifacts:verify` passes over both
  *     generations at once.
+ *  5. **An export bundles the certificate the artifact was sealed under**, resolved by its
+ *     recorded key id and checked against its recorded fingerprint — never the active one —
+ *     and says so plainly when that certificate is not available here rather than shipping
+ *     a different one in its place.
  *
  * Neither artifact is ever re-sealed. Re-sealing an executed agreement would produce different
  * bytes for a document people have already signed; the recorded key id is what keeps the
@@ -116,6 +122,27 @@ final class SealRotationDrillTest extends TestCase
             'The two generations should be the same size, or the comparison below means nothing.',
         );
 
+        // --- 5. Each export carries its own generation's certificate ------------------------
+        // Key A's private key is no longer configured anywhere; only its certificate is
+        // retired. The export of the first envelope must still bundle certificate A, because
+        // the manifest beside it names key A and fingerprint A.
+        $exportA = $this->export($first);
+
+        $this->assertSame(SealingFixtures::KEY_ID, $exportA['manifest']['seal_key_id']);
+        $this->assertSame($artifactA->seal_certificate_sha256, $exportA['manifest']['seal_certificate_sha256']);
+        $this->assertTrue($exportA['manifest']['seal_certificate_included']);
+        $this->assertSame($artifactA->seal_certificate_sha256, $this->bundledFingerprint($exportA));
+        $this->assertNotSame($keyBCertificate->fingerprint, $this->bundledFingerprint($exportA));
+        $this->assertStringContainsString(
+            (string) file_get_contents(base_path(self::CRYPTO.'root.test.crt')),
+            (string) $exportA['files']['seal-certificate.pem'],
+            'The retired key\'s chain travels with its certificate.',
+        );
+
+        $exportB = $this->export($second);
+
+        $this->assertSame($artifactB->seal_certificate_sha256, $this->bundledFingerprint($exportB));
+
         // Registering the *wrong* certificate under the retired key id is caught. This is what
         // makes "resolved from the recorded key id" a real claim rather than a comment: if the
         // check were reading the active configuration, or trusting any certificate that
@@ -126,6 +153,12 @@ final class SealRotationDrillTest extends TestCase
 
         $this->assertSame(1, $misconfigured->unresolvable_keys);
         $this->assertFalse($misconfigured->passed);
+
+        // The export refuses to vouch for it too: a certificate that does not hash to the
+        // recorded fingerprint is not shipped as the one that sealed the document.
+        $mismatched = $this->export($first);
+
+        $this->assertCertificateUnavailable($mismatched, 'does not match');
 
         // --- 3. Remove key A's certificate: the gap is loud -------------------------------
         config(['esign.seal.retired_keys' => []]);
@@ -147,6 +180,13 @@ final class SealRotationDrillTest extends TestCase
         $this->assertSame('fail', $probe->status->value);
         $this->assertStringContainsString(SealingFixtures::KEY_ID, $probe->message);
 
+        // The export still works — the evidence is intact — but it says the certificate is
+        // missing instead of substituting key B's, which the active configuration would supply.
+        $unavailable = $this->export($first);
+
+        $this->assertCertificateUnavailable($unavailable, 'not configured');
+        $this->assertSame($artifactA->sha256, hash('sha256', (string) $unavailable['files']['executed-agreement.pdf']));
+
         // --- 4. Put the retired certificate back: everything verifies again ---------------
         $this->retire(SealingFixtures::KEY_ID, 'seal.test.crt', 'root.test.crt');
 
@@ -158,6 +198,7 @@ final class SealRotationDrillTest extends TestCase
         $this->assertSame(0, $this->artisan('esign:artifacts:verify')->run());
 
         $this->assertSame('ok', app(SigningMaterialProbe::class)->check()->status->value);
+        $this->assertSame($artifactA->seal_certificate_sha256, $this->bundledFingerprint($this->export($first)));
     }
 
     public function test_rotate_records_the_outgoing_and_incoming_material_and_writes_no_secret(): void
@@ -283,6 +324,74 @@ final class SealRotationDrillTest extends TestCase
             ->where('envelope_id', $scenario->envelope->getKey())
             ->where('kind', ArtifactKind::ExecutedPdf->value)
             ->sole();
+    }
+
+    /**
+     * Build the evidence export for a scenario and read it back.
+     *
+     * @return array{manifest: array<string, mixed>, files: array<string, string>}
+     */
+    private function export(FinalizationScenario $scenario): array
+    {
+        $path = app(EvidenceExporter::class)->bundle($scenario->envelope->refresh());
+
+        try {
+            $zip = new ZipArchive;
+            $this->assertTrue($zip->open($path) === true);
+
+            $files = [];
+            for ($index = 0; $index < $zip->numFiles; $index++) {
+                $name = (string) $zip->getNameIndex($index);
+                $files[$name] = (string) $zip->getFromName($name);
+            }
+
+            $zip->close();
+        } finally {
+            @unlink($path);
+        }
+
+        /** @var array<string, mixed> $manifest */
+        $manifest = json_decode($files[EvidenceExporter::MANIFEST], true, 32, JSON_THROW_ON_ERROR);
+
+        // Whatever else is true, every file the archive holds is listed with its digest.
+        $listed = array_column($manifest['files'], 'sha256', 'file');
+        foreach ($files as $name => $bytes) {
+            if ($name !== EvidenceExporter::MANIFEST) {
+                $this->assertSame($listed[$name] ?? null, hash('sha256', $bytes), $name.' is not listed correctly.');
+            }
+        }
+
+        return ['manifest' => $manifest, 'files' => $files];
+    }
+
+    /**
+     * @param  array{manifest: array<string, mixed>, files: array<string, string>}  $export
+     */
+    private function bundledFingerprint(array $export): string
+    {
+        $this->assertArrayHasKey('seal-certificate.pem', $export['files']);
+
+        // The leaf comes first in the bundle, and openssl reads the first certificate.
+        return SealCertificate::fromPem('bundled', $export['files']['seal-certificate.pem'])->fingerprint;
+    }
+
+    /**
+     * @param  array{manifest: array<string, mixed>, files: array<string, string>}  $export
+     */
+    private function assertCertificateUnavailable(array $export, string $reason): void
+    {
+        $this->assertArrayNotHasKey('seal-certificate.pem', $export['files']);
+        $this->assertFalse($export['manifest']['seal_certificate_included']);
+
+        // The manifest still names the certificate the artifact recorded, so a reader can
+        // find it elsewhere — it is also embedded in the executed PDF's signature.
+        $this->assertSame(SealingFixtures::KEY_ID, $export['manifest']['seal_key_id']);
+
+        $notice = $export['files'][EvidenceExporter::CERTIFICATE_UNAVAILABLE] ?? '';
+        $this->assertStringContainsString(SealingFixtures::KEY_ID, $notice);
+        $this->assertStringContainsString($reason, $notice);
+        $this->assertStringContainsString($reason, implode(' ', $export['manifest']['notes']));
+        $this->assertStringNotContainsString(base_path(), $notice, 'No filesystem path reaches an export.');
     }
 
     private function bytesOf(Artifact $artifact): string
