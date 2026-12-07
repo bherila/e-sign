@@ -55,8 +55,9 @@ The OAuth server is off until an operator turns it on; the full runbook, includi
 keys for each deployment profile, is [docs/operations/agent-oauth.md](../operations/agent-oauth.md).
 In short:
 
-1. Provision the token signing keys (`passport:keys`, or the key variables in Docker).
-2. Set `OAUTH_SERVER_ENABLED=true` and rebuild the configuration cache.
+1. Provision the token signing keys (`passport:keys`, or the key variables in Docker): they are
+   what turns the server on.
+2. Rebuild the configuration cache (or restart the containers).
 3. Check discovery from outside: `/.well-known/oauth-authorization-server` and
    `/.well-known/oauth-protected-resource/api/v1/mcp` both answer JSON naming `APP_URL`.
 4. Leave `ESIGN_MCP_ENABLED` on (the default), and each workspace's **MCP access** on (also the

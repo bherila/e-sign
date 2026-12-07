@@ -40,8 +40,6 @@ final class ConnectedAgentsTest extends TestCase
     use InteractsWithMcp;
     use RefreshDatabase;
 
-    protected array $envOverrides = ['OAUTH_SERVER_ENABLED' => 'true'];
-
     private const SCOPE = 'mcp:use envelopes:read envelopes:write templates:read';
 
     private NativeApiScenario $scenario;
@@ -56,7 +54,6 @@ final class ConnectedAgentsTest extends TestCase
     {
         parent::setUp();
 
-        $this->useAgentOAuthKeys();
         $this->travelTo(CarbonImmutable::parse('2026-06-15 12:00:00', 'UTC'));
         $this->scenario = NativeApiScenario::create();
         $this->workspace = $this->scenario->workspace;

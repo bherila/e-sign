@@ -144,8 +144,7 @@ from the database. See [`backups.md`](backups.md).
 
 | Variable | Notes |
 |---|---|
-| `OAUTH_SERVER_ENABLED` | `true` lets people connect agents to one of their workspaces with OAuth ([agent-oauth.md](agent-oauth.md)). Default `false`. Not related to the SSO variables above: those make e-sign a client of an identity provider, this makes it a server for agents. |
-| `PASSPORT_PRIVATE_KEY`, `PASSPORT_PUBLIC_KEY` | **Secret** (the private half). The RSA pair that signs and verifies access tokens, one line each with newlines written as `\n`; generate it as [agent-oauth.md](agent-oauth.md#docker) shows. Required when the server is on: the containers keep no `storage/` between restarts, so `passport:keys` files would not survive. |
+| `PASSPORT_PRIVATE_KEY`, `PASSPORT_PUBLIC_KEY` | **Secret** (the private half). The RSA pair that signs and verifies access tokens, one line each with newlines written as `\n`; generate it as [agent-oauth.md](agent-oauth.md#docker) shows. Setting both is what lets people connect agents to one of their workspaces with OAuth ([agent-oauth.md](agent-oauth.md)); unset, the OAuth server answers nothing. Set them here, not as `passport:keys` files: the containers keep no `storage/` between restarts. Not related to the SSO variables above: those make e-sign a client of an identity provider, this makes it a server for agents. |
 
 ### Document sealing — **worker only in principle; every container gets these vars, but only `esign-worker` mounts the files they point at**
 

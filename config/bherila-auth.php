@@ -130,11 +130,14 @@ return [
     // resource is bound to `mcp`, because the clients that omit it are chat clients connecting
     // to the MCP endpoint. Every scope needs a resource, so no unbound token can carry one.
     //
-    // Off unless OAUTH_SERVER_ENABLED=true: issuance needs the Passport signing keys
-    // (docs/deploy-docker.md, docs/deploy-cpanel.md), and service credentials keep working
-    // either way.
+    // On wherever its signing keys are configured (config/passport.php; where each deployment
+    // keeps them is docs/operations/agent-oauth.md), and off, answering nothing, where they are
+    // not. There is no installation-wide switch beyond that: who may connect an agent, and what
+    // it may do, is each workspace's and each person's setting in the database. Service
+    // credentials keep working either way.
     'oauth_server' => AgentOAuthServer::config(Scope::oauthCatalog(), [
-        'enabled' => (bool) env('OAUTH_SERVER_ENABLED', false),
+        'enabled' => (static fn (): bool => (filled(env('PASSPORT_PRIVATE_KEY')) && filled(env('PASSPORT_PUBLIC_KEY')))
+            || (is_file(storage_path('oauth-private.key')) && is_file(storage_path('oauth-public.key'))))(),
         'resources' => [
             'mcp' => [
                 'path' => '/api/v1/mcp',

@@ -39,13 +39,10 @@ final class AgentOAuthTest extends TestCase
     use InteractsWithMcp;
     use RefreshDatabase;
 
-    protected array $envOverrides = ['OAUTH_SERVER_ENABLED' => 'true'];
-
     protected function setUp(): void
     {
         parent::setUp();
 
-        $this->useAgentOAuthKeys();
         Storage::fake('documents');
         $this->travelTo(CarbonImmutable::parse('2026-06-15 12:00:00', 'UTC'));
     }
