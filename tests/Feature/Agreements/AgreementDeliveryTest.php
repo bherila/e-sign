@@ -10,6 +10,7 @@ use App\Domain\Delivery\Mail\MailKind;
 use App\Domain\Delivery\Mail\MailState;
 use App\Domain\Delivery\Mail\Models\OutboundMail;
 use App\Domain\Delivery\Mail\RecipientDeliveryReader;
+use App\Domain\Identity\Credentials\Scope;
 use App\Domain\Identity\Enums\WorkspaceRole;
 use App\Domain\Signing\Envelopes\EnvelopeState;
 use App\Domain\Signing\Envelopes\RecipientState;
@@ -65,6 +66,31 @@ final class AgreementDeliveryTest extends TestCase
             ->assertJsonPath("deliveries.{$buyer->public_id}.bounce.message", '550 5.1.1 user unknown')
             ->assertJsonPath("deliveries.{$buyer->public_id}.needs_attention", true)
             ->assertJsonPath("deliveries.{$buyer->public_id}.resend_url", url($this->url($envelope, "/recipients/{$buyer->public_id}/resend-invitation")));
+    }
+
+    public function test_the_native_api_carries_the_same_delivery_on_each_recipient(): void
+    {
+        [$envelope, $buyer] = $this->invited();
+        $this->bounced($this->invitationTo($buyer), 'hard', '550 5.1.1 user unknown');
+        $seller = $this->recipient($envelope, 'seller');
+
+        $response = $this->getJson(
+            '/api/v1/envelopes/'.$envelope->public_id,
+            NativeApiScenario::headers($this->scenario->credential([Scope::EnvelopesRead])),
+        )->assertOk();
+
+        $recipients = collect($response->json('recipients'))->keyBy('id');
+
+        $this->assertSame(
+            app(RecipientDeliveryReader::class)->forEnvelope($envelope)[$buyer->public_id]->toArray(),
+            $recipients[$buyer->public_id]['delivery'],
+        );
+        $this->assertSame('bounced', $recipients[$buyer->public_id]['delivery']['state']);
+        $this->assertSame('hard', $recipients[$buyer->public_id]['delivery']['bounce']['type']);
+        $this->assertTrue($recipients[$buyer->public_id]['delivery']['needs_attention']);
+
+        // Never sent anything yet: null, not an empty object.
+        $this->assertNull($recipients[$seller->public_id]['delivery']);
     }
 
     public function test_resending_writes_a_new_invitation_with_a_fresh_link_and_audits_the_sender(): void

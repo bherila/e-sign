@@ -1,0 +1,216 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Feature\Integration\Mcp;
+
+use App\Domain\Identity\Credentials\Scope;
+use App\Domain\Integration\Mcp\McpTool;
+use App\Domain\Integration\Mcp\McpToolCatalog;
+use App\Domain\Integration\Native\OpenApiDocument;
+use Bherila\McpLaravelBridge\Capabilities\Effect;
+use Bherila\McpLaravelBridge\Capabilities\RestBinding;
+use Bherila\McpLaravelBridge\OpenApi\SchemaCatalog;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Routing\Route as RoutingRoute;
+use Illuminate\Support\Facades\Route;
+use stdClass;
+use Tests\Support\InteractsWithMcp;
+use Tests\Support\NativeApiScenario;
+use Tests\TestCase;
+
+/**
+ * The tool catalog's contract: what each tool is called, what it accepts, what it returns, and
+ * that every one of those is the REST operation's own.
+ */
+class McpToolCatalogTest extends TestCase
+{
+    use InteractsWithMcp;
+    use RefreshDatabase;
+
+    private const TOOLS = [
+        'whoami' => ['getPrincipal', 'mcp:use'],
+        'list_envelopes' => ['listEnvelopes', 'envelopes:read'],
+        'get_envelope' => ['getEnvelope', 'envelopes:read'],
+        'get_envelope_events' => ['listEnvelopeEvents', 'envelopes:read'],
+        'get_envelope_download_links' => ['getEnvelopeDownloadLinks', 'envelopes:read'],
+        'list_templates' => ['listTemplates', 'templates:read'],
+        'get_template' => ['getTemplate', 'templates:read'],
+        'list_contracts' => ['listContracts', 'contracts:read'],
+        'get_contract' => ['getContract', 'contracts:read'],
+        'get_contract_history' => ['getContractHistory', 'contracts:read'],
+    ];
+
+    public function test_the_catalog_is_these_tools_in_this_order(): void
+    {
+        $catalog = app(McpToolCatalog::class);
+
+        $this->assertSame(array_keys(self::TOOLS), array_keys($catalog->tools()));
+
+        foreach (self::TOOLS as $name => [$operation, $scope]) {
+            $tool = $catalog->tools()[$name];
+
+            $this->assertSame($operation, $tool->operation->id, $name);
+            $this->assertSame([$scope], $tool->operation->requirement->scopes, $name);
+            $this->assertNotNull(Scope::tryFrom($scope), "{$name} requires a scope that does not exist.");
+        }
+    }
+
+    public function test_the_registry_has_no_contract_violations(): void
+    {
+        $this->assertSame([], app(McpToolCatalog::class)->registry()->contractViolations());
+    }
+
+    public function test_every_tool_is_a_read_and_says_so(): void
+    {
+        $catalog = app(McpToolCatalog::class);
+
+        foreach ($catalog->tools() as $name => $tool) {
+            $this->assertSame(Effect::Read, $tool->operation->effect, $name);
+
+            $annotations = $catalog->definition($tool)->annotations;
+
+            $this->assertNotNull($annotations, $name);
+            $this->assertTrue($annotations->readOnlyHint, $name);
+            $this->assertFalse($annotations->openWorldHint, $name);
+            $this->assertNull($annotations->destructiveHint, $name);
+            $this->assertSame($tool->operation->title, $annotations->title, $name);
+        }
+    }
+
+    public function test_every_tool_is_one_documented_get_on_a_route_requiring_its_scope(): void
+    {
+        $documented = OpenApiDocument::operations();
+
+        foreach (app(McpToolCatalog::class)->tools() as $name => $tool) {
+            $rest = $tool->rest();
+
+            $this->assertSame('GET', $rest->method, $name);
+            $this->assertContains('GET /api/v1'.$rest->path, $documented, "{$name} calls an undocumented route.");
+
+            $route = Route::getRoutes()->getByName((string) $rest->routeName);
+            $this->assertInstanceOf(RoutingRoute::class, $route, "{$name} names no route.");
+            $this->assertSame('api/v1'.$rest->path, $route->uri(), $name);
+            $this->assertContains('GET', $route->methods(), $name);
+
+            // A connection-scope tool is gated by the endpoint; every other tool's route
+            // requires exactly the scope the tool is withheld without.
+            $scope = $tool->operation->requirement->scopes[0];
+            if ($scope !== McpToolCatalog::CONNECTION_SCOPE) {
+                $this->assertContains('require-scope:'.$scope, $route->gatherMiddleware(), "{$name} and its route disagree about the scope.");
+            }
+
+            foreach ($tool->embeds as $embed) {
+                $this->assertContains('GET /api/v1'.$embed['path'], $documented, "{$name} embeds an undocumented route.");
+            }
+        }
+    }
+
+    public function test_every_input_is_closed_and_is_a_documented_parameter_of_the_route(): void
+    {
+        $catalog = app(McpToolCatalog::class);
+        $document = OpenApiDocument::toArray();
+
+        foreach ($catalog->tools() as $name => $tool) {
+            $schema = $catalog->definition($tool)->inputSchema;
+
+            $this->assertSame('object', $schema['type'], $name);
+            $this->assertFalse($schema['additionalProperties'], "{$name} accepts arguments it does not declare.");
+
+            $properties = array_keys(self::members($schema['properties'] ?? []));
+            $parameters = array_column($document['paths'][$tool->rest()->path]['get']['parameters'] ?? [], 'in', 'name');
+
+            foreach ($properties as $property) {
+                $this->assertArrayHasKey($property, $parameters, "{$name} takes `{$property}`, which {$tool->operation->id} does not document.");
+                $this->assertNotEmpty(self::members($schema['properties'])[$property]['description'] ?? null, "{$name}.{$property} has no description.");
+            }
+
+            // Every path parameter is a required argument, held to a ULID.
+            foreach ($tool->rest()->pathParameters as $parameter) {
+                $this->assertContains($parameter, $schema['required'] ?? [], "{$name} does not require `{$parameter}`.");
+                $this->assertSame('path', $parameters[$parameter], $name);
+                $this->assertArrayHasKey('pattern', self::members($schema['properties'])[$parameter], $name);
+            }
+        }
+    }
+
+    public function test_every_output_schema_is_the_rest_response_schema(): void
+    {
+        $catalog = app(McpToolCatalog::class);
+        $schemas = app(SchemaCatalog::class);
+
+        foreach ($catalog->tools() as $name => $tool) {
+            $output = $catalog->definition($tool)->outputSchema;
+            $this->assertIsArray($output, "{$name} declares no output schema.");
+
+            if ($tool->embeds === [] && $tool->constants === []) {
+                $this->assertEquals($schemas->forOperation($tool->operation->id), $output, "{$name} does not return {$tool->operation->id}'s response.");
+
+                continue;
+            }
+
+            // A composite result is the REST resource's properties plus exactly its additions.
+            $base = $schemas->forOperation($tool->operation->id);
+            $added = [...array_column($tool->embeds, 'property'), ...array_keys($tool->constants)];
+
+            $this->assertFalse($output['additionalProperties'], $name);
+            $this->assertSame(
+                [...array_keys(self::members($base['properties'])), ...$added],
+                array_keys(self::members($output['properties'])),
+                $name,
+            );
+
+            foreach (self::members($base['properties']) as $property => $schema) {
+                $this->assertEquals($schema, self::members($output['properties'])[$property], "{$name}.{$property}");
+            }
+        }
+    }
+
+    public function test_tools_list_sends_exactly_the_catalog_definitions(): void
+    {
+        $credential = NativeApiScenario::create()->credential([Scope::McpUse, Scope::EnvelopesRead, Scope::TemplatesRead, Scope::ContractsRead]);
+        $catalog = app(McpToolCatalog::class);
+
+        $listed = $this->mcp($credential, 'tools/list')->assertOk()->json('result.tools');
+
+        $this->assertSame(array_keys(self::TOOLS), array_column($listed, 'name'));
+
+        foreach ($listed as $index => $definition) {
+            $expected = json_decode(json_encode($catalog->definition($catalog->tools()[$definition['name']]), JSON_THROW_ON_ERROR), true);
+
+            $this->assertEquals($expected, $definition, $definition['name']);
+        }
+    }
+
+    public function test_the_version_is_a_fingerprint_of_the_definitions(): void
+    {
+        $catalog = app(McpToolCatalog::class);
+
+        $this->assertSame($catalog->version(), (new McpToolCatalog(app(SchemaCatalog::class)))->version());
+        $this->assertMatchesRegularExpression('/^'.preg_quote(McpToolCatalog::VERSION_BASE, '/').'\+[0-9a-f]{12}$/', $catalog->version());
+    }
+
+    public function test_a_tool_must_be_a_get(): void
+    {
+        $operation = app(McpToolCatalog::class)->find('whoami')->operation;
+
+        $this->expectException(\LogicException::class);
+
+        new McpTool($operation->with(rest: new RestBinding('POST', '/me')));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function members(mixed $value): array
+    {
+        if ($value instanceof stdClass) {
+            return array_map(
+                static fn (mixed $member): mixed => $member instanceof stdClass ? get_object_vars($member) : $member,
+                get_object_vars($value),
+            );
+        }
+
+        return (array) $value;
+    }
+}

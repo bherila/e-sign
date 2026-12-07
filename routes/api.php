@@ -8,13 +8,17 @@ use App\Http\Controllers\Api\V1\EnvelopeArtifactController;
 use App\Http\Controllers\Api\V1\EnvelopeController;
 use App\Http\Controllers\Api\V1\EnvelopeEventController;
 use App\Http\Controllers\Api\V1\EnvelopeValueController;
+use App\Http\Controllers\Api\V1\McpController;
 use App\Http\Controllers\Api\V1\MeController;
 use App\Http\Controllers\Api\V1\OpenApiController;
+use App\Http\Controllers\Api\V1\SignedDownloadController;
 use App\Http\Controllers\Api\V1\TemplateController;
 use App\Http\Controllers\Api\V1\UnknownEndpointController;
 use App\Http\Controllers\Api\V1\WebhookEndpointController;
 use App\Http\Middleware\Api\ApiErrorBoundary;
 use App\Http\Middleware\Api\ApiIdempotency;
+use App\Http\Middleware\Api\EnsureMcpEnabled;
+use Bherila\McpLaravelBridge\Http\McpHttpSecurityMiddleware;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -77,6 +81,48 @@ use Illuminate\Support\Facades\Route;
 |
 */
 
+/*
+|--------------------------------------------------------------------------
+| The MCP endpoint (issue #240, docs/api/mcp-v1.md)
+|--------------------------------------------------------------------------
+|
+| An MCP server over the routes below: every tool is one of their GET operations, run
+| in-process with the caller's own credential. Declared before the native API's group so that
+| its own order of middleware holds rather than that group's:
+|
+|   EnsureMcpEnabled           the kill switch, first, so a switched-off endpoint is a 404 like
+|                              any address that does not exist
+|   McpHttpSecurityMiddleware  the bridge's HTTP edge: exact Host, allow-listed browser Origin,
+|                              bounded body, no JSON-RPC batch, private no-store on every
+|                              response including the refusals after it. Outside the error
+|                              boundary so its JSON-RPC refusal keeps its shape
+|   ApiErrorBoundary           so a 401 or 403 below reads like the native API's
+|   service-credential         the same middleware, and so the same failure throttling, as REST
+|   require-scope:mcp:use      admission to the endpoint; each tool also needs its own scope
+|
+| GET and DELETE reach the SDK, which answers 405: the server keeps no session, so there is no
+| stream to open and none to close. OPTIONS is the browser preflight and is answered by the
+| edge alone.
+|
+*/
+
+Route::prefix('v1')
+    ->name('api.v1.mcp')
+    ->group(function (): void {
+        Route::match(['GET', 'POST', 'DELETE'], '/mcp', McpController::class)
+            ->middleware([
+                EnsureMcpEnabled::class,
+                McpHttpSecurityMiddleware::class,
+                ApiErrorBoundary::class,
+                'service-credential',
+                'require-scope:mcp:use',
+            ]);
+
+        Route::options('/mcp', McpController::class)
+            ->middleware([EnsureMcpEnabled::class, McpHttpSecurityMiddleware::class])
+            ->name('.preflight');
+    });
+
 Route::prefix('v1')
     ->name('api.v1.')
     ->middleware([ApiErrorBoundary::class])
@@ -106,6 +152,20 @@ Route::prefix('v1')
             ->whereUlid('upload')
             // A contract with App\Domain\Contracts\Import\ImportedDocuments::CONTENT_ROUTE.
             ->name('contracts.import.uploads.content');
+
+        /*
+         * The bytes behind a link `GET /envelopes/{envelope}/download-links` issued. Outside the
+         * authenticated group for the same reason as the upload PUT above: the link is the
+         * capability, signed, expiring after fifteen minutes, and naming one file of one envelope
+         * (App\Domain\Integration\Native\EnvelopeDownloadLinks). The bytes still stream through
+         * this application and nothing is presigned (docs/BLOB_STORAGE.md rule 1).
+         */
+        Route::get('/downloads/{envelope}/{artifact}', SignedDownloadController::class)
+            ->middleware('signed')
+            ->whereUlid('envelope')
+            ->where('artifact', '[A-Za-z0-9._-]{1,128}')
+            // A contract with App\Domain\Integration\Native\EnvelopeDownloadLinks::ROUTE.
+            ->name('downloads.show');
 
         Route::middleware(['service-credential', ApiIdempotency::class])->group(function (): void {
 
@@ -142,6 +202,12 @@ Route::prefix('v1')
 
                     Route::get('/{envelope}/artifacts', [EnvelopeArtifactController::class, 'index'])
                         ->name('artifacts.index');
+
+                    // Short-lived signed links to the same files, for a caller that must hand a
+                    // download to someone without this credential (an agent, through the MCP
+                    // endpoint). Issued to the credential that could fetch the bytes itself.
+                    Route::get('/{envelope}/download-links', [EnvelopeArtifactController::class, 'links'])
+                        ->name('download-links');
 
                     // The whole evidence export as one archive, under `envelopes:read` like
                     // any other read of the agreement: it contains nothing a caller holding

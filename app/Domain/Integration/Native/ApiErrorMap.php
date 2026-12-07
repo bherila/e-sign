@@ -109,11 +109,11 @@ final class ApiErrorMap
                 ['reason' => $exception->reason] + $exception->details,
             ),
 
-            // A signed upload URL that was altered or has expired. The signature is this route's
-            // credential, so it is answered like any other unusable credential.
+            // A signed upload or download URL that was altered or has expired. The signature is
+            // the route's credential, so it is answered like any other unusable credential.
             $exception instanceof InvalidSignatureException => ApiException::of(
                 ErrorCode::InvalidCredential,
-                'This upload URL is not valid or has expired. Request a new upload.',
+                'This signed URL is not valid or has expired. Request a new one.',
             ),
 
             // The move is illegal from this state no matter who asks: send twice, cancel a

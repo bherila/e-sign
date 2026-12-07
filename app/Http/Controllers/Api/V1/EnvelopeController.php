@@ -59,6 +59,11 @@ class EnvelopeController extends ApiController
                 $request->search(),
                 $request->cursor(),
                 $request->limit(),
+                createdFrom: $request->createdFrom(),
+                createdBefore: $request->createdBefore(),
+                completedFrom: $request->completedFrom(),
+                completedBefore: $request->completedBefore(),
+                recipientEmail: $request->recipientEmail(),
             ),
             EnvelopeSummaryResource::class,
         );

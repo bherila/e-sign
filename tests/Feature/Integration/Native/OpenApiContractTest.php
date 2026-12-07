@@ -19,7 +19,9 @@ use Tests\TestCase;
  * bought, without a generator's habit of emitting schemas nobody reads.
  *
  * The fallback route is excluded. It exists precisely to answer paths the document does not
- * describe, so describing it would be a contradiction.
+ * describe, so describing it would be a contradiction. So is the MCP endpoint: it speaks
+ * JSON-RPC, not REST, and is described in docs/api/mcp-v1.md, whose catalog its own test
+ * keeps current (Tests\Feature\Integration\Mcp\McpCatalogDocumentTest).
  */
 class OpenApiContractTest extends TestCase
 {
@@ -112,7 +114,7 @@ class OpenApiContractTest extends TestCase
 
     /**
      * `METHOD /api/v1/...` for every registered route, minus HEAD (which Laravel adds to
-     * every GET) and minus the fallback.
+     * every GET), the fallback, and the MCP endpoint.
      *
      * @return list<string>
      */
@@ -122,7 +124,7 @@ class OpenApiContractTest extends TestCase
 
         foreach (Route::getRoutes() as $route) {
             /** @var RoutingRoute $route */
-            if ($route->isFallback || ! str_starts_with($route->uri(), 'api/v1')) {
+            if ($route->isFallback || ! str_starts_with($route->uri(), 'api/v1') || $route->uri() === 'api/v1/mcp') {
                 continue;
             }
 
