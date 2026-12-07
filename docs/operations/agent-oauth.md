@@ -101,7 +101,10 @@ php artisan passport:keys
 It writes `storage/oauth-private.key` (`0600`) and `storage/oauth-public.key`, and refuses to
 overwrite an existing pair without `--force`. Leave `PASSPORT_PRIVATE_KEY` and
 `PASSPORT_PUBLIC_KEY` unset so the files are used, and rebuild the configuration cache if the
-account keeps one. The environment-variable form above works here too, if the account prefers to keep every secret in
+account keeps one. The production deploy does this by itself: the first deploy that finds no keys
+generates the pair into the shared `storage/` (`scripts/deploy/verify-candidate.sh`,
+[.github/workflows/README.md](../../.github/workflows/README.md#what-a-deploy-does)). Back the
+two files up with the deployment's other secrets. The environment-variable form above works here too, if the account prefers to keep every secret in
 `.env`.
 
 ### CI
@@ -131,7 +134,10 @@ caller of that workspace ([workspace-settings.md](workspace-settings.md#connecte
 
 To take the whole server down, in an incident say, remove the signing keys from the deployment
 (unset both variables, or move the two `storage/oauth-*.key` files out of `storage/`; keep a copy)
-and rebuild the configuration. Discovery, registration, consent and the token endpoint answer
+and rebuild the configuration. On the production host, also create an empty
+`storage/oauth-keys.off` in the shared `storage/`: otherwise the next deploy finds no keys and
+generates a new pair, which turns the server back on. Delete the marker and put the keys back to
+undo it. Discovery, registration, consent and the token endpoint answer
 `404`, every OAuth access token is refused at once, and the API is back to service credentials
 only. Tokens already issued stay in the database and work again if the same keys are put back
 before they expire (15 minutes for an access token, 30 days for a refresh token).
