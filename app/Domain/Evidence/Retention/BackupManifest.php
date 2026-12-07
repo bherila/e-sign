@@ -266,13 +266,23 @@ final readonly class BackupManifest
      * hand silently stops covering the table somebody added last month, and a manifest that
      * omits a table cannot notice that the table restored empty.
      *
+     * Scoped to the connection's own schema. With no argument, `getTables()` on MySQL and
+     * MariaDB lists every database the account can see (it filters out only the system
+     * schemas), and on SQLite every attached database. The names come back unqualified and are
+     * then counted on this connection, so a table that exists only in a neighbouring database
+     * (another application on the same shared-hosting account, or another parallel test
+     * process's database) either breaks the count with "table doesn't exist" or, when the
+     * name also exists here, is silently listed twice.
+     *
      * @return list<string>
      */
     public function tableNames(): array
     {
+        $schema = $this->db->getSchemaBuilder();
+
         $names = array_map(
             static fn (array $table): string => (string) $table['name'],
-            $this->db->getSchemaBuilder()->getTables(),
+            $schema->getTables($schema->getCurrentSchemaName()),
         );
 
         sort($names, SORT_STRING);
