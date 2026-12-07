@@ -6,6 +6,9 @@
     credential and the server does not have it — only its verifier. So the page says to open
     the link from the invitation again, which is both the correct instruction and the one
     that reveals nothing.
+
+    Nor does it name the agreement: whoever reaches it has shown no session for this
+    envelope, and an envelope identifier alone is not a reason to learn its title.
 --}}
 @php($signingEvent ??= ['type' => 'signing.error', 'code' => 'no_session'])
 @extends('layouts.signing')
@@ -14,7 +17,9 @@
   {{-- reason: {{ $reason }} --}}
   <h1 class="text-2xl font-semibold tracking-tight">Your signing session has ended</h1>
 
-  <p class="mt-2 text-sm text-muted-foreground">{{ $title }}</p>
+  @if ($title ?? null)
+    <p class="mt-2 text-sm text-muted-foreground">{{ $title }}</p>
+  @endif
 
   <p class="mt-6 text-sm">
     Signing sessions do not last indefinitely, and they do not survive being opened on a
