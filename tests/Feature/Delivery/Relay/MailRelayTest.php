@@ -14,6 +14,7 @@ use App\Domain\Delivery\Mail\MailOutbox;
 use App\Domain\Delivery\Mail\MailRecipient;
 use App\Domain\Delivery\Mail\MailState;
 use App\Domain\Delivery\Mail\Models\OutboundMail;
+use App\Domain\Delivery\Mail\OutboundMailSender;
 use App\Domain\Delivery\Relay\DeliveryRelay;
 use App\Domain\Delivery\Webhooks\Jobs\DispatchOutboxEvent;
 use App\Domain\Identity\Models\Workspace;
@@ -23,6 +24,7 @@ use App\Domain\Signing\Models\Envelope;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Queue;
 use Tests\Support\FakeDownloadUrlMinter;
 use Tests\Support\FakeSigningUrlMinter;
@@ -142,6 +144,61 @@ class MailRelayTest extends TestCase
         // B's own release still works.
         $replacement->releaseClaim(30);
         $this->assertNull($mail->refresh()->claimed_at);
+    }
+
+    public function test_a_stalled_worker_that_sends_after_being_replaced_leaves_the_replacements_outcome(): void
+    {
+        $mail = $this->enqueue('avery@counterparty.test');
+        $this->dropQueuedJobs();
+
+        // Worker A claims, then stalls past its lease.
+        $stalled = OutboundMail::query()->findOrFail($mail->getKey());
+        $this->assertTrue($stalled->claimForSending());
+        $this->travel(10)->minutes();
+
+        // Worker B takes over, sends, and the provider reports the delivery.
+        $replacement = OutboundMail::query()->findOrFail($mail->getKey());
+        $this->assertTrue($replacement->claimForSending());
+        $this->assertTrue($replacement->markSentToProvider('smtp', 'replacement@mail.example.test'));
+        $this->assertTrue($replacement->applyFeedbackState(MailState::Delivered));
+
+        // A resumes and its own send succeeds, or fails: neither is recorded over B's.
+        $this->assertFalse($stalled->markSentToProvider('smtp', 'stalled@mail.example.test'));
+        $this->assertFalse($stalled->recordAttemptFailure('smtp', 'Synthetic transport error'));
+
+        $row = $mail->refresh();
+        $this->assertSame(MailState::Delivered, $row->state);
+        $this->assertSame('replacement@mail.example.test', $row->message_id);
+        $this->assertNull($row->last_error);
+        // The stale model now reads what the row holds.
+        $this->assertSame(MailState::Delivered, $stalled->state);
+    }
+
+    public function test_a_stalled_worker_records_no_event_for_an_outcome_it_could_not_settle(): void
+    {
+        $mail = $this->enqueue('avery@counterparty.test');
+        $this->dropQueuedJobs();
+
+        $stalled = OutboundMail::query()->findOrFail($mail->getKey());
+        $this->assertTrue($stalled->claimForSending());
+        $this->travel(10)->minutes();
+
+        Mail::fake();
+        $replacement = OutboundMail::query()->findOrFail($mail->getKey());
+        $this->assertTrue($replacement->claimForSending());
+        $this->app->make(OutboundMailSender::class)->send($replacement);
+
+        $events = fn (): int => DB::table('outbound_mail_events')
+            ->where('outbound_mail_id', $mail->getKey())
+            ->where('event', 'sent_to_provider')
+            ->count();
+        $this->assertSame(1, $events());
+
+        // A resumes and sends: no second hand-over is recorded.
+        $this->app->make(OutboundMailSender::class)->send($stalled);
+
+        $this->assertSame(1, $events());
+        $this->assertSame(MailState::SentToProvider, $mail->refresh()->state);
     }
 
     public function test_a_scheduling_job_queued_by_the_previous_release_still_writes_its_mail(): void

@@ -147,13 +147,65 @@ class OutboundMail extends Model
      * A transport accepted the bytes and named the message. This is the strongest thing the
      * application can say on its own; it is not delivery.
      */
-    public function markSentToProvider(string $mailer, ?string $messageId): void
+    /**
+     * Record the hand-over to the transport. Returns false, writing nothing, when this worker's
+     * claim was taken over meanwhile (see {@see saveUnderClaim()}).
+     */
+    public function markSentToProvider(string $mailer, ?string $messageId): bool
     {
         $this->mailer = $mailer;
         $this->message_id = $messageId;
         $this->last_error = null;
         $this->forgetOneTimeCode();
-        $this->moveTo(MailState::SentToProvider);
+        $this->state = MailState::SentToProvider;
+        $this->state_changed_at = Carbon::now();
+
+        return $this->saveUnderClaim();
+    }
+
+    /**
+     * Save an attempt's outcome only while the row is still `queued` under the claim this
+     * model took.
+     *
+     * A worker that stalled past its lease may resume after the relay's replacement has sent
+     * the message and the provider has reported on it. Written unconditionally, its outcome
+     * would overwrite the replacement's Message-ID, so later feedback could no longer find the
+     * row, and would move a delivered, bounced or complained message back to
+     * `sent_to_provider` or put a stale error on it. Under a claim that is no longer the row's,
+     * nothing is written and the model is reloaded to what the row now holds.
+     *
+     * A model that never took a claim writes as before.
+     */
+    private function saveUnderClaim(): bool
+    {
+        $claim = $this->getRawOriginal('claimed_at');
+
+        if ($claim === null) {
+            $this->save();
+
+            return true;
+        }
+
+        if ($this->usesTimestamps()) {
+            $this->updateTimestamps();
+        }
+
+        $updated = self::query()
+            ->whereKey($this->getKey())
+            ->where('state', MailState::Queued->value)
+            ->where('claimed_at', $claim)
+            ->toBase()
+            ->update($this->getDirty());
+
+        if ($updated !== 1) {
+            $this->refresh();
+
+            return false;
+        }
+
+        $this->syncOriginal();
+
+        return true;
     }
 
     /**
@@ -192,12 +244,13 @@ class OutboundMail extends Model
      *
      * @param  string  $redactedError  Already through MailErrorRedactor.
      */
-    public function recordAttemptFailure(string $mailer, string $redactedError): void
+    public function recordAttemptFailure(string $mailer, string $redactedError): bool
     {
         $this->mailer = $mailer;
         $this->last_error = $redactedError;
         $this->state_changed_at = Carbon::now();
-        $this->save();
+
+        return $this->saveUnderClaim();
     }
 
     /**
