@@ -299,7 +299,7 @@ describe("the document has to be displayed", () => {
       await documentDisplayed();
 
       expect(observed.length).toBeGreaterThan(0);
-      expect(observed[observed.length - 1].isConnected).toBe(true);
+      expect(observed.at(-1)?.isConnected).toBe(true);
     } finally {
       globalThis.ResizeObserver = original;
     }
