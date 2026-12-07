@@ -11,12 +11,14 @@ use App\Models\User;
 /**
  * The workspaces a person may connect an agent to, for the consent screen's picker: every
  * live workspace they are a member of, with their role there, since the role is the most the
- * agent will be able to do.
+ * agent will be able to do, and whether their agent permissions there let them connect one
+ * (App\Domain\Identity\Agents\MemberAgentPermissions). A workspace they may not connect to is
+ * shown, so the person can see why, and cannot be chosen.
  */
 final class AgentWorkspaceChoices
 {
     /**
-     * @return list<array{id: string, name: string, role: string, role_description: string}>
+     * @return list<array{id: string, name: string, role: string, role_description: string, may_connect: bool}>
      */
     public function for(User $person): array
     {
@@ -32,6 +34,7 @@ final class AgentWorkspaceChoices
                 'name' => (string) $membership->workspace?->name,
                 'role' => $membership->role->label(),
                 'role_description' => $membership->role->description(),
+                'may_connect' => $membership->agentPermissions()->mayConnect(),
             ])
             ->values()
             ->all();
@@ -48,6 +51,29 @@ final class AgentWorkspaceChoices
             ->whereMemberOf($person)
             ->where('public_id', $publicId)
             ->first();
+    }
+
+    /** Whether any of the person's workspaces lets them connect an agent. */
+    public function mayConnectAny(User $person): bool
+    {
+        foreach ($this->for($person) as $choice) {
+            if ($choice['may_connect']) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** Whether the person's agent permissions in this workspace let them connect an agent now. */
+    public function mayConnect(User $person, Workspace $workspace): bool
+    {
+        return (bool) WorkspaceMembership::query()
+            ->where('workspace_id', $workspace->getKey())
+            ->where('user_id', $person->getKey())
+            ->first()
+            ?->agentPermissions()
+            ->mayConnect();
     }
 
     /** The person's only workspace, when they have exactly one. */

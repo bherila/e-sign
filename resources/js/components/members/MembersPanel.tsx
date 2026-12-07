@@ -1,8 +1,10 @@
 import { useState } from 'react';
 
+import type { AgentPermissions } from '@/components/agents/agentPermissions';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -20,6 +22,7 @@ export interface MemberRow {
   role: string;
   roleLabel: string;
   isYou: boolean;
+  agentPermissions: AgentPermissions;
 }
 
 export interface InvitationRow {
@@ -35,7 +38,15 @@ export interface MembersState {
   roles: RoleOption[];
   members: MemberRow[];
   invitations: InvitationRow[];
-  urls: { self: string; dashboard: string; invitations: string; member: string; invitation: string; placeholder: string };
+  urls: {
+    self: string;
+    dashboard: string;
+    invitations: string;
+    member: string;
+    memberAgentPermissions: string;
+    invitation: string;
+    placeholder: string;
+  };
 }
 
 export interface MembersPanelProps {
@@ -90,6 +101,54 @@ function formatExpiry(iso: string): string {
   return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
 }
 
+interface AgentCeilingsProps {
+  member: MemberRow;
+  disabled: boolean;
+  onChange: (ceiling: 'connect_ceiling' | 'send_ceiling', next: boolean) => void;
+}
+
+/**
+ * The most a member's agents may do here: whether they may connect agents, and whether those
+ * agents may send, cancel and resend invitations. The member can narrow either for themselves on
+ * the Connected agents page; where they have, it says so, because the box alone would read as
+ * allowed.
+ */
+function AgentCeilings({ member, disabled, onChange }: AgentCeilingsProps) {
+  const permissions = member.agentPermissions;
+  const narrowed = [
+    permissions.connectCeiling && !permissions.connectChoice ? 'connecting' : null,
+    permissions.sendCeiling && !permissions.sendChoice ? 'sending' : null,
+  ].filter((value): value is string => value !== null);
+
+  return (
+    <div className="flex flex-col gap-1 text-sm">
+      <Label className="font-normal">
+        <Checkbox
+          checked={permissions.connectCeiling}
+          disabled={disabled}
+          aria-label={`${member.name} may connect agents`}
+          onCheckedChange={(checked) => onChange('connect_ceiling', checked === true)}
+        />
+        May connect agents
+      </Label>
+      <Label className="font-normal">
+        <Checkbox
+          checked={permissions.sendCeiling}
+          disabled={disabled}
+          aria-label={`Agents may send for ${member.name}`}
+          onCheckedChange={(checked) => onChange('send_ceiling', checked === true)}
+        />
+        Agents may send
+      </Label>
+      {narrowed.length > 0 ? (
+        <span className="text-xs text-muted-foreground">
+          {member.isYou ? 'You turned' : 'They turned'} {narrowed.join(' and ')} off for {member.isYou ? 'yourself' : 'themselves'}.
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * A workspace's members and open invitations, for its owners and administrators.
  *
@@ -110,6 +169,8 @@ export default function MembersPanel({ initial }: MembersPanelProps) {
   const labelFor = (value: string): string => state.roles.find((role) => role.value === value)?.label ?? value;
   const memberUrl = (publicId: string): string => state.urls.member.replace(state.urls.placeholder, publicId);
   const invitationUrl = (publicId: string): string => state.urls.invitation.replace(state.urls.placeholder, publicId);
+  const agentPermissionsUrl = (publicId: string): string =>
+    state.urls.memberAgentPermissions.replace(state.urls.placeholder, publicId);
 
   async function run(action: () => Promise<MembersState>): Promise<void> {
     setBusy(true);
@@ -126,6 +187,20 @@ export default function MembersPanel({ initial }: MembersPanelProps) {
 
   function changeRole(member: MemberRow, role: string): void {
     void run(() => requestJson<MembersState>(memberUrl(member.publicId), 'PATCH', { role }));
+  }
+
+  function changeCeiling(member: MemberRow, ceiling: 'connect_ceiling' | 'send_ceiling', next: boolean): void {
+    if (
+      ceiling === 'connect_ceiling' &&
+      !next &&
+      !window.confirm(
+        `Stop ${member.isYou ? 'yourself' : member.name} connecting agents to ${state.workspace.name}? Every agent they connected here is disconnected now.`,
+      )
+    ) {
+      return;
+    }
+
+    void run(() => requestJson<MembersState>(agentPermissionsUrl(member.publicId), 'PUT', { [ceiling]: next }));
   }
 
   function remove(member: MemberRow): void {
@@ -201,6 +276,7 @@ export default function MembersPanel({ initial }: MembersPanelProps) {
               <TableHead>Name</TableHead>
               <TableHead>Email</TableHead>
               <TableHead>Role</TableHead>
+              <TableHead>Agents</TableHead>
               <TableHead>
                 <span className="sr-only">Actions</span>
               </TableHead>
@@ -237,6 +313,9 @@ export default function MembersPanel({ initial }: MembersPanelProps) {
                           ))}
                       </select>
                     )}
+                  </TableCell>
+                  <TableCell>
+                    <AgentCeilings member={member} disabled={busy || locked} onChange={(ceiling, next) => changeCeiling(member, ceiling, next)} />
                   </TableCell>
                   <TableCell className="text-right">
                     {locked ? null : (

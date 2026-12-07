@@ -230,6 +230,9 @@ class ServiceCredentialIssuer
             'scopes' => array_map(static fn (Scope $scope): string => $scope->value, $granted),
             'expires_at' => $expiry,
             'rotated_from_id' => $rotatedFrom?->getKey(),
+            // The same integration under a new secret: what the Connected agents page allowed it
+            // stays allowed.
+            'mcp_may_send' => (bool) $rotatedFrom?->mcp_may_send,
         ]);
         $credential->save();
         $credential->setRelation('workspace', $workspace);

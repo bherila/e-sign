@@ -58,6 +58,7 @@
         .workspace input { margin-top: .3rem; }
         .workspace span { display: block; }
         .workspace .role { color: #57534e; font-size: .9rem; }
+        .workspace.unavailable { cursor: not-allowed; opacity: .65; }
         @media (prefers-color-scheme: dark) {
             body { background: #111827; color: #e5e7eb; }
             main { background: #1f2937; border-color: #374151; }
@@ -80,6 +81,7 @@
 @inject('consent', 'BWH\Auth\OAuth\Server\OAuthConsentPresenter')
 @inject('agentWorkspaces', 'App\Domain\Identity\OAuth\AgentWorkspaceChoices')
 @php($workspaceChoices = $agentWorkspaces->for($user))
+@php($connectable = array_values(array_filter($workspaceChoices, static fn (array $choice): bool => $choice['may_connect'])))
 <main>
     <h1>{{ $copy('heading', 'Connect :client to :app?') }}</h1>
     <p>{{ $copy('intro', 'This application is requesting access to your :app account.') }}</p>
@@ -131,11 +133,14 @@
             <legend>Workspace</legend>
             <p>The agent can act only in the workspace you choose, and only as far as your role there allows.</p>
             @foreach ($workspaceChoices as $choice)
-                <label class="workspace">
-                    <input type="radio" name="workspace" value="{{ $choice['id'] }}" required @checked(count($workspaceChoices) === 1)>
+                <label class="{{ $choice['may_connect'] ? 'workspace' : 'workspace unavailable' }}">
+                    <input type="radio" name="workspace" value="{{ $choice['id'] }}" required @checked($choice['may_connect'] && count($connectable) === 1) @disabled(! $choice['may_connect'])>
                     <span>
                         <strong>{{ $choice['name'] }}</strong>
                         <span class="role">Your role: {{ $choice['role'] }}. {{ $choice['role_description'] }}</span>
+                        @unless ($choice['may_connect'])
+                            <span class="role">You may not connect agents to this workspace: an owner or administrator has not allowed it for you, or you turned it off on its Connected agents page.</span>
+                        @endunless
                     </span>
                 </label>
             @endforeach
