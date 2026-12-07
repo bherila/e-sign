@@ -209,17 +209,9 @@ final class SigningSessionManager
      */
     public function require(Request $request, Envelope $envelope): SigningSession
     {
-        $token = $request->cookie(SigningCookie::NAME);
+        $session = $this->liveSessionFromCookie($request);
 
-        if (! is_string($token) || ! SigningToken::looksWellFormed($token)) {
-            throw GuestAccessDenied::noSession();
-        }
-
-        $session = SigningSession::query()
-            ->where('session_token_hash', SigningToken::hash($token))
-            ->first();
-
-        if ($session === null || ! $session->isLive()) {
+        if ($session === null) {
             throw GuestAccessDenied::noSession();
         }
 
@@ -228,6 +220,59 @@ final class SigningSessionManager
         // 403, not envelope A's document under envelope B's address.
         if ($session->envelope_id !== $envelope->getKey()) {
             throw GuestAccessDenied::sessionOutOfScope();
+        }
+
+        return $session;
+    }
+
+    /**
+     * The live session this request carries that was started by spending this invitation,
+     * or null.
+     *
+     * The question the original mail link asks when it is followed a second time from the
+     * browser that already pressed Continue. Every one of these has to hold, and any other
+     * cookie — none, an ended or expired session, one for another envelope, one for another
+     * recipient, one started from a different invitation — answers null:
+     *
+     * - the cookie's verifier matches a session that has not ended or expired;
+     * - that session covers the invitation's envelope and the invitation's recipient;
+     * - `signing_sessions.invitation_id` is this invitation. A session started from a newer
+     *   link, or through the compatibility resolver, is not reached through an older one.
+     *
+     * Read-only. It does not slide the expiry the way {@see self::touch()} does: a GET of the
+     * mail link is not activity on the session page, and a scanner that somehow held the
+     * cookie must not be able to keep a session alive by fetching it.
+     */
+    public function resumableFrom(Request $request, RecipientInvitation $invitation): ?SigningSession
+    {
+        $session = $this->liveSessionFromCookie($request);
+
+        if ($session === null
+            || $session->invitation_id === null
+            || (int) $session->invitation_id !== (int) $invitation->getKey()
+            || (int) $session->envelope_id !== (int) $invitation->envelope_id
+            || (int) $session->recipient_id !== (int) $invitation->recipient_id) {
+            return null;
+        }
+
+        return $session;
+    }
+
+    /** The session row the request's cookie names, when it has not ended or expired. */
+    private function liveSessionFromCookie(Request $request): ?SigningSession
+    {
+        $token = $request->cookie(SigningCookie::NAME);
+
+        if (! is_string($token) || ! SigningToken::looksWellFormed($token)) {
+            return null;
+        }
+
+        $session = SigningSession::query()
+            ->where('session_token_hash', SigningToken::hash($token))
+            ->first();
+
+        if ($session === null || ! $session->isLive()) {
+            return null;
         }
 
         return $session;

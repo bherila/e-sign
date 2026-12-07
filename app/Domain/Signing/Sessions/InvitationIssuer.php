@@ -128,15 +128,7 @@ final class InvitationIssuer
      */
     public function resolve(Envelope $envelope, #[SensitiveParameter] string $token): RecipientInvitation
     {
-        if (! SigningToken::looksWellFormed($token)) {
-            throw GuestAccessDenied::unknownInvitation();
-        }
-
-        $invitation = RecipientInvitation::query()
-            ->where('token_hash', SigningToken::hash($token))
-            ->where('envelope_id', $envelope->getKey())
-            ->with('recipient')
-            ->first();
+        $invitation = $this->lookup($envelope, $token);
 
         if ($invitation === null) {
             throw GuestAccessDenied::unknownInvitation();
@@ -149,6 +141,48 @@ final class InvitationIssuer
         }
 
         return $invitation;
+    }
+
+    /**
+     * The invitation a presented token stands for, when the only thing wrong with it is that
+     * it has been spent: consumed, not revoked, and not past its own expiry. Null otherwise.
+     *
+     * This is what lets the original mail link lead back into the session it started
+     * (`SigningLandingController::show()`), and it is deliberately narrower than "any refusal".
+     * A revoked invitation was withdrawn by somebody — a sender, a reissue, the compatibility
+     * resolver — and an expired one has outlived the window the sender granted; neither is a
+     * link its holder should be able to follow anywhere. Read-only: it finds a row and changes
+     * nothing, so it is safe on a GET.
+     */
+    public function findSpent(Envelope $envelope, #[SensitiveParameter] string $token): ?RecipientInvitation
+    {
+        $invitation = $this->lookup($envelope, $token);
+
+        if ($invitation === null
+            || $invitation->refusalReason() !== 'consumed'
+            || $invitation->expires_at->lessThanOrEqualTo(CarbonImmutable::now())) {
+            return null;
+        }
+
+        return $invitation;
+    }
+
+    /**
+     * The row a presented token's verifier matches on this envelope, whatever its state.
+     *
+     * A malformed token never reaches the database.
+     */
+    private function lookup(Envelope $envelope, #[SensitiveParameter] string $token): ?RecipientInvitation
+    {
+        if (! SigningToken::looksWellFormed($token)) {
+            return null;
+        }
+
+        return RecipientInvitation::query()
+            ->where('token_hash', SigningToken::hash($token))
+            ->where('envelope_id', $envelope->getKey())
+            ->with('recipient')
+            ->first();
     }
 
     /**

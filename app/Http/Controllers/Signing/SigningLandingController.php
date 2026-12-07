@@ -45,10 +45,11 @@ use Symfony\Component\HttpFoundation\Response;
  * result of a hover. AGENTS.md states the consequence as a rule: "Signing pages never apply
  * signatures, consume one-shot tokens, or advance recipients on GET."
  *
- * So `show()` reads three rows and renders. It does not consume the invitation, create a
- * session, set a cookie, mail anything, or touch the envelope. Fetching it a thousand times
- * leaves the agreement in exactly the state it started in, which `HarmlessGetTest` asserts
- * by doing precisely that.
+ * So `show()` reads three rows and renders (or, for a spent link followed from the browser
+ * that spent it, redirects to that browser's session). It does not consume the invitation,
+ * create or extend a session, set a cookie, mail anything, or touch the envelope. Fetching
+ * it a thousand times leaves the agreement in exactly the state it started in, which
+ * `HarmlessGetTest` asserts by doing precisely that.
  *
  * `start()` is the POST behind the Continue button, and it is where everything happens: the
  * credential is spent, the session row is written, and the cookie is issued. A scanner does
@@ -86,8 +87,11 @@ class SigningLandingController extends Controller
     /**
      * GET /sign/{envelope}/{token}.
      *
-     * Renders and nothing else. Every refusal below is a 403 page with the same wording; see
-     * {@see RendersGuestRefusals} for why the page is vaguer than the reason.
+     * Renders, or redirects, and nothing else. Every refusal below is a 403 page with the same
+     * wording; see {@see RendersGuestRefusals} for why the page is vaguer than the reason.
+     *
+     * The one redirect is the way back in from the original mail: see
+     * {@see self::resumeSpentLink()}.
      */
     public function show(Request $request, Envelope $envelope, string $token): Response
     {
@@ -102,10 +106,53 @@ class SigningLandingController extends Controller
             $recipient = $this->recipientOf($invitation);
             $this->assertSignable($envelope, $recipient);
         } catch (GuestAccessDenied $denied) {
-            return $this->refuse($denied, $title);
+            return $this->resumeSpentLink($request, $envelope, $token, $denied)
+                ?? $this->refuse($denied, $title);
         }
 
         return response()->view('signing.landing', $this->landingData($envelope, $recipient, $token, $request));
+    }
+
+    /**
+     * Following the mail link again, from the browser that already pressed Continue on it.
+     *
+     * Pressing Continue spends the invitation, so without this a signer who closes the tab and
+     * clicks the link in their mail again is told the link cannot be used, while the browser
+     * they are holding still has a live session for the same agreement. When the invitation's
+     * only problem is that it was spent, and the request carries the session that spending it
+     * started — same envelope, same recipient, same invitation, still live — the answer is a
+     * redirect to that session's page.
+     *
+     * Why this adds nothing for anybody else:
+     *
+     * - The session page itself is opened by that cookie alone; this only saves the signer
+     *   from having to know its address. Without the matching cookie the outcome is exactly
+     *   today's refusal, and the refusal page does not change.
+     * - Revoked and expired invitations are never resumed ({@see InvitationIssuer::findSpent()}).
+     * - It is a read. Nothing is consumed, no session is started or extended (the expiry does
+     *   not slide here, only on the session page itself), no mail is sent and nothing is
+     *   audited, so "GET is harmless" holds. A mail scanner holds no session cookie and gets
+     *   the refusal.
+     */
+    private function resumeSpentLink(
+        Request $request,
+        Envelope $envelope,
+        string $token,
+        GuestAccessDenied $denied,
+    ): ?Response {
+        if ($denied->reason !== 'invitation_consumed') {
+            return null;
+        }
+
+        $invitation = $this->invitations->findSpent($envelope, $token);
+
+        if ($invitation === null || $this->sessions->resumableFrom($request, $invitation) === null) {
+            return null;
+        }
+
+        // 303 rather than 302: "see the session page instead", a plain GET, and nothing about
+        // this response is a cacheable statement about the link.
+        return redirect()->route('signing.session.show', ['envelope' => $envelope->public_id], 303);
     }
 
     /**
