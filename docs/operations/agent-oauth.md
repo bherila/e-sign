@@ -55,6 +55,12 @@ and the compatibility facade whether the OAuth server is on or off.
   `access_tokens_revoked`). While send is off their agents cannot cancel or resend over MCP
   or REST (`agent_send_disabled`), and asking to send records a send request for a person to
   approve in the app ([send requests](workspace-settings.md#send-requests)).
+- **Ended by the identity provider, under provider identity enforcement.** In SSO mode with
+  enforcement on, every code and token is stamped at consent with the person's provider subject,
+  credential generation and recovery epoch, and a disable, deletion, credential reset, restore or
+  grant removal at the provider ends the connection: reads within at most 60 seconds, writes and
+  refreshes at once. An unreachable provider fails closed with a retryable `503`
+  ([provider-identity.md](provider-identity.md#agent-oauth-tokens)).
 - **Audited as the person.** A write records the person as the actor and the client's id and name
   as `oauth_client`.
 - **Short-lived.** Access tokens last 15 minutes; refresh tokens 30 days and are rotated on use.

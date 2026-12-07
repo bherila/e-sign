@@ -15,6 +15,7 @@ use App\Domain\Integration\Mcp\ToolCallGrant;
 use App\Models\User;
 use BWH\Auth\OAuth\Server\OAuthProtectedResource;
 use BWH\Auth\OAuth\Server\OAuthResourceIndicator;
+use BWH\Auth\OAuth\Server\ProviderIdentityTokens;
 use Closure;
 use Illuminate\Contracts\Auth\Factory as AuthFactory;
 use Illuminate\Http\JsonResponse;
@@ -48,7 +49,16 @@ use Symfony\Component\HttpFoundation\Response;
  *     client sends, then or now, can name another workspace;
  *  4. the person's agent permissions there still let them connect agents
  *     (App\Domain\Identity\Agents\MemberAgentPermissions). Turning that off revokes their
- *     tokens as well; this check is what holds if anything were missed.
+ *     tokens as well; this check is what holds if anything were missed;
+ *  5. on a **write** to the REST API (any method but GET, HEAD or OPTIONS, including the
+ *     in-process REST call an MCP write tool makes), the identity provider is asked afresh
+ *     whether the person, at the generation and recovery epoch the token was stamped with, is
+ *     still active ({@see ProviderIdentityTokens::verifyUser()} with `fresh: true`), as the
+ *     browser session middleware does for a session's writes. A read relies on Passport's
+ *     revocation check in step 1, which the auth package answers from the shared observation
+ *     of the provider (fresh for under 60 seconds). Inert unless provider identity enforcement
+ *     is on; an unavailable provider is the package's retryable 503
+ *     (docs/operations/provider-identity.md).
  *
  * What it may do is the token's scopes that the person's role in that workspace allows today
  * ({@see AgentScopeCeiling}), worked out here on every call, so a role change or a removal
@@ -73,6 +83,7 @@ class AuthenticateApiCaller
         private readonly AuthFactory $auth,
         private readonly ToolCallGrant $toolCall,
         private readonly AgentConnections $connections,
+        private readonly ProviderIdentityTokens $providerTokens,
     ) {}
 
     public function handle(Request $request, Closure $next): Response
@@ -105,6 +116,10 @@ class AuthenticateApiCaller
             $this->connections->recordUse($grant);
         }
 
+        if ($this->isRestWrite($request) && ! $this->providerTokens->verifyUser($grant->person, $grant->tokenId, fresh: true)) {
+            return $this->deny($request, 'provider_identity_ended');
+        }
+
         $request->attributes->set(self::GRANT_ATTRIBUTE, $grant);
         $this->principal->bindAgentGrant($grant);
 
@@ -126,6 +141,21 @@ class AuthenticateApiCaller
 
         return preg_match('/^Bearer\s+(\S+)$/iD', $header, $matches) === 1
             && ! str_starts_with($matches[1], 'esk_');
+    }
+
+    /**
+     * A write to the REST API, while provider identity enforcement is on: what must not wait out
+     * the provider observation's freshness window.
+     *
+     * The MCP endpoint itself is not one: every MCP message is a POST, reads included. Its write
+     * tools run their REST operation in-process (App\Domain\Integration\Mcp\RestToolCaller),
+     * and that request, under the REST resource with the operation's own method, is checked here.
+     */
+    private function isRestWrite(Request $request): bool
+    {
+        return ProviderIdentityTokens::enabled()
+            && ! $request->isMethodSafe()
+            && OAuthResourceIndicator::nameFor(OAuthResourceIndicator::expectedFor($request)) === 'rest';
     }
 
     /** The grant, or the reason it was refused (logged, never returned). */

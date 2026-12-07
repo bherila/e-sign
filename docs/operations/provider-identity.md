@@ -1,9 +1,10 @@
 # Provider identity enforcement
 
-Lets the identity provider end access here. With enforcement on, an administrator's browser
-session ends at the next request once the provider has disabled, deleted or reset that person,
-or removed their grant to this application, instead of lasting until the session expires. The
-mechanism is `bherila/auth-laravel`'s provider session verification (its
+Lets the identity provider end access here. With enforcement on, once the provider has disabled,
+deleted, reset or restored that person, or removed their grant to this application, an
+administrator's browser session ends at its next request, and so does every OAuth access and
+refresh token their agents hold for the REST API (`/api/v1`) and the MCP endpoint
+(`/api/v1/mcp`), instead of lasting until the session or token expires. The mechanism is `bherila/auth-laravel`'s provider session verification (its
 `docs/provider-session-verification.md` and `docs/provider-identity-cutover.md`); this page is
 what it covers in eSign, and how an operator turns it on and locks it.
 
@@ -21,13 +22,62 @@ credential) and the OAuth client settings in `.env`.
 | Where | With enforcement on |
 |---|---|
 | SSO callback (`OAuthLoginController`) | Records the provider credential generation the login was made under (also while off, so turning it on later ends nothing). A login the provider cannot verify (an older provider that reports no generation, or the status client unconfigured) is undone and answered 503 with `Retry-After`, audited as `Provider session unverified` |
-| Every session-authenticated person route (`provider-session` middleware) | Asks the provider at most once per person every five minutes (shared across that person's sessions), and freshly on every write (non-GET). An ended identity is signed out: session invalidated, CSRF token rotated, a redirect to `/login` (or JSON 401 `Your sign-in has ended. Sign in again.`). An unavailable provider answers a retryable 503 and keeps the session |
+| Every session-authenticated person route (`provider-session` middleware) | Asks the provider at most once per person a minute (an answer is fresh for strictly less than 60 seconds and shared across that person's sessions and agent tokens), and freshly on every write (non-GET). An ended identity is signed out: session invalidated, CSRF token rotated, a redirect to `/login` (or JSON 401 `Your sign-in has ended. Sign in again.`). An unavailable provider answers a retryable 503 and keeps the session |
 | Sign-out (`logout` in both modes) | Never checked, so a person can always sign out, even during a provider outage |
 | Local credentials (package password reset/change/confirm, passkeys, two-factor) | Refused for an account bound to the provider (`EsignLocalCredentialPolicy`). Unbound accounts keep theirs |
 | Unbound accounts (standalone local administrators) | Unaffected: they have no provider identity to check |
+| Agent OAuth consent (`/oauth/authorize`) | Issuing a code is a privileged act: the approving session is checked freshly, and the code is stamped with the person's provider subject, the session's login generation and its recovery epoch. A bound person without a verified session is not issued one |
+| Agent OAuth bearer reads (`GET` on `/api/v1`, and every `/api/v1/mcp` message) | The token's stamp is compared with the provider's answer on every request, through the shared observation (see below), so a disable, reset, restore or ungrant ends the token within 60 seconds. A different subject, a missing stamp, or a local binding that changed is refused at once |
+| Agent OAuth bearer writes (any other method on `/api/v1`, including the in-process REST call an MCP write tool makes) | Checked **freshly** on every write, never from the shared observation (`AuthenticateApiCaller` → `ProviderIdentityTokens::verifyUser(..., fresh: true)`), as a session's writes are |
+| Agent OAuth refresh (`POST /oauth/token`, `grant_type=refresh_token`) | Checked freshly. An ended identity gets `invalid_grant`; an unavailable provider a `503` before anything is consumed, so the same refresh token works once the provider answers |
 
 Name and email are refreshed only at sign-in, from the login response; a status check never
 changes them.
+
+### How the provider is asked
+
+One request shape for every credential: `POST /api/reconciliation/identity-status` with one
+subject, authenticated by this application's static OAuth client. The answer is *inactive* (the
+person is disabled or deleted, or has no grant to this client), or *active* with the person's
+current `credential_version` (raised by a credential reset) and, from a provider that keeps one,
+`recovery_epoch` (raised when the provider is restored from a backup). A credential is refused
+when the answer is inactive, or when the generation or epoch it was established under is not
+the current one; a newer generation is never adopted by an older session or token.
+
+The answer is shared by every session and token of the person, in the cache store below, for
+strictly less than 60 seconds. Reads rely on it; writes, refreshes and consent ask again. Outages
+are never cached: once no fresh answer exists, protected work is refused with a retryable `503`
+(`Retry-After: 30`), the session or token is kept, and nothing is revoked.
+
+### Agent OAuth tokens
+
+What is checked, for an agent's access token, in order (`AuthenticateApiCaller`):
+
+1. Passport verifies signature, expiry and revocation; the auth package checks the audience
+   against the route's resource, then the token's provider stamp against the binding and the
+   shared answer (`ResourceAccessTokenRepository`, `ProviderIdentityTokens`).
+2. eSign refuses a disabled local account, a workspace the person has left, a person whose agent
+   permissions no longer allow connecting, and a connection disconnected on the **Connected
+   agents** page (`AgentConnections`). These are local and need no answer from the provider: a
+   disconnected token is refused even during a provider outage.
+3. On a write to the REST API, the provider is asked again, freshly.
+
+An outage reaches an agent as a fail-closed, retryable refusal: `503` with `Retry-After: 30` and
+`error.code` `identity_provider_unavailable` (`details.retryable: true`) on the REST API and the
+MCP endpoint ([native-v1.md](../api/native-v1.md)); the same error inside the tool result when
+an MCP write tool asks afresh; and `503` `temporarily_unavailable` at the token endpoint.
+
+What is **not** enforced, and is deliberately left so:
+
+- **Reads may run on an answer up to 60 seconds old.** A token whose person was ended within the
+  last minute can still read until the shared answer goes stale; it cannot write.
+- **An ungrant is not told apart from a disable.** The provider reports a person with no grant to
+  this client as inactive, and that is all this application sees. Removing a grant therefore ends
+  every session and token of that person here, which is the intent.
+- **With enforcement off** (the default), none of the provider checks above run. Codes and tokens
+  are still stamped when the approving session has a baseline, so turning enforcement on later
+  keeps them; tokens issued with no stamp are refused once it is on, and their agents connect again.
+- **Service credentials** are not a person and are never checked against the provider.
 
 ## Credential inventory
 
@@ -52,7 +102,7 @@ enforcement does to it.
 | Health readiness (`/health/ready`) | A monitor holding `ESIGN_HEALTH_TOKEN` | No | **Not applicable** |
 | Queued jobs (`FinalizeEnvelope`, `ScheduleEnvelopeMail`, `DispatchOutboxEvent`, `DeliverWebhook`, `AttestSealReadiness`) | Nobody: they carry an envelope or row id and finish work a request already decided | No | **Not applicable**: no job acts with a person's authority |
 | Artisan commands (`esign:create-user`, `esign:bootstrap-owner`, service-credential commands) | The operator with shell access | n/a | **Not applicable** |
-| Agent OAuth credentials (Passport authorization codes, access tokens and refresh tokens; `/oauth/*`, and a bearer token on `/api/v1` and `/api/v1/mcp`), wherever the OAuth signing keys are configured ([agent-oauth.md](agent-oauth.md)) | One person, through an agent, in one workspace they chose at consent | Yes: the person who consented | **Covered by the auth package** (`ProviderIdentityTokens`). Every code and token is stamped at consent with the provider subject, credential generation and recovery epoch of the browser session that approved it, and a token minted from a code or refresh token inherits that stamp rather than a fresh one. With enforcement on, a stamp that is missing, names another subject, or no longer matches the provider's answer refuses the credential: an authorization code at exchange, an access token on each request (against the cached provider status, as a session is), a refresh token at renewal against a fresh answer. An unavailable provider is a retryable `503`, and leaves the refresh token unconsumed. Independently of the provider, eSign refuses a disabled local account, a person no longer in the token's workspace, and a disconnected connection (`AuthenticateApiCaller`, `AgentConnections`) |
+| Agent OAuth credentials (Passport authorization codes, access tokens and refresh tokens; `/oauth/*`, and a bearer token on the REST API `/api/v1` and the MCP endpoint `/api/v1/mcp`), wherever the OAuth signing keys are configured ([agent-oauth.md](agent-oauth.md)) | One person, through an agent, in one workspace they chose at consent | Yes: the person who consented | **Covered** by the auth package (`ProviderIdentityTokens`) and eSign (`AuthenticateApiCaller`), see [Agent OAuth tokens](#agent-oauth-tokens). Every code and token is stamped at consent with the provider subject, credential generation and recovery epoch of the browser session that approved it, and a token minted from a code or refresh token inherits that stamp rather than a fresh one. With enforcement on, a stamp that is missing, names another subject, or no longer matches the provider's answer refuses the credential: an authorization code at exchange, an access token on each read (against the shared answer, as a session is) and freshly on each REST write, a refresh token at renewal against a fresh answer. An unavailable provider is a retryable `503`, and leaves the refresh token unconsumed. Independently of the provider, eSign refuses a disabled local account, a person no longer in the token's workspace or no longer allowed to connect agents, and a disconnected connection (`AuthenticateApiCaller`, `AgentConnections`) |
 
 Two things enforcement does not do, and nothing here claims it does:
 
@@ -102,11 +152,14 @@ provider separately and a late, older answer could stand for a newer disable.
    `.env` and rebuild the configuration cache).
 4. **Verify in production**, with a test account at the provider:
    - sign in, use the dashboard and a document page;
-   - disable the account at the provider: within five minutes (at once on any write) the session
+   - disable the account at the provider: within a minute (at once on any write) the session
      is signed out here;
    - re-enable it and reset its password at the provider: the old session is signed out;
    - remove its grant to eSign at the provider: the session is signed out and a new sign-in is
      refused;
+   - if agents are in use, connect a test agent first: after each of the provider changes above,
+     its next write (and, within a minute, its next read) is refused `401`, and its refresh is
+     refused `invalid_grant`;
    - confirm a guest signing link and a service-credential API call still work, and that signing
      out works.
 
@@ -137,7 +190,7 @@ provider separately and a late, older answer could stand for a newer disable.
 
 | Situation | Result |
 |---|---|
-| Provider status endpoint down or slow | Retryable 503 on protected pages and on sign-in; sessions are kept. Not a reason to withdraw |
+| Provider status endpoint down or slow | Retryable 503 on protected pages and on sign-in; sessions are kept. Agent tokens keep reading on a shared answer under 60 seconds old, then get the same 503 (REST: `identity_provider_unavailable`); writes and refreshes get it at once, and no token is revoked or consumed. Not a reason to withdraw |
 | Shared cache store failing | The same 503: an unreadable store never authorizes a request |
 | Cutover recorded, setting off | Enforcement stays on; the deploy check fails |
 | Cutover recorded, OAuth client incomplete | Every protected request and sign-in is 503; the deploy check fails |
@@ -162,11 +215,12 @@ standalone mode), never for an outage:
 | Binding resolver | `app/Domain/Identity/Auth/IdentityBindingResolver.php` |
 | Local-credential policy | `app/Domain/Identity/Auth/EsignLocalCredentialPolicy.php` |
 | Configuration | `config/bherila-auth.php`, `provider_identity` |
-| Tests | `tests/Feature/Auth/ProviderIdentityEnforcementTest.php`, `ProviderIdentityLocalCredentialsTest.php`, `ProviderIdentityCutoverTest.php`, `ProviderSessionRouteCensusTest.php` (fails any `auth` route without `provider-session`), `tests/Unit/Identity/ProviderIdentityEnforcementCensusTest.php` (application code asks `ProviderIdentityEnforcement::enabled()`, never the setting) |
+| Agent OAuth bearer checks | `app/Http/Middleware/AuthenticateApiCaller.php` (fresh check on REST writes); the outage's REST error in `app/Domain/Integration/Native/ApiErrorMap.php` |
+| Tests | `tests/Feature/Integration/OAuth/AgentOAuthProviderIdentityTest.php` (agent tokens: disable, ungrant, local disconnect, reset, restore, outage, fresh writes), `tests/Feature/Auth/ProviderIdentityEnforcementTest.php`, `ProviderIdentityLocalCredentialsTest.php`, `ProviderIdentityCutoverTest.php`, `ProviderSessionRouteCensusTest.php` (fails any `auth` route without `provider-session`), `tests/Unit/Identity/ProviderIdentityEnforcementCensusTest.php` (application code asks `ProviderIdentityEnforcement::enabled()`, never the setting) |
 
 ## Auth package v0.32.2 adoption
 
-The locked client is v0.32.2. Existing cutover, remembered-login and recovery-epoch
+Written for v0.32.2; `composer.lock` now pins v0.32.9, and everything below still applies. Existing cutover, remembered-login and recovery-epoch
 migrations remain required. The additive `2026_11_27_000000_add_recipient_hash_to_two_factor_attempts`
 migration records the destination of newly mailed local challenges; legacy rows
 stay nullable and cannot prove a destination. Apply it through the normal reviewed

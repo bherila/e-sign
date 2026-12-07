@@ -329,6 +329,18 @@ Nothing is written and no review is returned. The page keeps the review it displ
 saving and assent, and offers a reload; the reloaded page shows the current terms and the
 signer reviews them again. A save without the pair fails validation.
 
+A save may also carry `clear`, a list of field ids whose saved value is removed: how the page
+says a signer emptied a box or cleared a signature pad, because `null` is not a value and is
+refused as one. A clear follows every rule a value does (the field is the signer's own and
+writable, the content is not frozen for it, the signer has not signed, the review is current)
+and is refused for a required field with `422`, `error: field_required`, since the acceptance
+would refuse the empty box anyway. Removing a value advances the envelope version and, for a
+material field, the material digest, so another party's page still showing the value is refused
+as stale; the digest omits absent fields, so a cleared field and one never filled hash alike.
+Clearing a field that holds nothing writes nothing and does not advance the version. The
+response's `field_ids` lists cleared fields beside written ones, and the page marks a clear saved
+under the same edit-count rule as a value. A field may not be both set and cleared in one save.
+
 Inputs stay editable while a save is in flight. The page counts edits per field, records the
 count each save sent, and clears a field's unsaved mark only when the acknowledged count is
 still the current one. An acknowledgement of an older value leaves the field unsaved, and

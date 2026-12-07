@@ -55,6 +55,13 @@ use ZipArchive;
  * is the one operation whose size is the sum of every artifact plus the original upload, and
  * the caller streams it. Deleting that file is the caller's job, which is why the path is
  * returned rather than a response.
+ *
+ * For the same reason no member is ever held whole in memory. Each is copied from its storage
+ * stream into a private staging file in fixed-size chunks and hashed as it is copied
+ * ({@see ExportStaging}); only paths, digests and lengths are kept, and the archive reads the
+ * staged files itself when it is closed. Peak memory is therefore a few chunks plus the
+ * manifest, whatever the size of the document set; the temporary disk it needs instead is in
+ * docs/operations/deploy-docker.md ("Evidence export: memory and temporary space").
  */
 final readonly class EvidenceExporter
 {
@@ -94,73 +101,113 @@ final readonly class EvidenceExporter
             );
         }
 
-        $members = [];
+        $staging = ExportStaging::create();
 
-        foreach (ArtifactKind::cases() as $kind) {
-            foreach ($artifacts->filter(static fn (Artifact $artifact): bool => $artifact->kind === $kind) as $artifact) {
-                $members[$this->memberName($kind, $artifact->slot)] = [
-                    'bytes' => $this->store->get($artifact->disk, $artifact->path),
-                    'recorded_sha256' => $artifact->sha256,
-                    'covers' => $this->coversFor($kind, $artifact->slot),
-                ];
+        try {
+            $members = [];
+
+            foreach (ArtifactKind::cases() as $kind) {
+                foreach ($artifacts->filter(static fn (Artifact $artifact): bool => $artifact->kind === $kind) as $artifact) {
+                    $members[$this->memberName($kind, $artifact->slot)] = $this->recorded(
+                        $staging->fromStream($this->store->readStream($artifact->disk, $artifact->path)),
+                        $artifact->sha256,
+                        $this->coversFor($kind, $artifact->slot),
+                    );
+                }
             }
-        }
 
-        foreach ($this->documentRevisions($envelope) as $name => $revision) {
-            $bytes = $this->documents->disk($revision->disk)->get($revision->path);
-
-            if (! is_string($bytes)) {
-                throw new FinalizationException(
-                    'A document revision named by this envelope could not be read, so the export would '
-                    .'be missing a file it claims to contain.',
+            foreach ($this->documentRevisions($envelope) as $name => $revision) {
+                $members[$name] = $this->recorded(
+                    $staging->fromStream($this->revisionStream($revision)),
+                    $revision->sha256,
+                    str_ends_with($name, 'original-upload.pdf')
+                        ? 'The uploaded document exactly as received, never re-rendered or re-sealed.'
+                        : 'The reviewed revision every acceptance is bound to.',
                 );
             }
 
-            $members[$name] = [
-                'bytes' => $bytes,
-                'recorded_sha256' => $revision->sha256,
-                'covers' => str_ends_with($name, 'original-upload.pdf')
-                    ? 'The uploaded document exactly as received, never re-rendered or re-sealed.'
-                    : 'The reviewed revision every acceptance is bound to.',
-            ];
+            $executed = $artifacts->get(ArtifactKind::ExecutedPdf->value.':0');
+            $executed = $executed instanceof Artifact ? $executed : null;
+
+            $certificate = $this->certificateChain($executed);
+
+            if ($certificate['pem'] !== null) {
+                $members['seal-certificate.pem'] = [
+                    'staged' => $staging->fromString($certificate['pem']),
+                    'covers' => 'The service seal certificate, leaf first, followed by any chain configured '
+                        .'above it. This is the certificate the executed PDF was sealed under: it was resolved '
+                        .'by the seal key id the artifact recorded and its SHA-256 fingerprint matches the one '
+                        .'the artifact recorded. It is not a certificate belonging to any signer.',
+                ];
+            } else {
+                $members[self::CERTIFICATE_UNAVAILABLE] = [
+                    'staged' => $staging->fromString($certificate['notice']."\n"),
+                    'covers' => 'Why this export carries no seal certificate file. Nothing was substituted for it.',
+                ];
+            }
+
+            if ($executed !== null && $executed->validation_report !== null) {
+                $members['validation-report.json'] = [
+                    'staged' => $staging->fromString(CanonicalValue::encode($executed->validation_report)),
+                    'covers' => 'What the sealed executed PDF turned out to be when its bytes were read back '
+                        .'before publication. An in-process check, not an independent one.',
+                ];
+            }
+
+            return $this->write($envelope, $members, $executed, $certificate['notice']);
+        } finally {
+            // After write() has closed the archive: the archive reads staged files on close.
+            $staging->cleanUp();
         }
-
-        $executed = $artifacts->get(ArtifactKind::ExecutedPdf->value.':0');
-        $executed = $executed instanceof Artifact ? $executed : null;
-
-        $certificate = $this->certificateChain($executed);
-
-        if ($certificate['pem'] !== null) {
-            $members['seal-certificate.pem'] = [
-                'bytes' => $certificate['pem'],
-                'recorded_sha256' => null,
-                'covers' => 'The service seal certificate, leaf first, followed by any chain configured '
-                    .'above it. This is the certificate the executed PDF was sealed under: it was resolved '
-                    .'by the seal key id the artifact recorded and its SHA-256 fingerprint matches the one '
-                    .'the artifact recorded. It is not a certificate belonging to any signer.',
-            ];
-        } else {
-            $members[self::CERTIFICATE_UNAVAILABLE] = [
-                'bytes' => $certificate['notice']."\n",
-                'recorded_sha256' => null,
-                'covers' => 'Why this export carries no seal certificate file. Nothing was substituted for it.',
-            ];
-        }
-
-        if ($executed !== null && $executed->validation_report !== null) {
-            $members['validation-report.json'] = [
-                'bytes' => CanonicalValue::encode($executed->validation_report),
-                'recorded_sha256' => null,
-                'covers' => 'What the sealed executed PDF turned out to be when its bytes were read back '
-                    .'before publication. An in-process check, not an independent one.',
-            ];
-        }
-
-        return $this->write($envelope, $members, $executed, $certificate['notice']);
     }
 
     /**
-     * @param  array<string, array{bytes: string, recorded_sha256: string|null, covers: string}>  $members
+     * A staged copy of a stored object, refused unless it hashes to the digest its record names.
+     *
+     * Checked as each member is staged, so a mismatch stops the export before anything else is
+     * read, and before an archive exists.
+     *
+     * @return array{staged: StagedMember, covers: string}
+     */
+    private function recorded(StagedMember $staged, string $recordedSha256, string $covers): array
+    {
+        if (! hash_equals($recordedSha256, $staged->sha256)) {
+            throw new FinalizationException(
+                'A file read for the evidence export does not hash to the digest its record names, '
+                .'so the export is refused rather than shipped with a mismatch in it.',
+            );
+        }
+
+        return ['staged' => $staged, 'covers' => $covers];
+    }
+
+    /**
+     * A read stream over a document revision's stored bytes.
+     *
+     * @return resource
+     *
+     * @throws FinalizationException When the object is missing or unreadable.
+     */
+    private function revisionStream(DocumentRevision $revision)
+    {
+        try {
+            $stream = $this->documents->disk($revision->disk)->readStream($revision->path);
+        } catch (Throwable) {
+            $stream = null;
+        }
+
+        if (! is_resource($stream)) {
+            throw new FinalizationException(
+                'A document revision named by this envelope could not be read, so the export would '
+                .'be missing a file it claims to contain.',
+            );
+        }
+
+        return $stream;
+    }
+
+    /**
+     * @param  array<string, array{staged: StagedMember, covers: string}>  $members
      * @param  string|null  $certificateNotice  Why the seal certificate is not bundled, or null when it is.
      */
     private function write(Envelope $envelope, array $members, ?Artifact $executed, ?string $certificateNotice): string
@@ -183,21 +230,16 @@ final readonly class EvidenceExporter
             $entries = [];
 
             foreach ($members as $name => $member) {
-                $digest = hash('sha256', $member['bytes']);
-
-                if ($member['recorded_sha256'] !== null && ! hash_equals($member['recorded_sha256'], $digest)) {
-                    throw new FinalizationException(
-                        'A file read for the evidence export does not hash to the digest its record names, '
-                        .'so the export is refused rather than shipped with a mismatch in it.',
-                    );
+                // The archive reads the staged file when it is closed, in its own buffers: no
+                // member is ever held whole in PHP memory.
+                if (! $zip->addFile($member['staged']->path, $name)) {
+                    throw new FinalizationException('A file could not be added to the evidence export archive.');
                 }
-
-                $zip->addFromString($name, $member['bytes']);
 
                 $entries[] = [
                     'file' => $name,
-                    'sha256' => $digest,
-                    'bytes' => strlen($member['bytes']),
+                    'sha256' => $member['staged']->sha256,
+                    'bytes' => $member['staged']->bytes,
                     'covers' => $member['covers'],
                 ];
             }
@@ -224,6 +266,8 @@ final readonly class EvidenceExporter
                 ],
             ]));
         } catch (Throwable $exception) {
+            // Nothing pending is written: the archive is abandoned, not finished.
+            $zip->unchangeAll();
             $zip->close();
             @unlink($path);
 
@@ -235,7 +279,13 @@ final readonly class EvidenceExporter
                 );
         }
 
-        $zip->close();
+        // Closing is where the staged members are actually read and compressed, so its failure
+        // is the export's failure.
+        if (! $zip->close()) {
+            @unlink($path);
+
+            throw new FinalizationException('The evidence export archive could not be written.');
+        }
 
         return $path;
     }
