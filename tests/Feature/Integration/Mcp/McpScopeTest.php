@@ -94,19 +94,19 @@ class McpScopeTest extends TestCase
             [[Scope::EnvelopesWrite], false, self::DRAFT_TOOLS],
             [[Scope::EnvelopesWrite], true, [...self::DRAFT_TOOLS, ...self::SEND_TOOLS]],
             [[Scope::ContractsWrite], false, self::CONTRACT_WRITE_TOOLS],
-            // The setting adds nothing a credential has no scope for.
+            // The credential's "may send" adds nothing it has no scope for.
             [[Scope::ContractsWrite], true, self::CONTRACT_WRITE_TOOLS],
             [[Scope::TemplatesWrite], true, []],
         ];
 
-        foreach ($cases as [$scopes, $agentsMaySend, $tools]) {
-            $this->scenario->workspace->forceFill(['agents_may_send' => $agentsMaySend])->save();
+        foreach ($cases as [$scopes, $maySend, $tools]) {
             $credential = $this->scenario->credential([Scope::McpUse, ...$scopes]);
+            $credential->credential->forceFill(['mcp_may_send' => $maySend])->save();
 
             $this->assertSame(['whoami', ...$tools], $this->mcpToolNames($credential), implode(', ', array_map(
                 static fn (Scope $scope): string => $scope->value,
                 $scopes,
-            )).($agentsMaySend ? ', agents may send' : ''));
+            )).($maySend ? ', may send' : ''));
         }
     }
 

@@ -11,8 +11,8 @@ use App\Models\User;
 
 /**
  * A verified OAuth access token, as the rest of the application sees it: the person it acts
- * for, the one workspace it is bound to, that person's role there right now, the client
- * holding it, and what it may do.
+ * for, the one workspace it is bound to, that person's role and agent permissions there right
+ * now, the client holding it, and what it may do.
  *
  * Built only by App\Http\Middleware\AuthenticateApiCaller after Passport has verified the
  * token's signature, expiry, revocation and audience, the workspace has been read from the
@@ -23,6 +23,8 @@ final readonly class AgentGrant
 {
     /**
      * @param  list<Scope>  $scopes  The token's scopes that the role also allows ({@see AgentScopeCeiling}).
+     * @param  bool  $maySend  Whether the person's agent permissions let their agents send, cancel and
+     *                         resend invitations (App\Domain\Identity\Agents\MemberAgentPermissions).
      */
     public function __construct(
         public User $person,
@@ -33,6 +35,7 @@ final readonly class AgentGrant
         public string $tokenId,
         public string $resource,
         public array $scopes,
+        public bool $maySend,
     ) {}
 
     public function hasScope(Scope $scope): bool

@@ -29,6 +29,13 @@ enum ErrorCode: string
     /** A valid credential that was not granted the scope this route names. */
     case InsufficientScope = 'insufficient_scope';
 
+    /**
+     * An agent holding a person's OAuth token asked to send, cancel or resend an invitation, and
+     * that person's agent permissions in the workspace do not let their agents send
+     * (App\Http\Middleware\Api\EnsureAgentMaySend). Never returned to a service credential.
+     */
+    case AgentSendDisabled = 'agent_send_disabled';
+
     /* ------------------------------------------------------------------ 404 / 405 */
 
     /**
@@ -133,7 +140,8 @@ enum ErrorCode: string
     {
         return match ($this) {
             self::InvalidCredential => Response::HTTP_UNAUTHORIZED,
-            self::InsufficientScope => Response::HTTP_FORBIDDEN,
+            self::InsufficientScope,
+            self::AgentSendDisabled => Response::HTTP_FORBIDDEN,
             self::NotFound => Response::HTTP_NOT_FOUND,
             self::MethodNotAllowed => Response::HTTP_METHOD_NOT_ALLOWED,
             self::IllegalTransition,

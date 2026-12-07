@@ -556,7 +556,7 @@ Describe the credential this connection uses: the one workspace it belongs to (e
 
 No arguments: send `{}`.
 
-Returns the JSON of `GET /api/v1/me` (OpenAPI `getPrincipal`), with `agents_may_send` (Whether send_envelope is offered to this connection: the workspace setting is on and the credential holds `envelopes:write`) and `limits` (How many tool calls this connection may make, and how many are left).
+Returns the JSON of `GET /api/v1/me` (OpenAPI `getPrincipal`), with `agents_may_send` (Whether send_envelope is offered to this connection: it may send and it holds `envelopes:write`) and `limits` (How many tool calls this connection may make, and how many are left).
 
 ### list_envelopes
 
@@ -729,7 +729,7 @@ Returns the JSON of `PATCH /api/v1/envelopes/{envelope}` (OpenAPI `updateEnvelop
 
 Send a draft for signature: the first recipients in signing order are emailed an invitation at once, and the rest as their turn comes. This reaches people and cannot be taken back, only cancelled; send only what the person asked you to send. Every problem that stops it (a missing email, a required value not filled) comes back at once under `details.problems`. The result is the sent envelope: who it went to, in which order, and each recipient's state. Requires `idempotency_key`: retrying with the same key returns the first result and never sends twice.
 
-Write: destructive; reaches people outside the workspace; retried safely with the same `idempotency_key`. **Send**: offered only while the workspace lets agents send envelopes; otherwise not listed, and a call is refused with `agent_send_disabled`.
+Write: destructive; reaches people outside the workspace; retried safely with the same `idempotency_key`. **Send**: offered only while this connection may send (see "Sending"); otherwise not listed, and a call is refused with `agent_send_disabled`.
 
 | Argument | Type | Required | Meaning |
 |---|---|---|---|
@@ -744,7 +744,7 @@ Returns the JSON of `POST /api/v1/envelopes/{envelope}/send` (OpenAPI `sendEnvel
 
 Withdraw an envelope that is a draft or out for signature. Recipients who were invited are told it was cancelled, with the reason, and their signing links stop working. A completed envelope cannot be cancelled (`illegal_transition`). Requires a reason and `idempotency_key`.
 
-Write: destructive; reaches people outside the workspace; retried safely with the same `idempotency_key`. **Send**: offered only while the workspace lets agents send envelopes; otherwise not listed, and a call is refused with `agent_send_disabled`.
+Write: destructive; reaches people outside the workspace; retried safely with the same `idempotency_key`. **Send**: offered only while this connection may send (see "Sending"); otherwise not listed, and a call is refused with `agent_send_disabled`.
 
 | Argument | Type | Required | Meaning |
 |---|---|---|---|
@@ -760,7 +760,7 @@ Returns the JSON of `POST /api/v1/envelopes/{envelope}/cancel` (OpenAPI `cancelE
 
 Email one recipient a fresh signing link, for an envelope out for signature whose turn it is: a link that was lost or went to spam. The link sent before stops working. Refused within a few minutes of the last invitation or reminder to them (`too_many_requests`, with `details.retry_after_seconds`), and for a recipient who is not being waited on (`conflict`). Take the recipient id from get_envelope (`recipients[].id`).
 
-Write: destructive; reaches people outside the workspace; retried safely with the same `idempotency_key`. **Send**: offered only while the workspace lets agents send envelopes; otherwise not listed, and a call is refused with `agent_send_disabled`.
+Write: destructive; reaches people outside the workspace; retried safely with the same `idempotency_key`. **Send**: offered only while this connection may send (see "Sending"); otherwise not listed, and a call is refused with `agent_send_disabled`.
 
 | Argument | Type | Required | Meaning |
 |---|---|---|---|

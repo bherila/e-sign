@@ -159,7 +159,7 @@ final readonly class McpCatalogDocument
         $line = 'Write: '.implode('; ', $hints).'.';
 
         if ($tool->sends()) {
-            $line .= ' **Send**: offered only while the workspace lets agents send envelopes; otherwise not listed, and a '
+            $line .= ' **Send**: offered only while this connection may send (see "Sending"); otherwise not listed, and a '
                 .'call is refused with `agent_send_disabled`.';
         }
 

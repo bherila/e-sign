@@ -45,11 +45,15 @@ use Symfony\Component\HttpFoundation\Response;
  *     App\Domain\Identity\OAuth\EsignCredentialOwnerPolicy);
  *  3. the workspace recorded on the token's own row when the person consented exists, and the
  *     person is still a member of it. That row is the only source of tenancy — nothing the
- *     client sends, then or now, can name another workspace.
+ *     client sends, then or now, can name another workspace;
+ *  4. the person's agent permissions there still let them connect agents
+ *     (App\Domain\Identity\Agents\MemberAgentPermissions). Turning that off revokes their
+ *     tokens as well; this check is what holds if anything were missed.
  *
  * What it may do is the token's scopes that the person's role in that workspace allows today
  * ({@see AgentScopeCeiling}), worked out here on every call, so a role change or a removal
- * applies to the very next request.
+ * applies to the very next request. Whether its agent may send for the person is read here too,
+ * on every call (App\Http\Middleware\Api\EnsureAgentMaySend, and the MCP send tools).
  *
  * Failures answer 401 in the same flat shape as a bad service credential (rewritten into the
  * native envelope by ApiErrorBoundary), spend the same per-address failure budget
@@ -171,6 +175,12 @@ class AuthenticateApiCaller
             return 'not_a_member';
         }
 
+        $permissions = $membership->agentPermissions();
+
+        if (! $permissions->mayConnect()) {
+            return 'agent_connect_disabled';
+        }
+
         $client = $guard instanceof TokenGuard ? $guard->client() : null;
 
         if (! $client instanceof Client) {
@@ -188,6 +198,7 @@ class AuthenticateApiCaller
             tokenId: $token->oauth_access_token_id,
             resource: $resource,
             scopes: AgentScopeCeiling::effective(is_array($scopes) ? $scopes : [], $membership->role),
+            maySend: $permissions->maySend(),
         );
     }
 

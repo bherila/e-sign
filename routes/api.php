@@ -17,6 +17,7 @@ use App\Http\Controllers\Api\V1\UnknownEndpointController;
 use App\Http\Controllers\Api\V1\WebhookEndpointController;
 use App\Http\Middleware\Api\ApiErrorBoundary;
 use App\Http\Middleware\Api\ApiIdempotency;
+use App\Http\Middleware\Api\EnsureAgentMaySend;
 use App\Http\Middleware\Api\EnsureMcpEnabled;
 use App\Http\Middleware\Api\EnsureWorkspaceMcpEnabled;
 use Bherila\McpLaravelBridge\Http\McpHttpSecurityMiddleware;
@@ -181,7 +182,10 @@ Route::prefix('v1')
             // A contract with App\Domain\Integration\Native\EnvelopeDownloadLinks::ROUTE.
             ->name('downloads.show');
 
-        Route::middleware([ExpectOAuthResource::class.':rest', 'api-caller', ApiIdempotency::class])->group(function (): void {
+        // EnsureAgentMaySend: a person's agent whose agent permissions do not let it send is
+        // refused send, cancel and resend with `403 agent_send_disabled` (issue #249), before the
+        // idempotency store so a refusal is never replayed.
+        Route::middleware([ExpectOAuthResource::class.':rest', 'api-caller', EnsureAgentMaySend::class, ApiIdempotency::class])->group(function (): void {
 
             // No scope. Every credential may ask what it is; requiring a resource scope to
             // answer "which workspace is this" would leave a webhooks-only credential unable

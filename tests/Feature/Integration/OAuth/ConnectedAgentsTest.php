@@ -88,7 +88,8 @@ final class ConnectedAgentsTest extends TestCase
 
         $page->assertJsonPath('viewer.managesAgents', true)
             ->assertJsonPath('mcp.workspaceEnabled', true)
-            ->assertJsonPath('mcp.agentsMaySend', false);
+            ->assertJsonPath('me.permissions.mayConnect', true)
+            ->assertJsonPath('me.permissions.maySend', false);
         $connections = collect($page->json('connections'))->keyBy('person.name');
         $this->assertSame(['Example Auditor', 'Example Sender'], $connections->keys()->all(), 'the one used most recently first');
 

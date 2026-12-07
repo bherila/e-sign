@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Integration\Mcp;
 
-use App\Domain\Identity\Agents\AgentSendSetting;
 use App\Domain\Identity\Credentials\IssuedServiceCredential;
 use App\Domain\Identity\Credentials\Scope;
 use App\Domain\Identity\Enums\WorkspaceRole;
@@ -191,9 +190,10 @@ final class McpLimitsTest extends TestCase
 
     private function credential(): IssuedServiceCredential
     {
-        app(AgentSendSetting::class)->change($this->scenario->workspace, $this->scenario->signing->user, true);
+        $issued = $this->scenario->credential([Scope::McpUse, Scope::EnvelopesRead, Scope::EnvelopesWrite]);
+        $issued->credential->forceFill(['mcp_may_send' => true])->save();
 
-        return $this->scenario->credential([Scope::McpUse, Scope::EnvelopesRead, Scope::EnvelopesWrite]);
+        return $issued;
     }
 
     private function call6th(IssuedServiceCredential|string $credential): TestResponse

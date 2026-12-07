@@ -4,7 +4,8 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Agents;
 
-use App\Domain\Identity\Agents\AgentSendSetting;
+use App\Domain\Identity\Agents\AgentPermissionRefused;
+use App\Domain\Identity\Agents\AgentPermissions;
 use App\Domain\Identity\Agents\McpAccessSetting;
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Credentials\Scope;
@@ -12,6 +13,7 @@ use App\Domain\Identity\Credentials\ServiceCredential;
 use App\Domain\Identity\Credentials\ServiceCredentialIssuer;
 use App\Domain\Identity\Enums\WorkspaceRole;
 use App\Domain\Identity\Models\Workspace;
+use App\Domain\Identity\Models\WorkspaceMembership;
 use App\Domain\Identity\OAuth\AgentConnection;
 use App\Domain\Identity\OAuth\AgentConnections;
 use App\Domain\Identity\OAuth\AgentScopeCeiling;
@@ -19,6 +21,8 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Agents\DisconnectAgentRequest;
 use App\Http\Requests\Agents\RevokeAgentCredentialRequest;
 use App\Http\Requests\Agents\ShowConnectedAgentsRequest;
+use App\Http\Requests\Agents\UpdateAgentCredentialSendRequest;
+use App\Http\Requests\Agents\UpdateOwnAgentPermissionsRequest;
 use App\Models\User;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\JsonResponse;
@@ -31,12 +35,15 @@ use Laravel\Passport\Client;
  *
  * Who sees what:
  *
- * - every member sees their own OAuth connections and may disconnect them;
+ * - every member sees their own OAuth connections and may disconnect them, and sees and sets
+ *   their own agent permissions here ("My agent permissions", issue #249), up to the ceilings
+ *   an owner or administrator set on the members page;
  * - owners and administrators (the `update` permission) see everyone's, may disconnect any of
- *   them, and see and may revoke the service credentials holding `mcp:use`.
+ *   them, and see and may revoke the service credentials holding `mcp:use`, and decide whether
+ *   each of those may send.
  *
- * Every rule is AgentConnections' and ServiceCredentialIssuer's; this resolves the request, calls
- * them, and answers with the page's state. Both actions are audited there.
+ * Every rule is AgentConnections', AgentPermissions' and ServiceCredentialIssuer's; this resolves
+ * the request, calls them, and answers with the page's state. Every action is audited there.
  */
 class ConnectedAgentsController extends Controller
 {
@@ -45,7 +52,7 @@ class ConnectedAgentsController extends Controller
 
     public function __construct(
         private readonly AgentConnections $connections,
-        private readonly AgentSendSetting $agentSend,
+        private readonly AgentPermissions $permissions,
         private readonly McpAccessSetting $mcpAccess,
     ) {}
 
@@ -78,6 +85,24 @@ class ConnectedAgentsController extends Controller
         return response()->json($this->payload($request->workspace(), $request->currentUser(), true));
     }
 
+    public function updateCredentialSend(UpdateAgentCredentialSendRequest $request): JsonResponse
+    {
+        $this->permissions->setCredentialMaySend($request->credential(), $request->currentUser(), $request->maySend());
+
+        return response()->json($this->payload($request->workspace(), $request->currentUser(), true));
+    }
+
+    public function updateOwnPermissions(UpdateOwnAgentPermissionsRequest $request): JsonResponse
+    {
+        try {
+            $this->permissions->setOwnChoices($request->workspace(), $request->currentUser(), $request->mayConnect(), $request->maySend());
+        } catch (AgentPermissionRefused $refusal) {
+            return response()->json(['message' => $refusal->getMessage(), 'code' => $refusal->reason], $refusal->status());
+        }
+
+        return response()->json($this->payload($request->workspace(), $request->currentUser(), $request->managesAgents()));
+    }
+
     /**
      * @return array<string, mixed>
      */
@@ -85,6 +110,11 @@ class ConnectedAgentsController extends Controller
     {
         $key = ['workspace' => $workspace->public_id];
         $roles = $workspace->memberships()->pluck('role', 'user_id');
+        $mine = WorkspaceMembership::query()
+            ->where('workspace_id', $workspace->getKey())
+            ->where('user_id', $viewer->getKey())
+            ->firstOrFail()
+            ->agentPermissions();
 
         return [
             'workspace' => ['publicId' => $workspace->public_id, 'name' => $workspace->name],
@@ -93,8 +123,12 @@ class ConnectedAgentsController extends Controller
                 // The instance switch, then the workspace's own: either off and the endpoint is a 404.
                 'instanceEnabled' => (bool) config('esign.mcp.enabled', false),
                 'workspaceEnabled' => $this->mcpAccess->allows($workspace),
-                'agentsMaySend' => $this->agentSend->allows($workspace),
                 'endpoint' => url('/api/v1/mcp'),
+            ],
+            // "My agent permissions": the ceilings are read-only here (the members page sets them).
+            'me' => [
+                'permissions' => $mine->toArray(),
+                'url' => route('connected-agents.permissions.update', $key),
             ],
             'connections' => array_map(
                 fn (array $row): array => $this->connectionRow($row['connection'], $row['client'], $viewer, $manages, $roles->get($row['connection']->user_id), $key),
@@ -106,6 +140,7 @@ class ConnectedAgentsController extends Controller
             'urls' => [
                 'self' => route('connected-agents.index', $key),
                 'settings' => $manages ? route('workspace-settings.edit', $key) : null,
+                'members' => $manages ? route('members.index', $key) : null,
             ],
         ];
     }
@@ -160,6 +195,9 @@ class ConnectedAgentsController extends Controller
                 'createdAt' => $credential->created_at->toIso8601String(),
                 'lastUsedAt' => $credential->last_used_at?->toIso8601String(),
                 'expiresAt' => $credential->expires_at?->toIso8601String(),
+                // Whether its MCP send tools are offered; its REST access is its scopes'.
+                'maySend' => (bool) $credential->mcp_may_send,
+                'sendUrl' => route('connected-agents.credentials.send.update', [...$key, 'credential' => $credential->prefix]),
                 'revokeUrl' => route('connected-agents.credentials.destroy', [...$key, 'credential' => $credential->prefix]),
             ])
             ->values()
