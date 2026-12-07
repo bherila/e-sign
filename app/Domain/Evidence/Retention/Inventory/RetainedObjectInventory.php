@@ -26,8 +26,9 @@ use stdClass;
  *
  * The expected digest is the one the *referencing* row recorded. An envelope's document is
  * expected to hash to `envelopes.document_sha256`, the digest the envelope was sent with, rather
- * than to whatever its revision row says now; a template version document to the digest its
- * version snapshotted. A reference row that disagrees with its revision therefore fails, as it
+ * than to whatever its revision row says now (for a set of documents, each member to the digest
+ * its member row snapshotted, since `document_sha256` is then the set's digest); a template
+ * version document to the digest its version snapshotted. A reference row that disagrees with its revision therefore fails, as it
  * should: one of the two is not what was signed or published.
  *
  * ## Streaming
@@ -212,15 +213,39 @@ final readonly class RetainedObjectInventory
                 'document_revisions.disk',
                 'document_revisions.path',
                 'workspaces.public_id as workspace_public_id',
-            ]);
+            ])
+            ->selectSub(
+                $this->db->table('envelope_documents as members')
+                    ->selectRaw('count(*)')
+                    ->whereColumn('members.envelope_id', 'envelopes.id'),
+                'member_count',
+            )
+            ->selectSub(
+                $this->db->table('envelope_documents as members')
+                    ->select('members.sha256')
+                    ->whereColumn('members.envelope_id', 'envelopes.id')
+                    ->whereColumn('members.document_revision_id', 'envelopes.document_revision_id')
+                    ->orderBy('members.position')
+                    ->limit(1),
+                'member_sha256',
+            );
 
         foreach ($this->stream($envelopes, 'envelopes.id') as $row) {
+            // With one document, `document_sha256` is that document's digest. With several it is
+            // the set's digest (DocumentSet::digest()), which no single object hashes to: the
+            // revision the envelope row names is then expected to match the digest its member
+            // row snapshotted, and every member is checked on its own below. A row naming a
+            // revision that is not one of its members keeps the set digest, and so fails.
+            $expected = (int) $row->member_count > 1 && $row->member_sha256 !== null
+                ? $row->member_sha256
+                : $row->document_sha256;
+
             yield new RetainedObject(
                 RetainedObjectClass::EnvelopeDocument,
                 sprintf('%s envelope %s', $row->state, $row->public_id),
                 (string) $row->disk,
                 (string) $row->path,
-                self::digest($row->document_sha256),
+                self::digest($expected),
                 workspace: (string) $row->workspace_public_id,
             );
         }

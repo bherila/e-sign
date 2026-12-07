@@ -11,6 +11,7 @@ use App\Domain\Evidence\Retention\Inventory\RetainedObjectClassResult;
 use App\Domain\Evidence\Retention\Inventory\RetainedObjectInventory;
 use App\Domain\Evidence\Retention\Inventory\RetainedObjectVerifier;
 use App\Domain\Evidence\Retention\Inventory\RetentionExemption;
+use App\Domain\Preparation\Documents\DocumentSet;
 use App\Domain\Signing\Models\Envelope;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -68,7 +69,9 @@ class RetainedObjectInventoryTest extends TestCase
         $unmapped = [];
         $revisionReferences = [];
 
-        foreach (Schema::getTables() as $table) {
+        // Only this connection's schema: on MySQL and MariaDB the default lists the tables of
+        // every database the user can see, parallel test databases included.
+        foreach (Schema::getTables(Schema::getCurrentSchemaName()) as $table) {
             foreach (Schema::getColumns($table['name']) as $column) {
                 $name = $table['name'].'.'.$column['name'];
 
@@ -196,6 +199,40 @@ class RetainedObjectInventoryTest extends TestCase
 
         $this->assertSame(1, $result->unreadable);
         $this->assertFalse($result->passed());
+    }
+
+    public function test_a_document_set_envelope_is_checked_member_by_member(): void
+    {
+        Storage::fake('documents');
+
+        // Created the ordinary way: `envelopes.document_sha256` is the set's digest, which no
+        // single object hashes to.
+        $scenario = SigningScenario::create()->bind();
+        $first = $scenario->addDocument("%PDF-1.7\n% synthetic master agreement\n%%EOF\n", 1, 'Synthetic master agreement');
+        $second = $scenario->addDocument("%PDF-1.7\n% synthetic schedule\n%%EOF\n", 1, 'Synthetic schedule A');
+        $set = DocumentSet::of([
+            ['revision_id' => (int) $first->getKey(), 'title' => 'Synthetic master agreement', 'sha256' => $first->sha256, 'page_count' => 1],
+            ['revision_id' => (int) $second->getKey(), 'title' => 'Synthetic schedule A', 'sha256' => $second->sha256, 'page_count' => 1],
+        ]);
+        $envelope = $scenario->sent([
+            'document_revision_id' => $first->getKey(),
+            'document_sha256' => $set->digest(),
+            'additional_document_revision_ids' => [$second->getKey()],
+        ]);
+        $this->assertSame($set->digest(), $envelope->refresh()->document_sha256);
+        $this->assertSame(2, DB::table('envelope_documents')->where('envelope_id', $envelope->getKey())->count());
+
+        $intact = $this->verifyObjects([RetainedObjectClass::EnvelopeDocument])[RetainedObjectClass::EnvelopeDocument->value];
+        $this->assertTrue($intact->passed(), json_encode($intact->findings));
+        // The envelope row's own reference, and each member.
+        $this->assertSame(3, $intact->checked);
+
+        // A member that is not the first still has to come back intact.
+        Storage::disk('documents')->put($second->path, '%PDF-1.7 synthetic substitute');
+
+        $corrupted = $this->verifyObjects([RetainedObjectClass::EnvelopeDocument])[RetainedObjectClass::EnvelopeDocument->value];
+        $this->assertFalse($corrupted->passed());
+        $this->assertSame(1, $corrupted->digestMismatches);
     }
 
     // ---------------------------------------------------------------------------------
