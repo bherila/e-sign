@@ -71,7 +71,9 @@ export function DocumentReview({
   const [attempt, setAttempt] = useState<number>(0);
   const [pageStatus, setPageStatus] = useState<Readonly<Record<number, PageStatus>>>({});
   const [width, setWidth] = useState<number>(0);
-  const container = useRef<HTMLDivElement | null>(null);
+  // State, not a ref: a failed load unmounts the page list and a retry mounts a new one, and the
+  // width must be measured on whichever element is mounted now.
+  const [container, setContainer] = useState<HTMLDivElement | null>(null);
 
   const geometries = useMemo<PageGeometry[]>(() => {
     try {
@@ -85,7 +87,7 @@ export function DocumentReview({
   }, [payload.pages]);
 
   useEffect(() => {
-    const element = container.current;
+    const element = container;
 
     if (element === null) {
       return;
@@ -104,7 +106,7 @@ export function DocumentReview({
     observer.observe(element);
 
     return () => observer.disconnect();
-  }, []);
+  }, [container]);
 
   useEffect(() => {
     let cancelled = false;
@@ -188,7 +190,7 @@ export function DocumentReview({
   }
 
   return (
-    <div ref={container} className="space-y-6">
+    <div ref={setContainer} className="space-y-6">
       {geometries.map((geometry) => (
         <ReviewPage
           key={geometry.page}

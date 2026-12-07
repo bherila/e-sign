@@ -278,6 +278,33 @@ describe("the document has to be displayed", () => {
     expect(signButton()).toBeEnabled();
   });
 
+  it("measures the width of the page list mounted after a retry, not the one the failure removed", async () => {
+    const observed: Element[] = [];
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      observe(element: Element): void {
+        observed.push(element);
+      }
+      unobserve(): void {}
+      disconnect(): void {}
+    } as unknown as typeof ResizeObserver;
+
+    try {
+      loadPdfSet.mockRejectedValueOnce(new Error("network"));
+      render(<SigningPage payload={filled()} />);
+
+      const retry = await screen.findByRole("button", { name: "Retry loading the document" });
+      pdfThatRenders();
+      fireEvent.click(retry);
+      await documentDisplayed();
+
+      expect(observed.length).toBeGreaterThan(0);
+      expect(observed[observed.length - 1].isConnected).toBe(true);
+    } finally {
+      globalThis.ResizeObserver = original;
+    }
+  });
+
   it("disables assent when one page of a multi-page agreement fails to render", async () => {
     pdfThatRenders([2]);
 
