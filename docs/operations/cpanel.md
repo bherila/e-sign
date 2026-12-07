@@ -238,6 +238,13 @@ The pinned shared deployment action writes a one-line PHP file with an unguessab
 vhost runs another PHP version or a `memory_limit` below 1024M. See also the CLI-vs-web split
 that `esign:doctor`'s `web_php_version` check exists to catch.
 
+The evidence export download runs under the **web** SAPI. It streams every member through private
+staging files rather than holding them, so its PHP memory stays around 1–2 MiB over the request's
+baseline whatever the document set weighs; what it does need is temporary disk, about twice the
+export's member total (600–800 MiB for a set at the ceilings), in the account's temporary directory.
+Numbers and their sources: `docs/operations/deploy-docker.md` → "Evidence export: memory and
+temporary space".
+
 ## Process isolation for document reads
 
 Every read of an uploaded PDF — preflight at upload, text extraction for the Firma facade, assembly at
