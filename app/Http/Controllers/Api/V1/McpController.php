@@ -4,13 +4,14 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Domain\Identity\Credentials\CurrentPrincipal;
 use App\Domain\Integration\Mcp\McpServerFactory;
+use App\Domain\Integration\Mcp\McpSessionPrincipal;
 use App\Domain\Integration\Mcp\ToolCallLimits;
 use App\Http\Controllers\Controller;
 use Bherila\McpLaravelBridge\Http\McpHttpPolicy;
 use Bherila\McpLaravelBridge\Http\SdkMiddlewareProfile;
 use Bherila\McpLaravelBridge\Http\StreamableHttpResponder;
-use Bherila\McpLaravelBridge\Mcp\CredentialSessionNamespace;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -32,6 +33,7 @@ class McpController extends Controller
         StreamableHttpResponder $responder,
         McpHttpPolicy $policy,
         ToolCallLimits $limits,
+        CurrentPrincipal $principal,
     ): Response {
         if ($request->isMethod('OPTIONS')) {
             return response()->noContent();
@@ -45,7 +47,7 @@ class McpController extends Controller
             server: $servers->make($request),
             middleware: SdkMiddlewareProfile::forHardenedLaravelEdge(),
             maxBodyBytes: $policy->maxRequestBodyBytes,
-            principal: CredentialSessionNamespace::principal($request),
+            principal: McpSessionPrincipal::of($principal),
         );
 
         // A tool call refused for a limit is a tool error inside a 200, as the specification has
