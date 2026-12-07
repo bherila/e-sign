@@ -78,7 +78,10 @@ class LegacyResolverEvidenceTest extends TestCase
         $cookie = $this->signingCookieValue($verified);
         $saved = $this->asSigner($cookie)->postJson(
             route('signing.session.values', ['envelope' => $envelope->public_id]),
-            ['values' => ['buyer_ack' => true, 'buyer_signature' => SyntheticImages::pngDataUrl()]],
+            [
+                'values' => ['buyer_ack' => true, 'buyer_signature' => SyntheticImages::pngDataUrl()],
+                ...$this->displayedReviewFor($envelope, $cookie),
+            ],
         );
         $saved->assertOk();
 

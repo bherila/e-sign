@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Support;
 
+use App\Domain\Signing\Models\Envelope;
 use App\Domain\Signing\Sessions\IssuedInvitation;
 use App\Domain\Signing\Sessions\OtpFlowCookie;
 use App\Domain\Signing\Sessions\SigningCookie;
@@ -111,7 +112,17 @@ trait InteractsWithSigningSession
      */
     protected function signingPagePayload(GuestSigningScenario $scenario, string $cookie): array
     {
-        $page = $this->asSigner($cookie)->get(GuestSigningScenario::sessionUrl($scenario->envelope));
+        return $this->signingPagePayloadFor($scenario->envelope, $cookie);
+    }
+
+    /**
+     * The payload the signing page renders for an envelope, exactly as the browser receives it.
+     *
+     * @return array<string, mixed>
+     */
+    protected function signingPagePayloadFor(Envelope $envelope, string $cookie): array
+    {
+        $page = $this->asSigner($cookie)->get(GuestSigningScenario::sessionUrl($envelope));
         $page->assertOk();
 
         $matched = preg_match('/data-signing="(.*?)"/s', (string) $page->getContent(), $matches);
@@ -134,8 +145,18 @@ trait InteractsWithSigningSession
      */
     protected function displayedReview(GuestSigningScenario $scenario, string $cookie): array
     {
+        return $this->displayedReviewFor($scenario->envelope, $cookie);
+    }
+
+    /**
+     * The review the signing page displayed for an envelope, as a values save quotes it back.
+     *
+     * @return array{reviewed_material_sha256: string, reviewed_envelope_version: int}
+     */
+    protected function displayedReviewFor(Envelope $envelope, string $cookie): array
+    {
         /** @var array{material_values_sha256: string, envelope_version: int} $reviewed */
-        $reviewed = $this->signingPagePayload($scenario, $cookie)['reviewed'];
+        $reviewed = $this->signingPagePayloadFor($envelope, $cookie)['reviewed'];
 
         return self::reviewFrom($reviewed);
     }
