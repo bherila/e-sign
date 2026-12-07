@@ -351,7 +351,8 @@ two cron lines, `esign:doctor` and `/health/ready`, and then the scenario the Do
   and the scheduled `finalization:resume` sweep re-queues the envelope. Exactly one executed PDF
   must result, downloading with its recorded digest, and `esign:artifacts:verify` must pass.
 - **Not in that job:** step 6's evidence bundle, step 7's *independent* validation (the
-  `validation` and `pades-profile` jobs run pyHanko and DSS on committed artifacts instead), and
+  `validation` and `pades-profile` jobs run pyHanko and DSS on one candidate artifact set
+  sealed by the `seal-candidates` job, digest-verified, and DSS also on the committed specimens), and
   step 8's webhook delivery (covered in-process by `tests/EndToEnd/WebhookReliabilityTest`).
 - **Stand-ins:** nginx for the account's Apache or LiteSpeed vhost, a shell loop for the cron
   daemon, and the worker line ticked every 15 seconds rather than every minute to keep the job

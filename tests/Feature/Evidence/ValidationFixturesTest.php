@@ -29,6 +29,11 @@ use Tests\TestCase;
  * The manifest it writes is the contract with the shell script: one line per
  * artifact, naming the outcome pyHanko must reach and the trust configuration
  * it must reach it under. Nothing in the script decides that from a filename.
+ *
+ * `ESIGN_VALIDATION_FIXTURES_DIR` (an absolute path) sends the artifacts somewhere other
+ * than tests/Fixtures/validation. CI's `seal-candidates` job uses it to seal one candidate
+ * set with the change under test, without touching the committed specimens, and hands
+ * those exact bytes to both validators (scripts/seal-candidates.sh).
  */
 final class ValidationFixturesTest extends TestCase
 {
@@ -66,7 +71,7 @@ final class ValidationFixturesTest extends TestCase
 
     public function test_it_writes_the_independent_validation_artifacts(): void
     {
-        $directory = SealingFixtures::validationPath();
+        $directory = $this->path();
         if (! is_dir($directory)) {
             mkdir($directory, 0o755, true);
         }
@@ -303,7 +308,7 @@ final class ValidationFixturesTest extends TestCase
         // Recorded rather than silently omitted: a missing B-T artifact has to be
         // visible to whoever reads the validation output. Absent when nothing was
         // skipped, which is what the shell script tests for.
-        $skipped = SealingFixtures::validationPath('b-t-skipped.txt');
+        $skipped = $this->path('b-t-skipped.txt');
         if ($notes === []) {
             if (is_file($skipped)) {
                 unlink($skipped);
@@ -336,7 +341,21 @@ final class ValidationFixturesTest extends TestCase
 
     private function write(string $name, string $bytes): void
     {
-        file_put_contents(SealingFixtures::validationPath($name), $bytes);
+        file_put_contents($this->path($name), $bytes);
+    }
+
+    /**
+     * Where the artifacts are written: the committed specimen directory unless
+     * `ESIGN_VALIDATION_FIXTURES_DIR` names another one.
+     */
+    private function path(string $file = ''): string
+    {
+        $directory = getenv('ESIGN_VALIDATION_FIXTURES_DIR');
+        if (! is_string($directory) || $directory === '') {
+            return SealingFixtures::validationPath($file);
+        }
+
+        return rtrim($directory, '/').($file === '' ? '' : '/'.$file);
     }
 
     /**
@@ -362,6 +381,6 @@ final class ValidationFixturesTest extends TestCase
             $lines[] = implode("\t", $row);
         }
 
-        file_put_contents(SealingFixtures::validationPath(self::MANIFEST), implode("\n", $lines)."\n");
+        file_put_contents($this->path(self::MANIFEST), implode("\n", $lines)."\n");
     }
 }

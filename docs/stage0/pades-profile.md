@@ -56,10 +56,14 @@ does not include it. The application runtime is PHP only, unchanged.
 Three properties of the run are worth stating because they are what make the result mean
 something:
 
-1. **It does not reseal.** It reads the committed artifact bytes under
-   `tests/Fixtures/validation/` exactly as they are. `sealing.md` said a DSS pass could be
-   added later "against exactly these bytes"; this is that, literally. Regeneration stays with
-   the pyHanko job, which owns the sealer's freshness.
+1. **It does not reseal.** It reads two sets of bytes exactly as they are. The committed
+   specimens under `tests/Fixtures/validation/` are a regression corpus: `sealing.md` said a
+   DSS pass could be added later "against exactly these bytes", and this is that, literally.
+   The candidate set is sealed once per CI run by the `seal-candidates` job with the change
+   under test and published with a SHA-256 manifest; this job and the pyHanko job each verify
+   every digest (`scripts/seal-candidates.sh verify`) before validating, so both validators
+   judge the same bytes and a green verdict here is about what the candidate sealer emits.
+   The expected verdicts always come from the committed `pades-profile-manifest.tsv`.
 2. **It trusts one anchor per row and nothing else.** The manifest names the trust mode for
    each row — `fixture-only` (`root.test.crt`) or `rotation-target-only` (`root-b.test.crt`) —
    and DSS is given that anchor alone. No OS trust store, no EU trusted list. An artifact may
@@ -283,9 +287,10 @@ check's, and this check does not claim it.
    conformance*, not about eIDAS status.
 5. **Conformance of the *format* is not correctness of the *content*.** No validator checks
    that the sealed PDF says what the parties agreed to.
-6. **Only the committed synthetic artifacts are covered.** A regression in the sealer that
-   produced a *different* artifact shape would be caught by the pyHanko job, which reseals —
-   this job pins the profile of the bytes that are checked in.
+6. **Only synthetic artifacts are covered.** The candidate set is resealed by the change under
+   test on every run, so a sealer regression that changed the profile would fail here as well
+   as in the pyHanko job; the committed set pins the profile of the bytes that are checked in.
+   Neither covers a production document.
 7. **Nothing about rotation as an operation.** §3.1 shows that two artifacts sealed under two
    keys each verify under their own anchor and not the other's. It says nothing about the
    rotation command, key custody, or whether an operator would carry a rotation out correctly;
@@ -299,6 +304,11 @@ scripts/validate-pades-profile.sh
 
 # Force a clean rebuild of the checker first
 scripts/validate-pades-profile.sh --rebuild
+
+# What CI also does: a candidate set sealed by the working tree, verified, then checked
+scripts/seal-candidates.sh generate /tmp/seal-candidates
+scripts/seal-candidates.sh verify /tmp/seal-candidates
+scripts/validate-pades-profile.sh --dir /tmp/seal-candidates --out /tmp/dss-candidates
 
 # What DSS says under its own stock policy, with no edits
 cd tools/dss && mvn -q package && cd ../..
