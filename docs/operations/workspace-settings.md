@@ -127,10 +127,22 @@ It shows the MCP endpoint's address and whether it is switched off (for the inst
 workspace), then:
 
 - **OAuth connections**: each person's agent connected to this workspace, one row per person and
-  client: the client's name, the person and their role, whether it reaches the MCP endpoint or the
-  REST API, its **scopes after the role ceiling** (what it may do now, not what it was granted),
-  when it was connected and when it was last used. A connection is listed while it holds a token
-  that can still call or refresh; one that has lapsed is not.
+  client: the client's name, the person and their role, its **access now**, when it was connected
+  and when it was last used. A connection is listed while it holds a token that can still call or
+  refresh; one that has lapsed is not.
+
+  **Access now** is read from the connection's live tokens, not from the latest one issued. The
+  same client can hold several grants at once, say a REST API grant that may write and, consented
+  later, a narrower MCP grant that may only read; each stays usable until its tokens are revoked
+  or expire. So the page lists every protected resource (**MCP endpoint**, **REST API**) that an
+  unrevoked, unexpired access token or refresh token of the connection is bound to, and for each
+  the scopes those tokens carry together, **after the role ceiling** (what they may do now, not
+  what was granted). A refresh token counts with the scopes of the access token it was issued
+  with, which is the most a renewal can ask for; `passport:purge` keeps that access token's row
+  while the refresh token is live. Should the row be gone anyway, the grant is shown as the most
+  that resource allows the person's role, marked "Not recorded". A grant drops off once its
+  last token can neither call nor renew. Which grant was used or renewed last is activity, not
+  authority: it changes nothing shown here.
 - **Service credentials with MCP access** (owners and administrators only): each usable
   credential holding `mcp:use`, with its label, prefix, scopes, last use and expiry, and a **May
   send** box: whether its MCP send tools are offered ([Agent permissions](#service-credentials)).
@@ -149,14 +161,17 @@ workspace), then:
 | Set whether a credential's MCP send tools are offered | no | yes |
 
 **Disconnect** revokes every authorization code, access token and refresh token that person's
-client holds for this workspace: the agent's next call is `401` and it cannot refresh. A token
-request already under way when you disconnect is refused too, rather than issuing fresh tokens
-just after. The client's registration stays, so connecting it again works and asks for consent again. The same
+client holds for this workspace, for every resource it reaches: its access to the REST API and
+the MCP endpoint ends at once (its next call is `401`) and it cannot refresh. A token request
+already under way when you disconnect is refused too, rather than issuing fresh tokens just
+after. **Download links** the agent was already given are not credentials and are not ended: each
+keeps working until it expires, at most 15 minutes after it was issued
+([mcp-v1.md](../api/mcp-v1.md#download-links)). The confirmation says so. The client's registration stays, so connecting it again works and asks for consent again. The same
 client's connection to the person's other workspaces is untouched.
 
 **Revoke** ends the credential itself, everywhere and at once, the REST API included: a
 credential's scopes are fixed when it is issued, so there is no taking `mcp:use` away from one on
-its own. It cannot be restored; an operator issues a new one
+its own. Download links already issued to it stay valid until they expire, as for a disconnect. It cannot be restored; an operator issues a new one
 ([service-credentials.md](service-credentials.md)) with the scopes wanted.
 
 The page is workspace-scoped on purpose: a connection or credential of another workspace is
@@ -165,5 +180,5 @@ list a person's connections across every workspace and are not used here.
 
 | Action | Actor | Payload |
 |---|---|---|
-| `identity.agent_connection_disconnected` | the person who disconnected it | `workspace`, `connection`, `user_id` (whose it was), `own`, `oauth_client` (`id`, `name`), `resource`, `access_tokens_revoked` |
+| `identity.agent_connection_disconnected` | the person who disconnected it | `workspace`, `connection`, `user_id` (whose it was), `own`, `oauth_client` (`id`, `name`), `resources` (every resource its live tokens reached), `resource` (the latest token's), `access_tokens_revoked` |
 | `identity.service_credential_revoked` | the person who revoked it | as for any revocation, with `reason` "Revoked on the Connected agents page." |
