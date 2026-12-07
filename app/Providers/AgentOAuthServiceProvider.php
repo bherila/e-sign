@@ -15,12 +15,10 @@ use App\Http\Controllers\OAuth\AgentAuthorizationController;
 use BWH\Auth\OAuth\Credentials\CredentialOwnerPolicy;
 use Illuminate\Contracts\Auth\StatefulGuard;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use Laravel\Passport\Bridge\AccessTokenRepository;
 use Laravel\Passport\Bridge\AuthCodeRepository;
 use Laravel\Passport\Bridge\RefreshTokenRepository;
-use Laravel\Passport\Http\Controllers\AuthorizationController;
 use Laravel\Passport\Passport;
 
 /**
@@ -39,25 +37,20 @@ class AgentOAuthServiceProvider extends ServiceProvider
     /** How long a connection lasts without being used before the person must consent again. */
     public const REFRESH_TOKEN_DAYS = 30;
 
-    /** Passport's routes that read the signed-in person from the web session. */
-    private const SESSION_ROUTES = [
-        'passport.authorizations.authorize',
-        'passport.authorizations.approve',
-        'passport.authorizations.deny',
-        'passport.token.refresh',
-    ];
-
     public function register(): void
     {
         // Every grant here is authorization code with PKCE from a browser-capable client. The
         // device grant would only add an unauthenticated endpoint nothing uses.
         Passport::$deviceCodeGrantEnabled = false;
 
+        // routes/oauth.php declares the authorization and token routes itself, so e-sign's consent
+        // step can run after the session starts (see that file).
+        Passport::ignoreRoutes();
+
         $this->app->scoped(OAuthWorkspaceBinding::class);
         $this->app->scoped(ToolCallGrant::class);
 
         $this->app->bind(CredentialOwnerPolicy::class, EsignCredentialOwnerPolicy::class);
-        $this->app->bind(AuthorizationController::class, AgentAuthorizationController::class);
         // Passport hands its controller the session guard contextually; the subclass needs the
         // same guard, or it could not be built.
         $this->app->when(AgentAuthorizationController::class)
@@ -83,14 +76,5 @@ class AgentOAuthServiceProvider extends ServiceProvider
         Passport::authorizationView('oauth.authorize');
         Passport::tokensExpireIn(now()->addMinutes(self::ACCESS_TOKEN_MINUTES));
         Passport::refreshTokensExpireIn(now()->addDays(self::REFRESH_TOKEN_DAYS));
-
-        // Passport's session routes act as the signed-in person, so they check the provider
-        // session like every other `auth` route (tests/Feature/Auth/ProviderSessionRouteCensusTest).
-        // Consenting is acting as that person too, so the consent page is checked as well.
-        $this->app->booted(static function (): void {
-            foreach (self::SESSION_ROUTES as $name) {
-                Route::getRoutes()->getByName($name)?->middleware('provider-session');
-            }
-        });
     }
 }

@@ -158,7 +158,8 @@ stands alone, authenticated by its own `Authorization` header. Send `Mcp-Protoco
 **Origin.** A request with a browser `Origin` that is not in `ESIGN_MCP_ALLOWED_ORIGINS` is
 refused with `403`, as the MCP specification requires of an HTTP server. The list is empty by
 default, so only non-browser clients (which send no `Origin`) are served. The `Host` must be the
-one in `APP_URL`.
+one in `APP_URL`; when `APP_URL` names a port, the same host without the port is accepted too,
+because the production image's nginx passes PHP the host without it.
 
 **Limits.** A request body over `esign.mcp.max_request_bytes` (256 KiB) is refused with `413`, before anything reads it: the check runs ahead of the framework's global middleware, which would otherwise decode and walk a JSON body first, and it measures the body itself when no `Content-Length` was sent.
 Every response is `Cache-Control: no-store, private`.

@@ -10,10 +10,12 @@ use App\Domain\Identity\Audit\AuditEvent;
 use App\Domain\Identity\Credentials\Scope;
 use App\Domain\Identity\Enums\WorkspaceRole;
 use App\Domain\Identity\Services\WorkspaceMembers;
+use App\Http\Middleware\OAuth\PrepareAgentAuthorization;
 use App\Models\User;
 use BWH\Auth\Testing\AssertsAgentOAuthContract;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Laravel\Passport\Passport;
@@ -318,6 +320,36 @@ final class AgentOAuthTest extends TestCase
         [$chosen] = $this->approveAgent($user, $clientId, 'mcp:use envelopes:read', (string) $b->workspace->public_id);
         $chosen->assertRedirect();
         $this->assertSame((int) $b->workspace->getKey(), (int) DB::table('oauth_auth_codes')->value('workspace_id'));
+    }
+
+    public function test_the_consent_step_runs_once_the_session_has_started_and_the_person_is_known(): void
+    {
+        // A test request is already signed in before any middleware runs, so only the route's
+        // own order shows whether the step would see the person in production.
+        $router = app('router');
+
+        foreach (['passport.authorizations.authorize', 'passport.authorizations.approve'] as $name) {
+            $route = $router->getRoutes()->getByName($name);
+            $this->assertNotNull($route, $name);
+            $middleware = array_map(static fn (mixed $entry): string => is_string($entry) ? $entry : '', $router->gatherRouteMiddleware($route));
+
+            $session = array_search(StartSession::class, $middleware, true);
+            $consent = array_search(PrepareAgentAuthorization::class, $middleware, true);
+            $this->assertIsInt($session, $name);
+            $this->assertIsInt($consent, $name);
+            $this->assertGreaterThan($session, $consent, "{$name}: the consent step runs before the session starts");
+
+            $authenticated = array_search('Illuminate\\Auth\\Middleware\\Authenticate:web', $middleware, true);
+            if ($name === 'passport.authorizations.approve') {
+                $this->assertIsInt($authenticated, $name);
+                $this->assertGreaterThan($authenticated, $consent, $name);
+            }
+        }
+
+        // Passport registers none of its own routes: no device grant, no management API.
+        $this->assertNull($router->getRoutes()->getByName('passport.device'));
+        $this->assertNull($router->getRoutes()->getByName('passport.token.refresh'));
+        $this->assertNotNull($router->getRoutes()->getByName('passport.token'));
     }
 
     public function test_a_person_with_no_workspace_or_a_disabled_account_is_not_shown_consent(): void

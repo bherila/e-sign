@@ -1,8 +1,5 @@
 <?php
 
-use App\Http\Middleware\OAuth\PrepareAgentAuthorization;
-use BWH\Auth\OAuth\Server\AgentOAuthServer;
-
 /*
  * Passport, as the agent authorization server (issue #242). The authorization-server profile
  * itself (PKCE, dynamic registration, resource audiences, discovery) is
@@ -13,17 +10,15 @@ return [
     // The consent screen is for a person signed in to the web console.
     'guard' => 'web',
 
-    // On every /oauth/* route Passport registers: the profile's kill switch, PKCE and resource
-    // binding, then e-sign's own step for the consent screen and its approval — who may
-    // connect an agent at all, and the workspace the person picks
-    // (App\Http\Middleware\OAuth\PrepareAgentAuthorization).
-    'middleware' => AgentOAuthServer::passportMiddleware([PrepareAgentAuthorization::class]),
+    // Passport registers no routes of its own here: routes/oauth.php declares the authorization
+    // and token routes with the agent preset's middleware and e-sign's consent step.
+    'middleware' => [],
 
     // The RSA key pair access tokens are signed with. PEM text in the environment (a literal
     // "\n" stands for a newline, so each fits on one line of an env file), or, when these are
     // empty, storage/oauth-private.key and storage/oauth-public.key as written by
-    // `php artisan passport:keys`. Never committed; see docs/deploy-docker.md and
-    // docs/deploy-cpanel.md for where each deployment keeps them.
+    // `php artisan passport:keys`. Never committed; docs/operations/agent-oauth.md says where
+    // each deployment keeps them.
     'private_key' => env('PASSPORT_PRIVATE_KEY'),
 
     'public_key' => env('PASSPORT_PUBLIC_KEY'),
