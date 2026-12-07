@@ -28,6 +28,7 @@ use Illuminate\Support\Str;
  * @property list<string>|null $scopes
  * @property CarbonImmutable $created_at
  * @property CarbonImmutable|null $last_used_at
+ * @property CarbonImmutable|null $disconnected_at Set by a disconnect; cleared only by a fresh consent.
  * @property-read Workspace|null $workspace
  * @property-read User|null $user
  */
@@ -52,6 +53,7 @@ class AgentConnection extends Model
             'scopes' => 'array',
             'created_at' => 'immutable_datetime',
             'last_used_at' => 'immutable_datetime',
+            'disconnected_at' => 'immutable_datetime',
         ];
     }
 

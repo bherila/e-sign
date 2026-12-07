@@ -9,11 +9,13 @@ use App\Domain\Identity\Audit\AuditRecorder;
 use App\Domain\Identity\Models\Workspace;
 use App\Models\User;
 use Carbon\CarbonImmutable;
+use Closure;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Laravel\Passport\Client;
 use Laravel\Passport\Passport;
+use League\OAuth2\Server\Exception\OAuthServerException;
 
 /**
  * The OAuth connections agents hold in a workspace, for the Connected agents page (issue #243,
@@ -25,6 +27,14 @@ use Laravel\Passport\Passport;
  * revoked: exactly what decides whether the agent can still call. The {@see AgentConnection}
  * row only adds what tokens cannot say (when it was made, when it was last used, its latest
  * scopes and audience), and is never read to authorize anything.
+ *
+ * It is also what makes a disconnect stick. A token request that validated its refresh token or
+ * code just before a disconnect would otherwise store fresh tokens just after it, which the
+ * disconnect, having revoked only what existed, would never see. So every token is issued under
+ * this row's lock ({@see self::issueAccessToken()}, {@see self::issueRefreshToken()}), the
+ * disconnect takes the same lock and marks the row `disconnected_at`, and a marked row issues
+ * nothing more until the person consents again: an authorization code still unrevoked under the
+ * lock can only have been issued after the disconnect, which revoked every earlier one.
  *
  * This is deliberately workspace-scoped rather than auth-laravel's own connected-clients view
  * (`ApiCredentialService::connectedClients()`/`disconnectClient()`), which is per person across
@@ -45,30 +55,51 @@ final readonly class AgentConnections
     ) {}
 
     /**
-     * Called as an access token is stored for a person, a client and a workspace
-     * ({@see WorkspaceBoundAccessTokenRepository}): first issue makes the row, later ones (each
-     * refresh) carry the token's scopes and audience forward.
+     * Store an access token for a person, a client and a workspace
+     * ({@see WorkspaceBoundAccessTokenRepository}): `$persist` runs under this connection's lock.
+     * First issue makes the row; later ones carry the token's scopes and audience forward. On a
+     * disconnected connection only a fresh consent issues, and it starts the connection afresh.
      *
      * @param  list<string>  $scopes
+     *
+     * @throws OAuthServerException When the connection was disconnected and this is not a fresh consent.
      */
-    public function recordIssued(int $workspaceId, int|string $userId, string $clientId, ?string $resource, array $scopes): void
+    public function issueAccessToken(int $workspaceId, int|string $userId, string $clientId, ?string $resource, array $scopes, Closure $persist): void
     {
-        $keys = ['workspace_id' => $workspaceId, 'user_id' => (int) $userId, 'client_id' => $clientId];
-        // Written through the query builder, which skips the model's casts.
-        $latest = ['resource' => $resource, 'scopes' => json_encode(array_values($scopes), JSON_THROW_ON_ERROR)];
+        DB::transaction(function () use ($workspaceId, $userId, $clientId, $resource, $scopes, $persist): void {
+            $connection = $this->locked($workspaceId, $userId, $clientId);
+            // Written through the query builder, which skips the model's casts.
+            $latest = ['resource' => $resource, 'scopes' => json_encode(array_values($scopes), JSON_THROW_ON_ERROR)];
 
-        if (AgentConnection::query()->where($keys)->update($latest) > 0) {
-            return;
-        }
+            if ($connection->disconnected_at !== null) {
+                if (! $this->isFreshConsent()) {
+                    throw self::disconnected();
+                }
 
-        // Two token requests for a brand-new connection at once both find no row: the unique
-        // index keeps one, and the other's insert is ignored.
-        AgentConnection::query()->insertOrIgnore([
-            ...$keys,
-            ...$latest,
-            'public_id' => (string) Str::ulid(),
-            'created_at' => Date::now(),
-        ]);
+                $latest += ['disconnected_at' => null, 'created_at' => Date::now(), 'last_used_at' => null];
+            }
+
+            $persist();
+
+            AgentConnection::query()->whereKey($connection->getKey())->update($latest);
+        });
+    }
+
+    /**
+     * Store the refresh token issued with an access token, under the same lock: refused when a
+     * disconnect landed after that access token was stored, so nothing is left to renew with.
+     *
+     * @throws OAuthServerException
+     */
+    public function issueRefreshToken(int $workspaceId, int|string $userId, string $clientId, Closure $persist): void
+    {
+        DB::transaction(function () use ($workspaceId, $userId, $clientId, $persist): void {
+            if ($this->locked($workspaceId, $userId, $clientId)->disconnected_at !== null) {
+                throw self::disconnected();
+            }
+
+            $persist();
+        });
     }
 
     /** An agent just authenticated with this grant: `last_used_at`, at most once a minute. */
@@ -102,6 +133,7 @@ final readonly class AgentConnections
         $connections = AgentConnection::query()
             ->with('user')
             ->where('workspace_id', $workspace->getKey())
+            ->whereNull('disconnected_at')
             ->when($onlyFor !== null, static fn ($query) => $query->where('user_id', $onlyFor?->getKey()))
             ->get()
             ->filter(static fn (AgentConnection $connection): bool => isset($live[self::key($connection->user_id, $connection->client_id)])
@@ -141,6 +173,7 @@ final readonly class AgentConnections
             ->with('user')
             ->where('workspace_id', $workspace->getKey())
             ->where('public_id', $publicId)
+            ->whereNull('disconnected_at')
             ->first();
 
         if (! $connection instanceof AgentConnection) {
@@ -153,19 +186,23 @@ final readonly class AgentConnections
     /**
      * End one connection: every authorization code, access token and refresh token this person's
      * client holds for this workspace is revoked, so the agent's next call is refused and it
-     * cannot renew. The client's registration stays, so the person can connect it again, which
-     * takes their consent again. Audited with who did it, whose it was, and which client.
+     * cannot renew. The row stays, marked `disconnected_at`, so a token request already in flight
+     * issues nothing either. The client's registration stays, so the person can connect it
+     * again, which takes their consent again. Audited with who did it, whose it was, and which client.
      *
      * @return int Access tokens revoked.
      */
     public function disconnect(Workspace $workspace, AgentConnection $connection, User $actor): int
     {
         return DB::transaction(function () use ($workspace, $connection, $actor): int {
+            // The issuing lock: a token request in flight either stored its tokens before this
+            // (revoked below) or finds the mark after it and issues nothing.
+            AgentConnection::query()->whereKey($connection->getKey())->lockForUpdate()->first();
+            AgentConnection::query()->whereKey($connection->getKey())->update(['disconnected_at' => Date::now()]);
+
             $person = $connection->user ?? User::query()->whereKey($connection->user_id)->firstOrFail();
             $clientName = (string) Passport::client()->newQuery()->whereKey($connection->client_id)->value('name');
             $revoked = $this->tokens->revokeForClient($person, $workspace, $connection->client_id);
-
-            AgentConnection::query()->whereKey($connection->getKey())->delete();
 
             $this->audit->record(AuditActor::user($actor), self::DISCONNECTED_ACTION, $workspace, [
                 'workspace' => $workspace->public_id,
@@ -227,6 +264,40 @@ final readonly class AgentConnections
         }
 
         return $live;
+    }
+
+    /** The connection's row, created if this is its first token, locked for this transaction. */
+    private function locked(int $workspaceId, int|string $userId, string $clientId): AgentConnection
+    {
+        $keys = ['workspace_id' => $workspaceId, 'user_id' => (int) $userId, 'client_id' => $clientId];
+
+        // Two token requests for a brand-new connection at once: the unique index keeps one row.
+        AgentConnection::query()->insertOrIgnore([
+            ...$keys,
+            'public_id' => (string) Str::ulid(),
+            'scopes' => json_encode([], JSON_THROW_ON_ERROR),
+            'created_at' => Date::now(),
+        ]);
+
+        return AgentConnection::query()->where($keys)->lockForUpdate()->firstOrFail();
+    }
+
+    /**
+     * This token request exchanges an authorization code that is still unrevoked under the lock.
+     * A disconnect revokes every code the connection holds, so such a code was issued after it,
+     * on a consent the person gave again.
+     */
+    private function isFreshConsent(): bool
+    {
+        $codeId = app(OAuthWorkspaceBinding::class)->authCodeId();
+
+        return $codeId !== null
+            && Passport::authCode()->newQuery()->whereKey($codeId)->where('revoked', false)->exists();
+    }
+
+    private static function disconnected(): OAuthServerException
+    {
+        return OAuthServerException::invalidGrant('This connection was disconnected. Connect the agent again.');
     }
 
     private static function key(mixed $userId, mixed $clientId): string

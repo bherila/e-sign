@@ -22,12 +22,31 @@ class WorkspaceBoundRefreshTokenRepository extends ResourceRefreshTokenRepositor
         bool $hasResourceColumn,
     ): void {
         $workspaceId = app(OAuthWorkspaceBinding::class)->workspaceIdOrFail();
+        $accessToken = $refreshTokenEntity->getAccessToken();
+        $userId = $accessToken->getUserIdentifier();
 
-        parent::persistResourceRefreshToken($refreshTokenEntity, $resource, $hasResourceColumn);
+        $persist = function () use ($refreshTokenEntity, $resource, $hasResourceColumn, $workspaceId): void {
+            parent::persistResourceRefreshToken($refreshTokenEntity, $resource, $hasResourceColumn);
 
-        Passport::refreshToken()->newQuery()
-            ->whereKey($refreshTokenEntity->getIdentifier())
-            ->update(['workspace_id' => $workspaceId]);
+            Passport::refreshToken()->newQuery()
+                ->whereKey($refreshTokenEntity->getIdentifier())
+                ->update(['workspace_id' => $workspaceId]);
+        };
+
+        if ($userId === null || $userId === '') {
+            $persist();
+
+            return;
+        }
+
+        // Under the connection's lock: a disconnect after this request's access token was stored
+        // must not leave it a refresh token to renew with (AgentConnections::issueRefreshToken()).
+        app(AgentConnections::class)->issueRefreshToken(
+            $workspaceId,
+            $userId,
+            (string) $accessToken->getClient()->getIdentifier(),
+            $persist,
+        );
     }
 
     protected function isApplicationRefreshTokenRevoked(string $tokenId): bool

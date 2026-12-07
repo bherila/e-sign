@@ -10,12 +10,19 @@ use App\Domain\Identity\Enums\WorkspaceRole;
 use App\Domain\Identity\Models\Workspace;
 use App\Domain\Identity\OAuth\AgentConnection;
 use App\Domain\Identity\OAuth\AgentConnections;
+use App\Domain\Identity\OAuth\OAuthWorkspaceBinding;
+use App\Domain\Identity\OAuth\WorkspaceBoundRefreshTokenRepository;
 use App\Domain\Identity\Services\WorkspaceMembers;
 use App\Http\Controllers\Agents\ConnectedAgentsController;
 use App\Models\User;
 use Carbon\CarbonImmutable;
+use Closure;
+use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Laravel\Passport\Bridge\RefreshTokenRepository;
 use Laravel\Passport\Passport;
+use League\OAuth2\Server\AuthorizationServer;
+use League\OAuth2\Server\Exception\OAuthServerException;
 use Tests\Support\InteractsWithAgentOAuth;
 use Tests\Support\InteractsWithMcp;
 use Tests\Support\NativeApiScenario;
@@ -178,10 +185,135 @@ final class ConnectedAgentsTest extends TestCase
         $this->assertTrue($event->payload['own']);
         $this->assertSame(['id' => $tokens['client_id'], 'name' => 'Synthetic agent'], $event->payload['oauth_client']);
         $this->assertSame(1, $event->payload['access_tokens_revoked']);
-        $this->assertNull(AgentConnection::query()->first());
+        // The row stays, marked, so a token request already in flight cannot bring it back.
+        $this->assertNotNull($connection->fresh()?->disconnected_at);
+        $this->assertSame([], app(AgentConnections::class)->live($this->workspace));
 
         // Disconnecting again is a 404: there is nothing live to end.
         $this->actingAs($this->sender)->deleteJson($this->url('/connections/'.$connection->public_id))->assertNotFound();
+    }
+
+    public function test_a_disconnect_while_a_renewal_is_in_flight_leaves_the_agent_nothing(): void
+    {
+        $tokens = $this->connectAgent($this->sender, $this->workspace, self::SCOPE);
+        $connection = AgentConnection::query()->sole();
+        $workspace = $this->workspace;
+        $sender = $this->sender;
+
+        // The renewal validates its refresh token, then the person disconnects before the new
+        // tokens are stored: the window between the two that the disconnect cannot see into.
+        $this->app->bind(RefreshTokenRepository::class, static fn ($app): RefreshTokenRepository => new class($app->make(Dispatcher::class), static function () use ($workspace, $connection, $sender): void {
+            app(AgentConnections::class)->disconnect($workspace, $connection, $sender);
+        }) extends WorkspaceBoundRefreshTokenRepository
+        {
+
+            private bool $raced = false;
+
+            public function __construct(Dispatcher $events, private readonly Closure $race)
+            {
+                parent::__construct($events);
+            }
+
+            protected function isApplicationRefreshTokenRevoked(string $tokenId): bool
+            {
+                $revoked = parent::isApplicationRefreshTokenRevoked($tokenId);
+
+                if (! $revoked && ! $this->raced) {
+                    $this->raced = true;
+                    ($this->race)();
+                }
+
+                return $revoked;
+            }
+        });
+        // Rebuilt with it: the server, and the token controller the route keeps from earlier requests.
+        $this->app->forgetInstance(AuthorizationServer::class);
+        foreach (app('router')->getRoutes() as $route) {
+            $route->flushController();
+        }
+
+        $this->app['auth']->forgetGuards();
+        auth()->logout();
+        $this->post('/oauth/token', [
+            'grant_type' => 'refresh_token',
+            'client_id' => $tokens['client_id'],
+            'refresh_token' => $tokens['refresh_token'],
+        ], ['Accept' => 'application/json'])->assertStatus(400)->assertJsonPath('error', 'invalid_grant');
+
+        $this->assertSame(0, Passport::token()->newQuery()->where('workspace_id', $workspace->getKey())->where('revoked', false)->count());
+        $this->assertSame(0, Passport::refreshToken()->newQuery()->where('workspace_id', $workspace->getKey())->where('revoked', false)->count());
+        $this->assertSame([], app(AgentConnections::class)->live($workspace));
+        $this->assertNotNull($connection->fresh()?->disconnected_at);
+    }
+
+    public function test_a_disconnected_connection_issues_nothing_but_to_a_fresh_consent(): void
+    {
+        $tokens = $this->connectAgent($this->sender, $this->workspace, self::SCOPE);
+        $connection = AgentConnection::query()->sole();
+        $spentCode = (string) Passport::authCode()->newQuery()->value('id');
+        app(AgentConnections::class)->disconnect($this->workspace, $connection, $this->sender);
+
+        $connections = app(AgentConnections::class);
+        $binding = app(OAuthWorkspaceBinding::class);
+        $stored = false;
+        $store = static function () use (&$stored): void {
+            $stored = true;
+        };
+        $issue = fn () => $connections->issueAccessToken((int) $this->workspace->getKey(), $this->sender->getKey(), $tokens['client_id'], 'mcp', ['mcp:use'], $store);
+
+        // A renewal, and a code exchange whose code the disconnect revoked: both validated
+        // before the disconnect, both refused after it.
+        $binding->set($this->workspace);
+        $this->assertRefused($issue);
+        $binding->exchangingCode($spentCode);
+        $this->assertRefused($issue);
+        // A refresh token stored after its access token, with the disconnect in between.
+        $this->assertRefused(fn () => $connections->issueRefreshToken((int) $this->workspace->getKey(), $this->sender->getKey(), $tokens['client_id'], $store));
+        $this->assertFalse($stored);
+        $this->assertNotNull($connection->fresh()?->disconnected_at);
+
+        // Consenting again connects it again, as the same connection, made afresh.
+        $this->travel(5)->minutes();
+        $again = $this->connectAgent($this->sender, $this->workspace, self::SCOPE, clientId: $tokens['client_id']);
+        $connection = $connection->fresh();
+        $this->assertNull($connection?->disconnected_at);
+        $this->assertSame(CarbonImmutable::now()->getTimestamp(), $connection?->created_at->getTimestamp());
+        $this->assertCount(1, $connections->live($this->workspace));
+
+        $this->app['auth']->forgetGuards();
+        auth()->logout();
+        $this->mcp('Bearer '.$again['access_token'], 'tools/list')->assertOk();
+    }
+
+    public function test_connections_made_before_the_console_are_found_from_their_refresh_tokens_too(): void
+    {
+        $tokens = $this->connectAgent($this->sender, $this->workspace, self::SCOPE);
+        // The access token has been purged; only its refresh token can still renew.
+        Passport::token()->newQuery()->delete();
+        AgentConnection::query()->delete();
+
+        $migration = require database_path('migrations/2026_12_15_000002_create_agent_connections_table.php');
+        (fn () => $this->backfill())->call($migration);
+
+        $connection = AgentConnection::query()->sole();
+        $this->assertSame((int) $this->workspace->getKey(), $connection->workspace_id);
+        $this->assertSame($this->sender->getKey(), $connection->user_id);
+        $this->assertSame($tokens['client_id'], $connection->client_id);
+        $this->assertNull($connection->disconnected_at);
+    }
+
+    /** @param  Closure(): mixed  $issue */
+    private function assertRefused(Closure $issue): void
+    {
+        try {
+            $issue();
+        } catch (OAuthServerException $refused) {
+            $this->assertSame('invalid_grant', $refused->getErrorType());
+
+            return;
+        }
+
+        $this->fail('A disconnected connection issued a token.');
     }
 
     public function test_only_owners_and_administrators_disconnect_someone_elses_connection(): void

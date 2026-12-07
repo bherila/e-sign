@@ -94,8 +94,9 @@ workspace), then:
 | See and revoke the MCP credentials | no | yes |
 
 **Disconnect** revokes every authorization code, access token and refresh token that person's
-client holds for this workspace: the agent's next call is `401` and it cannot refresh. The
-client's registration stays, so connecting it again works and asks for consent again. The same
+client holds for this workspace: the agent's next call is `401` and it cannot refresh. A token
+request already under way when you disconnect is refused too, rather than issuing fresh tokens
+just after. The client's registration stays, so connecting it again works and asks for consent again. The same
 client's connection to the person's other workspaces is untouched.
 
 **Revoke** ends the credential itself, everywhere and at once, the REST API included: a
