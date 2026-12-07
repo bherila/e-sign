@@ -107,7 +107,7 @@ class SigningLandingController extends Controller
             $this->assertSignable($envelope, $recipient);
         } catch (GuestAccessDenied $denied) {
             return $this->resumeSpentLink($request, $envelope, $token, $denied)
-                ?? $this->refuse($denied, $title);
+                ?? $this->refuse($denied, $title, $this->reverifyUrl($envelope, $token));
         }
 
         return response()->view('signing.landing', $this->landingData($envelope, $recipient, $token, $request));
@@ -211,7 +211,7 @@ class SigningLandingController extends Controller
         } catch (GuestRateLimited $limited) {
             return $this->tooManyAttempts($limited, $title);
         } catch (GuestAccessDenied $denied) {
-            return $this->refuse($denied, $title);
+            return $this->refuse($denied, $title, $this->reverifyUrl($envelope, $token));
         }
 
         // 303, not 302: the browser must follow a POST's redirect with a GET, and the page it
@@ -275,6 +275,15 @@ class SigningLandingController extends Controller
                 error: $rejected->getMessage(),
             ), 422);
         }
+    }
+
+    /**
+     * Where the refusal page's "Send me a code" button posts: the same for every refused
+     * token, so the page still says nothing about which refusal it was.
+     */
+    private function reverifyUrl(Envelope $envelope, string $token): string
+    {
+        return route('signing.reverify.request', ['envelope' => $envelope->public_id, 'token' => $token]);
     }
 
     /**

@@ -234,7 +234,8 @@ class GuestLinkResumeTest extends TestCase
 
     /**
      * The refusal a spent link got before this change: 403, the generic page with no title,
-     * byte-identical to an unknown token's, the reason kept to the view data.
+     * byte-identical to an unknown token's apart from the token in its own "Send me a code"
+     * button, the reason kept to the view data.
      */
     private function assertRefusedAsBefore(
         GuestSigningScenario $scenario,
@@ -251,7 +252,18 @@ class GuestLinkResumeTest extends TestCase
         $this->inAnotherBrowser();
         $unknown = $this->get('/sign/'.$scenario->envelope->public_id.'/'.SigningToken::generate());
 
-        $this->assertSame((string) $unknown->getContent(), (string) $response->getContent());
+        // The one difference is the token in the "Send me a code" form's action, which is the
+        // URL the visitor is already holding.
+        $this->assertSame(
+            self::withoutTokenInAction((string) $unknown->getContent()),
+            self::withoutTokenInAction((string) $response->getContent()),
+        );
+        $response->assertSee('Send me a code');
+    }
+
+    private static function withoutTokenInAction(string $html): string
+    {
+        return (string) preg_replace('#/[A-Za-z0-9_-]{'.SigningToken::ENCODED_LENGTH.'}/code"#', '/{token}/code"', $html);
     }
 
     /**

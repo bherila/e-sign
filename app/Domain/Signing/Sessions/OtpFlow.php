@@ -31,6 +31,17 @@ final readonly class OtpFlow
         public ?int $invitationId,
     ) {}
 
+    /**
+     * The same browser, following a particular invitation link.
+     *
+     * For a caller that learns which invitation the attempt is about only after it has read
+     * the cookie: the spent-link flow looks the link up from the token in its URL.
+     */
+    public function forInvitation(?int $invitationId): self
+    {
+        return new self($this->token, $invitationId);
+    }
+
     /** The digest a challenge stores. Never the token itself. */
     public function bindingHash(KeyedDigest $digest): string
     {
