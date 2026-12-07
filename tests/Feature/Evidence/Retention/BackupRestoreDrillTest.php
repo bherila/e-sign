@@ -155,6 +155,8 @@ class BackupRestoreDrillTest extends TestCase
     public function test_the_restore_drill_verifies_a_matching_restore(): void
     {
         RetentionScenario::finalized();
+        // Factory documents are rows only; a restore that matches has the originals too.
+        RetentionScenario::storeFactoryOriginals();
 
         $path = $this->manifestPath();
         app(BackupManifest::class)->write($path, app(BackupManifest::class)->build());

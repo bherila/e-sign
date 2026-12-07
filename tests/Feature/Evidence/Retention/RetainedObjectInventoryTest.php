@@ -1,0 +1,483 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Feature\Evidence\Retention;
+
+use App\Domain\Evidence\Finalization\Artifacts\ArtifactKind;
+use App\Domain\Evidence\Retention\BackupManifest;
+use App\Domain\Evidence\Retention\Inventory\RetainedObjectClass;
+use App\Domain\Evidence\Retention\Inventory\RetainedObjectClassResult;
+use App\Domain\Evidence\Retention\Inventory\RetainedObjectInventory;
+use App\Domain\Evidence\Retention\Inventory\RetainedObjectVerifier;
+use App\Domain\Evidence\Retention\Inventory\RetentionExemption;
+use App\Domain\Signing\Models\Envelope;
+use Carbon\CarbonImmutable;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Support\FinalizationScenario;
+use Tests\Support\ImportScenario;
+use Tests\Support\RetentionScenario;
+use Tests\Support\SigningScenario;
+use Tests\TestCase;
+
+/**
+ * The restore drill's typed inventory of retained objects: every class of stored object this
+ * application keeps must come back from a restore intact, and only material removed on purpose
+ * may be absent.
+ *
+ * Each test builds a restored instance holding at least one object of every class, removes or
+ * corrupts one, and requires `esign:restore:verify` to fail and name the class. All data is
+ * synthetic (AGENTS.md).
+ */
+class RetainedObjectInventoryTest extends TestCase
+{
+    use RefreshDatabase;
+
+    /**
+     * Columns that look like a storage reference and are deliberately not one. Empty today; an
+     * entry needs a reason, the way `BlobReferences::ignoring()` does in docs/BLOB_STORAGE.md.
+     *
+     * @var array<string, string>
+     */
+    private const IGNORED_COLUMNS = [];
+
+    private FinalizationScenario $finalized;
+
+    /** @var array<string, array{disk: string, path: string}> One object per class, owned by that class. */
+    private array $targets = [];
+
+    // ---------------------------------------------------------------------------------
+    // The inventory covers the schema
+    // ---------------------------------------------------------------------------------
+
+    public function test_every_storage_shaped_column_in_the_schema_is_mapped_or_explicitly_ignored(): void
+    {
+        $mapped = [];
+        foreach (RetainedObjectInventory::STORAGE_COLUMNS as $table => $entry) {
+            foreach ($entry['columns'] as $column) {
+                $mapped[] = $table.'.'.$column;
+            }
+        }
+
+        $unmapped = [];
+        $revisionReferences = [];
+
+        foreach (Schema::getTables() as $table) {
+            foreach (Schema::getColumns($table['name']) as $column) {
+                $name = $table['name'].'.'.$column['name'];
+
+                if ($column['name'] === 'document_revision_id') {
+                    $revisionReferences[] = $table['name'];
+                }
+
+                if (preg_match('/(^|_)(disk|path|storage_key|object_key)$/', $column['name']) !== 1) {
+                    continue;
+                }
+
+                if (! in_array($name, $mapped, true) && ! array_key_exists($name, self::IGNORED_COLUMNS)) {
+                    $unmapped[] = $name;
+                }
+            }
+        }
+
+        $this->assertSame([], $unmapped, 'A column names a stored object that no retained-object class reads.');
+
+        sort($revisionReferences);
+        $declared = array_keys(RetainedObjectInventory::REVISION_REFERENCES);
+        sort($declared);
+        $this->assertSame($declared, $revisionReferences, 'A table references document revisions without a retained-object class.');
+    }
+
+    // ---------------------------------------------------------------------------------
+    // A complete restore
+    // ---------------------------------------------------------------------------------
+
+    public function test_a_complete_restore_reads_back_every_class(): void
+    {
+        $this->buildRestoredInstance();
+
+        $results = $this->verifyObjects();
+
+        foreach (RetainedObjectClass::blobClasses() as $class) {
+            $result = $results[$class->value];
+            $this->assertGreaterThan(0, $result->checked, $class->value.' checked nothing; the test instance is missing that class.');
+            $this->assertTrue($result->passed(), $class->value.' failed on a complete restore: '.json_encode($result->findings));
+        }
+
+        [$exit, $output] = $this->drill();
+
+        $this->assertSame(0, $exit, $output);
+        $this->assertStringContainsString('Retained objects, by class', $output);
+        $this->assertStringContainsString('Restore verified', $output);
+    }
+
+    // ---------------------------------------------------------------------------------
+    // One object removed, or corrupted, per class
+    // ---------------------------------------------------------------------------------
+
+    /**
+     * @return array<string, array{RetainedObjectClass}>
+     */
+    public static function classes(): array
+    {
+        $cases = [];
+        foreach (RetainedObjectClass::cases() as $class) {
+            $cases[$class->value] = [$class];
+        }
+
+        return $cases;
+    }
+
+    #[DataProvider('classes')]
+    public function test_a_missing_object_fails_its_class(RetainedObjectClass $class): void
+    {
+        $this->buildRestoredInstance();
+        $target = $this->targets[$class->value];
+
+        Storage::disk($target['disk'])->delete($target['path']);
+
+        if (! $class->readByArtifactVerifier()) {
+            $result = $this->verifyObjects()[$class->value];
+            $this->assertFalse($result->passed());
+            $this->assertGreaterThan(0, $result->missing);
+            $this->assertSame(RetainedObjectClassResult::MISSING, $result->findings[0]['problem']);
+        }
+
+        [$exit, $output] = $this->drill();
+
+        $this->assertSame(1, $exit, $output);
+        $this->assertMatchesRegularExpression(
+            '/did not restore intact: [^\n]*\b'.preg_quote($class->value, '/').'\b/',
+            $output,
+        );
+        $this->assertStringContainsString('not verified', $output);
+    }
+
+    #[DataProvider('classes')]
+    public function test_a_corrupted_object_fails_its_class(RetainedObjectClass $class): void
+    {
+        $this->buildRestoredInstance();
+        $target = $this->targets[$class->value];
+
+        // Same key, different bytes: the object is present and readable, and only the digest the
+        // row recorded can tell it is not the object that was backed up.
+        Storage::disk($target['disk'])->put($target['path'], '%PDF-1.7 synthetic substitute');
+
+        if (! $class->readByArtifactVerifier()) {
+            $result = $this->verifyObjects()[$class->value];
+            $this->assertFalse($result->passed());
+            $this->assertGreaterThan(0, $result->digestMismatches);
+            $this->assertSame(RetainedObjectClassResult::DIGEST_MISMATCH, $result->findings[0]['problem']);
+        }
+
+        [$exit, $output] = $this->drill();
+
+        $this->assertSame(1, $exit, $output);
+        $this->assertMatchesRegularExpression(
+            '/did not restore intact: [^\n]*\b'.preg_quote($class->value, '/').'\b/',
+            $output,
+        );
+    }
+
+    public function test_a_reference_to_an_unconfigured_disk_is_unreadable_not_a_crash(): void
+    {
+        $this->buildRestoredInstance();
+
+        $document = DB::table('documents')->orderBy('id')->first();
+        DB::table('documents')->where('id', $document->id)->update(['original_disk' => 'no-such-disk']);
+
+        $result = $this->verifyObjects()[RetainedObjectClass::OriginalUpload->value];
+
+        $this->assertSame(1, $result->unreadable);
+        $this->assertFalse($result->passed());
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Material removed on purpose is exempt, and counted
+    // ---------------------------------------------------------------------------------
+
+    public function test_purged_envelope_artifacts_are_exempt_and_counted(): void
+    {
+        $this->buildRestoredInstance();
+        $envelope = $this->finalized->envelope;
+
+        RetentionScenario::softDeletedDaysAgo($envelope, 60);
+        DB::table('envelopes')->where('id', $envelope->getKey())->update([
+            'purge_decided_at' => CarbonImmutable::now()->subDay()->toDateTimeString(),
+            'purge_completed_at' => CarbonImmutable::now()->subDay()->toDateTimeString(),
+        ]);
+        $this->deleteArtifactsOf($envelope);
+
+        $artifacts = $this->verifyObjects([RetainedObjectClass::PublishedArtifact])[RetainedObjectClass::PublishedArtifact->value];
+        $this->assertSame(0, $artifacts->checked);
+        $this->assertSame(3, $artifacts->exempt[RetentionExemption::PurgeDecided->value] ?? 0);
+
+        // The envelope's source documents are not retention's to remove: they still have to be there.
+        $documents = $this->verifyObjects()[RetainedObjectClass::EnvelopeDocument->value];
+        $this->assertTrue($documents->passed());
+
+        [$exit, $output] = $this->drill();
+        $this->assertSame(0, $exit, $output);
+    }
+
+    public function test_artifacts_of_an_envelope_retention_removed_are_exempt_before_the_purge_runs(): void
+    {
+        $this->buildRestoredInstance();
+        $envelope = $this->finalized->envelope;
+
+        // Soft-deleted by the executed-documents pass; the purge may already have removed the
+        // bytes on a later run that the backup straddled.
+        RetentionScenario::softDeletedDaysAgo($envelope, 60);
+        $this->deleteArtifactsOf($envelope);
+
+        $artifacts = $this->verifyObjects([RetainedObjectClass::PublishedArtifact])[RetainedObjectClass::PublishedArtifact->value];
+        $this->assertSame(3, $artifacts->exempt[RetentionExemption::EnvelopeRetired->value] ?? 0);
+
+        [$exit, $output] = $this->drill();
+        $this->assertSame(0, $exit, $output);
+    }
+
+    public function test_purged_imported_bytes_and_finished_uploads_are_exempt(): void
+    {
+        $this->buildRestoredInstance();
+        $workspaceId = (int) $this->finalized->signing->workspace->getKey();
+
+        // Retention removed this record's bytes and marked the row; the object is gone on purpose.
+        $purged = ImportScenario::record($workspaceId, 'restore-purged');
+        DB::table('contract_imported_records')->where('id', $purged->getKey())->update([
+            'bytes_purged_at' => CarbonImmutable::now()->toDateTimeString(),
+        ]);
+
+        // An upload that became a record, and one that expired unused: neither names bytes that
+        // must still exist on their own account.
+        $this->insertUpload($workspaceId, 'imported/synthetic/consumed.pdf', consumed: true);
+        $this->insertUpload($workspaceId, 'imported/synthetic/expired.pdf', expiresAt: CarbonImmutable::now()->subDay());
+
+        $results = $this->verifyObjects();
+
+        $imported = $results[RetainedObjectClass::ImportedContract->value];
+        $this->assertTrue($imported->passed());
+        $this->assertSame(1, $imported->exempt[RetentionExemption::ImportedBytesPurged->value] ?? 0);
+
+        $uploads = $results[RetainedObjectClass::ContractImportUpload->value];
+        $this->assertTrue($uploads->passed());
+        $this->assertSame(1, $uploads->exempt[RetentionExemption::UploadConsumed->value] ?? 0);
+        $this->assertSame(1, $uploads->exempt[RetentionExemption::UploadExpired->value] ?? 0);
+
+        [$exit, $output] = $this->drill();
+        $this->assertSame(0, $exit, $output);
+        $this->assertStringContainsString('imported bytes purged by retention', $output);
+    }
+
+    public function test_a_soft_deleted_document_is_not_exempt(): void
+    {
+        $this->buildRestoredInstance();
+
+        // A soft delete is reversible (docs/BLOB_STORAGE.md): the bytes must still be there.
+        $document = $this->finalized->signing->document;
+        DB::table('documents')->where('id', $document->getKey())->update(['deleted_at' => CarbonImmutable::now()->toDateTimeString()]);
+        Storage::disk((string) $document->original_disk)->delete((string) $document->original_path);
+
+        $result = $this->verifyObjects()[RetainedObjectClass::OriginalUpload->value];
+        $this->assertSame(1, $result->missing);
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Fixtures
+    // ---------------------------------------------------------------------------------
+
+    /**
+     * One restored instance with at least one object of every class, and a distinct object per
+     * class recorded in `$targets` for a test to remove or corrupt.
+     */
+    private function buildRestoredInstance(): void
+    {
+        // Completed envelope: three published artifacts, its review revision, its original.
+        $this->finalized = RetentionScenario::finalized();
+        $signing = $this->finalized->signing;
+        $workspace = $signing->workspace;
+
+        $executed = DB::table('artifacts')
+            ->where('envelope_id', $this->finalized->envelope->getKey())
+            ->where('kind', ArtifactKind::ExecutedPdf->value)
+            ->first(['disk', 'path']);
+        $this->targets[RetainedObjectClass::PublishedArtifact->value] = ['disk' => (string) $executed->disk, 'path' => (string) $executed->path];
+
+        // A pending envelope with a document of its own, plus a second member of its set.
+        $pending = SigningScenario::create(revisionBytes: "%PDF-1.7\n% synthetic pending envelope\n%%EOF\n")->bind();
+        $pendingEnvelope = $pending->sent();
+        $member = $pending->addDocument("%PDF-1.7\n% synthetic set member\n%%EOF\n", 1);
+        DB::table('envelope_documents')->insert([
+            'public_id' => (string) Str::ulid(),
+            'envelope_id' => $pendingEnvelope->getKey(),
+            'position' => 90,
+            'document_revision_id' => $member->getKey(),
+            'title' => 'Synthetic schedule',
+            'sha256' => $member->sha256,
+            'page_count' => 1,
+            'first_page' => 2,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $this->targets[RetainedObjectClass::EnvelopeDocument->value] = ['disk' => 'documents', 'path' => $pending->revision->path];
+
+        // A document nothing else references: its review revision is only a revision.
+        $orphan = RetentionScenario::orphanDocument($workspace, 0);
+        $review = DB::table('document_revisions')->where('document_id', $orphan->getKey())->where('kind', 'review')->first();
+        $this->targets[RetainedObjectClass::DocumentRevision->value] = ['disk' => 'documents', 'path' => (string) $review->path];
+
+        // The original upload behind the completed envelope.
+        $this->targets[RetainedObjectClass::OriginalUpload->value] = [
+            'disk' => (string) $signing->document->original_disk,
+            'path' => (string) $signing->document->original_path,
+        ];
+
+        // A template version and its document set.
+        $templateRevision = $signing->addDocument("%PDF-1.7\n% synthetic template document\n%%EOF\n", 1, 'Synthetic template');
+        $this->insertTemplateVersion((int) $workspace->getKey(), (int) $templateRevision->getKey(), (string) $templateRevision->sha256);
+        $this->targets[RetainedObjectClass::TemplateDocument->value] = ['disk' => 'documents', 'path' => (string) $templateRevision->path];
+
+        // An imported agreement, kept byte for byte.
+        $record = ImportScenario::record((int) $workspace->getKey(), 'restore-1');
+        Storage::disk('documents')->put($record->path, ImportScenario::pdf('restore-1'));
+        $this->targets[RetainedObjectClass::ImportedContract->value] = ['disk' => 'documents', 'path' => $record->path];
+
+        // An upload whose bytes arrived and that is still waiting to be imported.
+        $uploadBytes = ImportScenario::pdf('restore-upload');
+        $uploadPath = 'contracts/'.$workspace->public_id.'/imported/imported_pdf-'.hash('sha256', $uploadBytes).'.pdf';
+        Storage::disk('documents')->put($uploadPath, $uploadBytes);
+        $this->insertUpload((int) $workspace->getKey(), $uploadPath, bytes: $uploadBytes);
+        $this->targets[RetainedObjectClass::ContractImportUpload->value] = ['disk' => 'documents', 'path' => $uploadPath];
+
+        // A workspace logo.
+        $logo = "\x89PNG synthetic logo";
+        $logoDigest = hash('sha256', $logo);
+        $logoKey = sprintf('branding/%s/%s.png', $workspace->public_id, $logoDigest);
+        Storage::disk('documents')->put($logoKey, $logo);
+        DB::table('workspace_brandings')->insert([
+            'workspace_id' => $workspace->getKey(),
+            'logo_storage_key' => $logoKey,
+            'logo_sha256' => $logoDigest,
+            'logo_mime_type' => 'image/png',
+            'logo_width' => 10,
+            'logo_height' => 10,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $this->targets[RetainedObjectClass::BrandingLogo->value] = ['disk' => 'documents', 'path' => $logoKey];
+
+        // Every factory-made document row gets the bytes its digest describes.
+        RetentionScenario::storeFactoryOriginals();
+    }
+
+    private function insertTemplateVersion(int $workspaceId, int $revisionId, string $sha256): void
+    {
+        $templateId = DB::table('templates')->insertGetId([
+            'public_id' => (string) Str::ulid(),
+            'workspace_id' => $workspaceId,
+            'name' => 'Synthetic template',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $versionId = DB::table('template_versions')->insertGetId([
+            'public_id' => (string) Str::ulid(),
+            'template_id' => $templateId,
+            'version' => 1,
+            'document_revision_id' => $revisionId,
+            'field_schema' => '{}',
+            'field_schema_sha256' => hash('sha256', '{}'),
+            'recipients' => '[]',
+            'consent_policy_version' => 'synthetic-consent-1',
+            'render_settings' => '{}',
+            'published_at' => now(),
+            'created_at' => now(),
+        ]);
+
+        DB::table('template_version_documents')->insert([
+            'template_version_id' => $versionId,
+            'position' => 1,
+            'document_revision_id' => $revisionId,
+            'title' => 'Synthetic template',
+            'sha256' => $sha256,
+            'page_count' => 1,
+            'first_page' => 1,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+    }
+
+    private function insertUpload(
+        int $workspaceId,
+        string $path,
+        bool $consumed = false,
+        ?CarbonImmutable $expiresAt = null,
+        string $bytes = 'synthetic upload',
+    ): void {
+        DB::table('contract_import_uploads')->insert([
+            'public_id' => (string) Str::ulid(),
+            'workspace_id' => $workspaceId,
+            'file_name' => 'synthetic.pdf',
+            'declared_bytes' => strlen($bytes),
+            'disk' => 'documents',
+            'path' => $path,
+            'sha256' => hash('sha256', $bytes),
+            'bytes' => strlen($bytes),
+            'expires_at' => ($expiresAt ?? CarbonImmutable::now()->addDay())->toDateTimeString(),
+            'uploaded_at' => now(),
+            'consumed_at' => $consumed ? now() : null,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+    }
+
+    private function deleteArtifactsOf(Envelope $envelope): void
+    {
+        foreach (DB::table('artifacts')->where('envelope_id', $envelope->getKey())->get(['disk', 'path']) as $artifact) {
+            Storage::disk((string) $artifact->disk)->delete((string) $artifact->path);
+        }
+    }
+
+    /**
+     * @param  list<RetainedObjectClass>|null  $classes
+     * @return array<string, RetainedObjectClassResult>
+     */
+    private function verifyObjects(?array $classes = null): array
+    {
+        $results = [];
+        foreach (app(RetainedObjectVerifier::class)->verify($classes) as $result) {
+            $results[$result->class->value] = $result;
+        }
+
+        return $results;
+    }
+
+    /**
+     * Write the manifest for the instance as it now stands and run the drill against it, so a
+     * failure can only come from the objects.
+     *
+     * @return array{int, string}
+     */
+    private function drill(): array
+    {
+        $path = sys_get_temp_dir().'/esign-inventory-manifest-'.bin2hex(random_bytes(6)).'.json';
+        $this->beforeApplicationDestroyed(static function () use ($path): void {
+            @unlink($path);
+        });
+
+        $manifests = app(BackupManifest::class);
+        $manifests->write($path, $manifests->build());
+
+        config(['esign.restore_drill' => true]);
+
+        $exit = Artisan::call('esign:restore:verify', ['--manifest' => $path]);
+
+        return [$exit, Artisan::output()];
+    }
+}
