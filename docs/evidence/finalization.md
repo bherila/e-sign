@@ -230,7 +230,7 @@ digest whose subject is unstated proves nothing.
 | `field_schema_sha256` | the canonical JSON of the field schema copied onto the envelope at creation, with its anchors resolved at send — the form every attestation binds. Recompute it with the reference (PHP) canonical form, `FieldSchemaDocument::canonicalJson()`: for a 1.0 schema a JavaScript encoder can spell a number differently ([field-schema.md](../preparation/field-schema.md#precision-is-refused-from-11-and-rounded-in-10)) |
 | `material_values_sha256` | the canonical encoding of the shared agreement content only; signer-specific values are excluded by design |
 | `field_value_sha256:<id>` | the canonical JSON encoding of one stored field value |
-| `attestation_sha256:<id>` | one acceptance: envelope and recipient ids, the document/schema/material digests, the consent version displayed, the session it was given in, the server acceptance time, the verification method, minimized client evidence, and the previous acceptance's digest |
+| `attestation_sha256:<id>` | one acceptance: envelope and recipient ids, the document/schema/material digests, the consent version displayed, the session it was given in, the server acceptance time, the verification method, minimized client evidence, and the previous acceptance's digest. Under `esign.attestation.v2` the session and client evidence enter as their SHA-256 digests (`session_ref_sha256`, `client_evidence_sha256`); under `esign.attestation.v1` (rows written before v2) as the raw values, which are not exported — see [Verifying an export offline](#verifying-an-export-offline) |
 | `artifact_sha256:executed_pdf` | the complete published bytes of the sealed executed PDF, computed **outside** that PDF |
 | `artifact_sha256:completion_report` | the complete published bytes of the standalone report |
 | `artifact_sha256:executed_document:<position>` | document sets only: the complete published bytes of that member's own sealed copy |
@@ -266,7 +266,7 @@ document set of two or more ([document-sets.md](../preparation/document-sets.md#
 | `executed_pdf` | PDF | the reviewed revision with every field value drawn on it, the completion report appended, sealed under the service certificate |
 | `executed_document` | PDF | document sets only, one per member (`slot` = its position): that document's pages with its fields drawn, the completion report appended, sealed and validated like `executed_pdf` |
 | `completion_report` | PDF | the same report content on its own, for a reader who should not have to open the agreement |
-| `evidence_json` | JSON | the canonical machine record: `evidence_version: 1`, every digest and what it covers, the attestation chain, the distinct timestamps, and an explicit list of limitations |
+| `evidence_json` | JSON | the canonical machine record: `evidence_version: 2` (`esign.evidence.v2`), every digest and what it covers and whether it can be recomputed offline, the attestation chain, the canonical field schema and material values, the distinct timestamps, and an explicit list of limitations. Agreements finalized before v2 keep the `evidence_version: 1` file they were published with |
 
 The completion report is labelled, in as many words on the page itself, as a report and **not**
 a certificate. It says the people named provided electronic signatures and assent and that the
@@ -296,6 +296,108 @@ same key adds no independent assurance. The seal that matters is inside the exec
 
 Neither has a route. The HTTP surfaces own their own authorization and call these once a policy
 has run.
+
+## Verifying an export offline
+
+An export is meant to be checkable by someone who has the ZIP and nothing else: no database, no
+application, no account. `esign.evidence.v2` carries every non-secret input a digest needs, and
+says explicitly which digests still need records only the service holds.
+
+```bash
+php scripts/verify-evidence.php evidence-export.zip          # or the directory it was extracted into
+php scripts/verify-evidence.php evidence-export.zip --json   # machine-readable, with each recomputed digest
+```
+
+The script is plain PHP (the `zip` extension for an archive; none for a directory), loads no
+Composer autoloader, and boots no application. It reproduces the application's canonical encoding
+(`CanonicalValue`: `json_encode` with `JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE`), and
+`OfflineEvidenceVerifierTest` runs it as a separate process against bundles the real exporter wrote
+and holds it to the digests the application computed. Each check prints `PASS`, `FAIL`, or
+`NOT-RECOMPUTABLE` with its reason; the exit code is 0 when nothing failed, 1 for unreadable
+input, 2 when any check failed.
+
+### What it recomputes
+
+| Check | From |
+|---|---|
+| `file:<name>` | each member's SHA-256 and size against `manifest.json`; a member the manifest does not list fails |
+| `artifact:<kind>` | each published artifact digest in `evidence.json` against the file in the export |
+| `seal-certificate` | the DER SHA-256 of the bundled leaf certificate against `seal.certificate_sha256` (and the manifest agrees) |
+| `document_sha256` | `reviewed-revision.pdf`; for a set, each `document-<n>-reviewed-revision.pdf` and then the `esign.document_set.v1` digest over them |
+| `field_schema_sha256` | `field_schema.canonical_json`, the exact bytes the digest is over |
+| `material_values_sha256` | `material_values.canonical_json`, likewise |
+| `field_value_sha256:<id>` | for a material field (text, checkbox, agreement date), its value in `material_values.canonical_json` |
+| `attestation_link:<id>` | `prev_attestation_sha256` is the previous entry's digest (null for the first) — for every encoding |
+| `attestation_binds:<id>` | the acceptance binds the document, schema and material digests recomputed above |
+| `attestation_sha256:<id>` | `esign.attestation.v2`: the full digest, from the entry's own fields |
+| `digest_index` | every index entry repeats the digest recorded in the body, and nothing is missing |
+
+What v2 adds to the file is chosen to be non-secret. `field_schema.canonical_json` is the form the
+sender prepared, and because the digest is over all of it, it carries the recipients as prepared —
+names, email addresses and roles, copy recipients included — beside the field definitions; the
+attestation chain already names every party who accepted. `material_values.canonical_json` is the
+shared agreement content (text, ticked boxes, the agreement date), all of which is drawn on the
+executed PDF. Session references and client evidence appear only as SHA-256 digests.
+
+### What it cannot recompute, and says so
+
+| Digest | Needs | Why it is not exported |
+|---|---|---|
+| `attestation_sha256` of an `esign.attestation.v1` row | `session_ref`, `client_evidence` | the raw session reference identifies a recipient session, and client evidence is a network address and user agent. A v1 entry carries `recomputable: false` and `privileged_inputs: ["session_ref", "client_evidence"]`; its *link* is still checked |
+| `field_value_sha256` of a signer-specific field | `value` | a signature or initials image, or a signer's name, title or company. It is drawn on the executed PDF; it is not exported as data |
+| `field_schema_sha256` when `field_schema.canonical_json` is null | `field_schema` | only when the stored schema no longer reproduces its own digest, which the evidence then states in `field_schema.note` |
+| everything in an `esign.evidence.v1` file | the envelope record | agreements finalized before v2 carry no canonical schema, material values or attestation encodings. Their files, artifacts, document digest, chain links and index are still checked |
+
+`verification.not_recomputable` lists every such digest in the file itself, and each
+`digest_index` entry says `recomputable` and, when false, its `privileged_inputs`. Holding those
+records, an operator verifies the same digests in the application with
+`AttestationDigest::verifies()`.
+
+### The two attestation encodings
+
+`esign.attestation.v2` is SHA-256 of the canonical JSON object with these keys in this order
+(also published as `verification.attestation_encodings` in every v2 evidence file):
+
+```
+encoding, envelope, recipient, document_sha256, field_schema_sha256, material_values_sha256,
+consent_policy_version, session_ref_sha256, accepted_at, verification_method,
+client_evidence_sha256, prev
+```
+
+`envelope` is `envelope.id`; `prev` is `prev_attestation_sha256`; every other value is the
+`attestation_chain` field of the same name. `session_ref_sha256` is SHA-256 of the session
+reference and `client_evidence_sha256` is SHA-256 of the canonical JSON of the minimized client
+evidence (`ClientEvidence::minimize()`, so `[]` when there is none). Binding a digest of a value
+binds the value, so v2 commits to exactly what v1 did.
+
+`recipient_attestations.encoding` records which one a row used; null is v1, because the column
+was added after every v1 row was written. Existing digests are never re-encoded. A chain that
+spans the change links normally: the first v2 acceptance's `prev` is the last v1 digest.
+
+### What a clean run does and does not mean
+
+It means the export is internally consistent and has not been altered since it was written by
+anything that did not also recompute every digest in it. It does **not** make the attestation
+chain an independent witness: the service wrote the chain, the evidence and the manifest, and it
+could have written a different, equally consistent set. The same limitation is in every evidence
+file. Off-host checkpoints and signer copies are what would make it one.
+
+It also does not validate the seal. Validate `executed-agreement.pdf` with a PDF signature
+validator (the `scripts/validate-seal.sh` approach, with the relying party's own trust anchors).
+
+### The evidence is not yet bound into the seal
+
+The executed PDF is sealed before `evidence.json` is written, and `evidence.json` names the
+executed PDF by digest, so the evidence points at the seal but the seal does not point back at the
+evidence — and the export manifest, written at export time, is bound to nothing. The completion
+page sealed into the agreement prints the document, schema and material digests and every
+attestation SHA-256, so a reader can compare them with the export by eye; the verifier reports
+`seal-binding` as `NOT-RECOMPUTABLE` with that note. Binding them cryptographically is follow-up
+work: write a digest of the pre-seal verification payload (the attestation chain, the document,
+schema and material digests) into a machine-readable location inside the signed byte range before
+sealing, and have the verifier check the CMS over the byte range and compare that digest. That
+supplies alteration detection for the evidence; like everything signed with the service's own key,
+it is still not an independent witness.
 
 ## Assurance policy at send time
 
@@ -330,7 +432,10 @@ at finalization that the certificate expired last week, after everyone has alrea
 | `no_application_code_uses_an_etag_as_a_digest` | an ETag never becomes a document hash |
 
 `tests/Feature/Evidence/EvidenceDeliveryTest.php` covers the downloader, the export bundle, and
-the pruner. `tests/Feature/Evidence/SealKeyManagementTest.php` covers the key-id recording and
+the pruner. `tests/Feature/Evidence/OfflineEvidenceVerifierTest.php` runs `scripts/verify-evidence.php`
+against real bundles: a v2 chain recomputes from the export alone and matches the application's
+digests, a v1 row still verifies in the application and is reported not recomputable, a v1→v2 chain
+links, and tampering with one exported field or one member file fails. `tests/Feature/Evidence/SealKeyManagementTest.php` covers the key-id recording and
 the status command. `tests/Feature/Evidence/ArtifactStorageTest.php` covers the key layout and
 the read-back refusal.
 

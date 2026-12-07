@@ -50,6 +50,8 @@ final class FinalizationScenario
      * @param  list<string>  $signers
      * @param  (\Closure(Envelope, SigningScenario): void)|null  $beforeSend  Runs against the prepared
      *                                                                        draft, before it is sent.
+     * @param  (\Closure(Envelope, SigningScenario, string): void)|null  $afterSign  Runs after each acceptance,
+     *                                                                               before the next one.
      */
     private function __construct(
         AssuranceLevel $level,
@@ -57,6 +59,7 @@ final class FinalizationScenario
         ?array $fieldSchema = null,
         array $signers = ['buyer', 'seller'],
         ?\Closure $beforeSend = null,
+        ?\Closure $afterSign = null,
     ) {
         // `Storage::fake()` *clears* the disk, and `configureSeal()` puts the active key back
         // to fixture key A. Both are what a single-scenario test wants and both are wrong for
@@ -85,6 +88,10 @@ final class FinalizationScenario
 
         foreach ($signers as $signer) {
             $this->signing->signAs($envelope->refresh(), $this->signing->recipient($envelope, $signer), 'session-'.$signer);
+
+            if ($afterSign !== null) {
+                $afterSign($envelope->refresh(), $this->signing, $signer);
+            }
         }
 
         $this->envelope = $envelope->refresh();
@@ -119,6 +126,18 @@ final class FinalizationScenario
     public static function signedWith(array $fieldSchema, array $actors, ?\Closure $beforeSend = null): self
     {
         return new self(AssuranceLevel::PadesBB, true, $fieldSchema, $actors, $beforeSend);
+    }
+
+    /**
+     * The default buyer-and-seller scenario, with `$afterSign` run after each acceptance and
+     * before the next. An upgrade test rewrites the acceptance just made the way an earlier
+     * release wrote it, so the next one chains onto a row of the old shape.
+     *
+     * @param  \Closure(Envelope, SigningScenario, string): void  $afterSign
+     */
+    public static function signedWithAfterEach(\Closure $afterSign): self
+    {
+        return new self(AssuranceLevel::PadesBB, true, afterSign: $afterSign);
     }
 
     /**

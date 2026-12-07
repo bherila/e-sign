@@ -196,7 +196,7 @@ class EnvelopeFinalizationTest extends TestCase
         );
 
         $this->assertSame(EvidenceDocument::VERSION, $evidence['evidence_version']);
-        $this->assertSame('esign.evidence.v1', $evidence['encoding']);
+        $this->assertSame('esign.evidence.v2', $evidence['encoding']);
 
         $byKind = [];
         foreach ($evidence['artifacts'] as $entry) {
@@ -242,10 +242,14 @@ class EnvelopeFinalizationTest extends TestCase
             $evidence['attestation_chain'][1]['prev_attestation_sha256'],
         );
 
-        // Minimized: the raw session reference is never exported.
+        // Minimized: the raw session reference and client evidence are never exported, only
+        // their digests, which are what an esign.attestation.v2 digest binds.
         foreach ($evidence['attestation_chain'] as $entry) {
             $this->assertArrayNotHasKey('session_ref', $entry);
+            $this->assertArrayNotHasKey('client_evidence', $entry);
             $this->assertMatchesRegularExpression('/^[0-9a-f]{64}$/', $entry['session_ref_sha256']);
+            $this->assertMatchesRegularExpression('/^[0-9a-f]{64}$/', $entry['client_evidence_sha256']);
+            $this->assertSame('esign.attestation.v2', $entry['encoding']);
         }
     }
 

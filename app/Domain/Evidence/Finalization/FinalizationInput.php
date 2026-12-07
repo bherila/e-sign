@@ -10,6 +10,7 @@ use App\Domain\Identity\Branding\LogoStore;
 use App\Domain\Preparation\Documents\DocumentSetEntry;
 use App\Domain\Preparation\Documents\Models\DocumentRevision;
 use App\Domain\Preparation\Schema\RecipientDesignation;
+use App\Domain\Signing\Envelopes\AttestationDigest;
 use App\Domain\Signing\Fields\CanonicalValue;
 use App\Domain\Signing\Fields\MaterialValues;
 use App\Domain\Signing\Models\Envelope;
@@ -46,7 +47,20 @@ use Carbon\CarbonImmutable;
  *
  * `session_ref` is recorded as a digest rather than in the clear. It identifies a recipient
  * session, and docs/HANDOFF.md section 8 asks for minimized evidence rather than a
- * transcript; the attestation's own digest already binds the raw value.
+ * transcript. An `esign.attestation.v1` digest binds the raw value (and the raw client
+ * evidence, which is not captured here at all), so it cannot be recomputed from what is
+ * captured; an `esign.attestation.v2` digest binds `session_ref_sha256` and
+ * `client_evidence_sha256`, both captured, so it can
+ * ({@see AttestationDigest}). A v2 row carries `encoding` and `client_evidence_sha256`; a v1
+ * row carries neither key, so its entry — and the snapshot digest of an envelope whose
+ * acceptances are all v1 — is exactly what it was before v2 existed.
+ *
+ * ## Captured for offline verification, outside the digest
+ *
+ * {@see $fieldSchemaCanonicalJson} and {@see $materialValuesCanonicalJson} are the exact bytes
+ * `field_schema_sha256` and `material_values_sha256` are the SHA-256 of. They go into
+ * `evidence.json` so a reader of an export can recompute both digests, and they stay outside
+ * the snapshot digest for the same reason the values do: their digests are already in it.
  */
 final readonly class FinalizationInput
 {
@@ -74,7 +88,9 @@ final readonly class FinalizationInput
      *     field_schema_sha256: string,
      *     material_values_sha256: string,
      *     consent_policy_version: string,
-     *     session_ref_sha256: string
+     *     session_ref_sha256: string,
+     *     encoding?: string,
+     *     client_evidence_sha256?: string
      * }>  $attestations
      */
     public function __construct(
@@ -111,6 +127,14 @@ final readonly class FinalizationInput
         public ?string $brandLogoBytes = null,
         /** Deferred to rendering so the existing finalization failure path records it. */
         public bool $brandLogoUnavailable = false,
+        /**
+         * The field schema's canonical JSON, the bytes `field_schema_sha256` is the digest of; null
+         * when the stored schema does not reproduce that digest, which the evidence then states
+         * rather than exporting a schema that does not match. Not hashed; see the class docblock.
+         */
+        public ?string $fieldSchemaCanonicalJson = null,
+        /** The `esign.material-values.v1` canonical JSON `material_values_sha256` is the digest of. Not hashed. */
+        public ?string $materialValuesCanonicalJson = null,
     ) {}
 
     /**
@@ -176,9 +200,17 @@ final readonly class FinalizationInput
                 'field_schema_sha256' => $attestation->field_schema_sha256,
                 'material_values_sha256' => $attestation->material_values_sha256,
                 'consent_policy_version' => $attestation->consent_policy_version,
-                'session_ref_sha256' => hash('sha256', $attestation->session_ref),
+                'session_ref_sha256' => AttestationDigest::sessionRefSha256($attestation->session_ref),
+                // Only for a v2 row, so a v1 row's entry keeps its pre-v2 shape and an all-v1
+                // envelope keeps its snapshot digest.
+                ...(AttestationDigest::encodingOf($attestation) === AttestationDigest::ENCODING_V1 ? [] : [
+                    'encoding' => AttestationDigest::encodingOf($attestation),
+                    'client_evidence_sha256' => (string) $attestation->client_evidence_sha256,
+                ]),
             ];
         }
+
+        $schemaJson = $schema->canonicalJson();
 
         $brand = app(BrandResolver::class)->forWorkspace($workspace);
         $logoBytes = null;
@@ -201,7 +233,7 @@ final readonly class FinalizationInput
             documentRevisionPublicId: $revision->public_id,
             documentSha256: $envelope->document_sha256,
             fieldSchemaSha256: $envelope->field_schema_sha256,
-            materialValuesSha256: MaterialValues::forEnvelope($envelope),
+            materialValuesSha256: MaterialValues::digest($schema, $valueRows),
             consentPolicyVersion: $envelope->consent_policy_version,
             assuranceLevel: $envelope->assurance_level,
             valueDigests: $valueDigests,
@@ -213,6 +245,8 @@ final readonly class FinalizationInput
             brandSupportText: $brand->supportText,
             brandLogoBytes: $logoBytes,
             brandLogoUnavailable: $logoUnavailable,
+            fieldSchemaCanonicalJson: hash_equals((string) $envelope->field_schema_sha256, hash('sha256', $schemaJson)) ? $schemaJson : null,
+            materialValuesCanonicalJson: MaterialValues::canonicalJson($schema, $valueRows),
         );
     }
 

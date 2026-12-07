@@ -8,6 +8,7 @@ use App\Domain\Evidence\Finalization\Artifacts\ArtifactKind;
 use App\Domain\Evidence\Sealing\AssuranceLevel;
 use App\Domain\Evidence\Sealing\ValidationReport;
 use App\Domain\Preparation\Documents\DocumentSet;
+use App\Domain\Signing\Envelopes\AttestationDigest;
 use App\Domain\Signing\Fields\CanonicalValue;
 
 /**
@@ -31,18 +32,48 @@ use App\Domain\Signing\Fields\CanonicalValue;
  *   publication, so a publication time inside it would be a prediction. It is recorded on the
  *   artifact row and in the `signing_request.completed` audit event.
  *
+ * ## Recomputable offline, or not, and saying which (`esign.evidence.v2`)
+ *
+ * Version 2 adds what a reader needs to recompute the digests from an export alone, and
+ * says explicitly which ones still cannot be:
+ *
+ * - `field_schema.canonical_json` and `material_values.canonical_json` are the exact bytes
+ *   `field_schema_sha256` and `material_values_sha256` are the SHA-256 of. Both are agreement
+ *   content the parties were shown, not secrets. The material values also let a reader
+ *   recompute every material field's own `value_sha256`.
+ * - Every `attestation_chain` entry states its `encoding`. An `esign.attestation.v2` entry
+ *   carries `client_evidence_sha256`, which with `session_ref_sha256` and the other exported
+ *   fields is every input of its digest. An `esign.attestation.v1` entry says
+ *   `recomputable: false` and names the `privileged_inputs` (the raw session reference and
+ *   the client evidence) that only the database row holds.
+ * - Every `digest_index` entry says whether it is `recomputable` from the export, and when
+ *   not, which privileged inputs it needs; `verification` collects the exceptions and states
+ *   the encodings a verifier has to reproduce. `scripts/verify-evidence.php` is that verifier.
+ *
+ * Recomputing the chain shows the export is internally consistent. It does not make the
+ * chain an independent witness: the application that wrote it could have written a different,
+ * equally consistent one, and the `limitations` say so.
+ *
  * ## What is not here
  *
  * Storage disks and object keys, which never leave the application (docs/BLOB_STORAGE.md),
- * and the evidence document's own digest, which cannot be inside itself. The exporter's
+ * the raw session references and client evidence (digests only), signer-specific field
+ * values such as signature images (digests only; they are drawn on the executed PDF), and
+ * the evidence document's own digest, which cannot be inside itself. The exporter's
  * manifest carries that one.
  */
 final readonly class EvidenceDocument
 {
     /** The document format version, as the file itself reports it. */
-    public const VERSION = 1;
+    public const VERSION = 2;
 
-    public const ENCODING = 'esign.evidence.v1';
+    public const ENCODING = 'esign.evidence.v2';
+
+    /** Names the shape of the `verification` section, which a verifier keys on. */
+    public const VERIFICATION_ENCODING = 'esign.evidence-verification.v1';
+
+    /** What a signer-specific field value's digest needs that the export does not carry. */
+    public const FIELD_VALUE_PRIVILEGED_INPUTS = ['value'];
 
     /**
      * @param  array<string, string>  $artifactDigests  Artifact kind value => SHA-256 of its bytes.
@@ -77,6 +108,7 @@ final readonly class EvidenceDocument
                         .'over every member\'s reviewed revision in order. See "document_set". Not the executed PDF.'
                     : 'The complete bytes of the reviewed document revision, as retained and as every '
                         .'attestation binds it. Not the executed PDF.',
+                'recomputable' => true,
             ],
             [
                 'name' => 'field_schema_sha256',
@@ -85,6 +117,7 @@ final readonly class EvidenceDocument
                 'covers' => 'The canonical JSON of the field schema copied onto the envelope at creation, with its '
                     .'anchors resolved at send: recipients, signing order, and every field definition with its '
                     .'native rectangle.',
+                ...self::recomputability($input->fieldSchemaCanonicalJson !== null, ['field_schema']),
             ],
             [
                 'name' => 'material_values_sha256',
@@ -92,6 +125,7 @@ final readonly class EvidenceDocument
                 'value' => $input->materialValuesSha256,
                 'covers' => 'The canonical encoding of the agreement\'s shared content values only — the '
                     .'fields a signer\'s assent is bound to. Signer-specific values are excluded by design.',
+                ...self::recomputability($input->materialValuesCanonicalJson !== null, ['material_values']),
             ],
         ];
 
@@ -102,27 +136,52 @@ final readonly class EvidenceDocument
                 'value' => $member['sha256'],
                 'covers' => 'The complete bytes of document '.$member['position'].' of the set, its reviewed '
                     .'revision as retained.',
+                'recomputable' => true,
             ];
         }
 
-        foreach ($input->valueDigests as $value) {
+        $materialFields = self::materialFieldIds($input->materialValuesCanonicalJson);
+        $fieldValues = array_map(
+            static fn (array $value): array => [
+                ...$value,
+                ...self::recomputability(isset($materialFields[$value['field']]), self::FIELD_VALUE_PRIVILEGED_INPUTS),
+            ],
+            $input->valueDigests,
+        );
+
+        foreach ($fieldValues as $value) {
             $digestIndex[] = [
                 'name' => 'field_value_sha256:'.$value['field'],
                 'algorithm' => 'sha256',
                 'value' => $value['value_sha256'],
-                'covers' => 'The canonical JSON encoding of the stored value of field "'.$value['field'].'".',
+                'covers' => 'The canonical JSON encoding of the stored value of field "'.$value['field'].'".'
+                    .($value['recomputable']
+                        ? ' The value is in material_values.canonical_json.'
+                        : ' A signer-specific value (such as a signature image) is drawn on the executed PDF '
+                            .'but not exported as data, so this digest needs the stored value to recompute.'),
+                ...self::recomputability($value['recomputable'], self::FIELD_VALUE_PRIVILEGED_INPUTS),
             ];
         }
 
-        foreach ($input->attestations as $attestation) {
+        $chain = array_map(self::chainEntry(...), $input->attestations);
+
+        foreach ($chain as $attestation) {
             $digestIndex[] = [
                 'name' => 'attestation_sha256:'.$attestation['attestation'],
                 'algorithm' => 'sha256',
                 'value' => $attestation['attestation_sha256'],
-                'covers' => 'One acceptance: the envelope and recipient identifiers, the document, schema and '
-                    .'material-value digests, the consent version displayed, the session it was given in, the '
-                    .'server acceptance time, the verification method, the minimized client evidence, and the '
-                    .'previous acceptance\'s digest on this envelope.',
+                'covers' => $attestation['encoding'] === AttestationDigest::ENCODING_V1
+                    ? 'One acceptance, under '.AttestationDigest::ENCODING_V1.': the envelope and recipient '
+                        .'identifiers, the document, schema and material-value digests, the consent version '
+                        .'displayed, the raw session reference, the server acceptance time, the verification '
+                        .'method, the minimized client evidence, and the previous acceptance\'s digest on this '
+                        .'envelope. The session reference and client evidence are not exported.'
+                    : 'One acceptance, under '.$attestation['encoding'].': the envelope and recipient '
+                        .'identifiers, the document, schema and material-value digests, the consent version '
+                        .'displayed, the SHA-256 of the session reference, the server acceptance time, the '
+                        .'verification method, the SHA-256 of the minimized client evidence, and the previous '
+                        .'acceptance\'s digest on this envelope. Every input is in this entry.',
+                ...self::recomputability($attestation['recomputable'], $attestation['privileged_inputs']),
             ];
         }
 
@@ -133,6 +192,7 @@ final readonly class EvidenceDocument
                 'value' => $digest,
                 'covers' => 'The complete published bytes of the '.str_replace('_', ' ', (string) $kind)
                     .' artifact, computed outside that artifact.',
+                'recomputable' => true,
             ];
         }
 
@@ -182,16 +242,24 @@ final readonly class EvidenceDocument
             'field_schema' => [
                 'sha256' => $input->fieldSchemaSha256,
                 'covers' => 'The canonical JSON of the copied field schema.',
+                // The exact bytes the digest is over: recipients as prepared, signing order, and
+                // every field definition. Null only when the stored schema no longer reproduces
+                // the digest, which is then said rather than papered over.
+                'canonical_json' => $input->fieldSchemaCanonicalJson,
+                ...($input->fieldSchemaCanonicalJson === null ? ['note' => 'The stored field schema does not '
+                    .'reproduce this digest in its canonical form, so it is not exported; the digest can only be '
+                    .'checked against the envelope record.'] : []),
             ],
 
             'material_values' => [
                 'sha256' => $input->materialValuesSha256,
                 'covers' => 'The canonical encoding of the shared agreement content each acceptance is bound to.',
+                'canonical_json' => $input->materialValuesCanonicalJson,
             ],
 
-            'field_values' => $input->valueDigests,
+            'field_values' => $fieldValues,
 
-            'attestation_chain' => $input->attestations,
+            'attestation_chain' => $chain,
 
             'artifacts' => array_values(array_map(
                 static fn (string $kind): array => [
@@ -244,9 +312,16 @@ final readonly class EvidenceDocument
 
             'digest_index' => $digestIndex,
 
+            'verification' => self::verification($digestIndex),
+
             'limitations' => [
                 'The acceptance chain lives in a database this application can write to, so it is not an '
                     .'independent witness. Off-host checkpoints and signer copies are what make it one.',
+                'Recomputing every digest from an export proves the export is internally consistent and '
+                    .'unaltered since it was written, not that what it records is true: the service that wrote '
+                    .'it could have written a different, equally consistent record.',
+                'Digests marked "recomputable": false need records only the service holds (named in '
+                    .'"privileged_inputs"); an offline reader can check them only against those records.',
                 'A validator running in this process shares the signing library, so it cannot find a fault '
                     .'common to both directions. Independent validation is a separate, external step.',
                 'A cryptographically valid timestamp token is not a trusted one; trusting an authority is a '
@@ -255,6 +330,110 @@ final readonly class EvidenceDocument
         ];
 
         return CanonicalValue::encode($document);
+    }
+
+    /**
+     * One `attestation_chain` entry, normalized to state its encoding and whether it can be
+     * recomputed from this document.
+     *
+     * A v1 entry is captured without `encoding` and labelled v1 here rather than in the
+     * capture, so the capture — and the snapshot digest of an all-v1 envelope — is unchanged.
+     *
+     * @param  array<string, mixed>  $attestation
+     * @return array<string, mixed>
+     */
+    private static function chainEntry(array $attestation): array
+    {
+        $encoding = (string) ($attestation['encoding'] ?? AttestationDigest::ENCODING_V1);
+        $recomputable = $encoding === AttestationDigest::ENCODING_V2;
+
+        return [
+            ...$attestation,
+            'encoding' => $encoding,
+            'recomputable' => $recomputable,
+            'privileged_inputs' => $recomputable ? [] : AttestationDigest::V1_PRIVILEGED_INPUTS,
+        ];
+    }
+
+    /**
+     * `recomputable`, and the inputs it is waiting on when it is not.
+     *
+     * @param  list<string>  $privilegedInputs
+     * @return array{recomputable: bool, privileged_inputs?: list<string>}
+     */
+    private static function recomputability(bool $recomputable, array $privilegedInputs): array
+    {
+        return $recomputable
+            ? ['recomputable' => true]
+            : ['recomputable' => false, 'privileged_inputs' => $privilegedInputs];
+    }
+
+    /**
+     * Field ids whose value is in the material values, as a set.
+     *
+     * @return array<string, true>
+     */
+    private static function materialFieldIds(?string $canonicalJson): array
+    {
+        if ($canonicalJson === null) {
+            return [];
+        }
+
+        $decoded = json_decode($canonicalJson, true, 512, JSON_THROW_ON_ERROR);
+        $entries = is_array($decoded) && is_array($decoded['values'] ?? null) ? $decoded['values'] : [];
+        $ids = [];
+
+        foreach ($entries as $entry) {
+            if (is_array($entry) && isset($entry['field'])) {
+                $ids[(string) $entry['field']] = true;
+            }
+        }
+
+        return $ids;
+    }
+
+    /**
+     * The verification payload: what a verifier has to reproduce, and what it cannot.
+     *
+     * @param  list<array<string, mixed>>  $digestIndex
+     * @return array<string, mixed>
+     */
+    private static function verification(array $digestIndex): array
+    {
+        return [
+            'encoding' => self::VERIFICATION_ENCODING,
+            'verifier' => 'scripts/verify-evidence.php in the e-sign source tree: plain PHP, no application, '
+                .'run against the export archive or its extracted directory.',
+            'canonical_json' => 'Every encoded structure is PHP json_encode output with JSON_UNESCAPED_SLASHES and '
+                .'JSON_UNESCAPED_UNICODE: no insignificant whitespace, object keys in the order given, integral '
+                .'numbers without a fraction. A canonical_json string is hashed exactly as it stands.',
+            'attestation_encodings' => [
+                AttestationDigest::ENCODING_V2 => [
+                    'recomputable' => true,
+                    'digest' => 'SHA-256 of the canonical JSON object with these keys, in this order. "encoding" '
+                        .'is the encoding name, "envelope" is envelope.id, "prev" is prev_attestation_sha256 '
+                        .'(null for the first acceptance), and every other key is the attestation_chain field '
+                        .'of the same name.',
+                    'inputs' => AttestationDigest::V2_INPUTS,
+                ],
+                AttestationDigest::ENCODING_V1 => [
+                    'recomputable' => false,
+                    'privileged_inputs' => AttestationDigest::V1_PRIVILEGED_INPUTS,
+                    'note' => 'Hashes the raw session reference and the minimized client evidence, which are '
+                        .'not exported. Its link to the previous acceptance (prev_attestation_sha256) can still '
+                        .'be checked.',
+                ],
+            ],
+            'not_recomputable' => array_values(array_map(
+                static fn (array $entry): array => [
+                    'name' => $entry['name'],
+                    'privileged_inputs' => $entry['privileged_inputs'] ?? [],
+                ],
+                array_filter($digestIndex, static fn (array $entry): bool => ($entry['recomputable'] ?? false) === false),
+            )),
+            'not_a_witness' => 'Recomputing the chain shows these records are consistent with each other and with '
+                .'the files exported beside them. It is not an independent witness to what happened.',
+        ];
     }
 
     /**

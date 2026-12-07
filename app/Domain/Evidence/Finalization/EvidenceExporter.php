@@ -263,6 +263,9 @@ final readonly class EvidenceExporter
                         .$this->memberName(ArtifactKind::ExecutedPdf).'; a signature by the same service '
                         .'over its own inventory would add no independent assurance.',
                     'The completion report is a report, not an X.509 certificate.',
+                    'scripts/verify-evidence.php in the e-sign source tree recomputes, from this archive alone, '
+                        .'every digest whose inputs it carries and names the ones that need records only the service '
+                        .'holds. A clean result shows the files are consistent; it is not an independent witness.',
                 ],
             ]));
         } catch (Throwable $exception) {
