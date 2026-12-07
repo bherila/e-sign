@@ -328,7 +328,7 @@ input, 2 when any check failed.
 | `material_values_sha256` | `material_values.canonical_json`, likewise |
 | `field_value_sha256:<id>` | for a material field (text, checkbox, agreement date), its value in `material_values.canonical_json` |
 | `attestation_link:<id>` | `prev_attestation_sha256` is the previous entry's digest (null for the first) — for every encoding |
-| `attestation_binds:<id>` | the acceptance binds the document, schema and material digests recomputed above |
+| `attestation_binds:<id>` | the acceptance binds the document, schema and material digests of this export: the ones recomputed above, or, where one cannot be recomputed (no `canonical_json`, or the reviewed revision is not in the export), the digest the export records for it |
 | `attestation_sha256:<id>` | `esign.attestation.v2`: the full digest, from the entry's own fields |
 | `digest_index` | every index entry repeats the digest recorded in the body, and nothing is missing |
 

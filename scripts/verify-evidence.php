@@ -389,7 +389,18 @@ function verifyBundle(array $bundle): array
     $results = [...$results, ...verifyFieldValues($evidence)];
 
     // 5. The attestation chain.
-    $results = [...$results, ...verifyChain($evidence, $envelopeId, $documentDigest, $schemaDigest, $materialDigest)];
+    // Each acceptance must bind the digests this export records at the top. Where one could be
+    // recomputed above, that is what it is compared with; where it could not, it is still compared
+    // with the recorded digest, because consistency between two exported hashes needs no preimage.
+    $bindTargets = [
+        'document_sha256' => [
+            $documentDigest ?? recordedDigest($evidence['document_set'] ?? $evidence['document'] ?? null),
+            $documentDigest !== null,
+        ],
+        'field_schema_sha256' => [$schemaDigest ?? recordedDigest($evidence['field_schema'] ?? null), $schemaDigest !== null],
+        'material_values_sha256' => [$materialDigest ?? recordedDigest($evidence['material_values'] ?? null), $materialDigest !== null],
+    ];
+    $results = [...$results, ...verifyChain($evidence, $envelopeId, $bindTargets)];
 
     // 6. The flat index repeats the digests recorded elsewhere, and nothing else.
     $results[] = verifyDigestIndex($evidence);
@@ -627,17 +638,15 @@ function verifyFieldValues(array $evidence): array
 
 /**
  * @param  array<string, mixed>  $evidence
+ * @param  array<string, array{0: string|null, 1: bool}>  $top  each digest an acceptance binds: the one to compare with, and whether it was recomputed
  * @return list<array{status: string, check: string, detail: string, computed?: string|null}>
  */
-function verifyChain(array $evidence, string $envelopeId, ?string $documentDigest, ?string $schemaDigest, ?string $materialDigest): array
+function verifyChain(array $evidence, string $envelopeId, array $top): array
 {
     $results = [];
     $previous = null;
-    $top = [
-        'document_sha256' => $documentDigest,
-        'field_schema_sha256' => $schemaDigest,
-        'material_values_sha256' => $materialDigest,
-    ];
+    $unrecomputed = array_keys(array_filter($top, static fn (array $target): bool => $target[0] !== null && ! $target[1]));
+    $missing = array_keys(array_filter($top, static fn (array $target): bool => $target[0] === null));
 
     foreach (array_values((array) ($evidence['attestation_chain'] ?? [])) as $index => $entry) {
         $id = (string) ($entry['attestation'] ?? '#'.$index);
@@ -651,15 +660,16 @@ function verifyChain(array $evidence, string $envelopeId, ?string $documentDiges
 
         // What it binds: the same document, schema and material values as the export.
         $mismatched = [];
-        foreach ($top as $key => $expected) {
+        foreach ($top as $key => [$expected]) {
             if ($expected !== null && ! hash_equals($expected, (string) ($entry[$key] ?? ''))) {
                 $mismatched[] = $key;
             }
         }
 
         $results[] = $mismatched === []
-            ? result(PASS, 'attestation_binds:'.$id, 'binds the document, schema and material digests recomputed above'
-                .(in_array(null, $top, true) ? ' (where those could be recomputed)' : ''))
+            ? result(PASS, 'attestation_binds:'.$id, 'binds the document, schema and material digests of this export'
+                .($unrecomputed === [] ? '' : ' ('.implode(', ', $unrecomputed).' compared with the recorded digest, which could not be recomputed)')
+                .($missing === [] ? '' : ' ('.implode(', ', $missing).' not recorded in this export)'))
             : result(FAIL, 'attestation_binds:'.$id, 'binds a different '.implode(', ', $mismatched).' from the one in this export');
 
         $encoding = (string) ($entry['encoding'] ?? ATTESTATION_V1);
@@ -685,6 +695,14 @@ function verifyChain(array $evidence, string $envelopeId, ?string $documentDiges
     }
 
     return $results;
+}
+
+/** The `sha256` an evidence section records, when it records one. */
+function recordedDigest(mixed $section): ?string
+{
+    $digest = is_array($section) ? ($section['sha256'] ?? null) : null;
+
+    return is_string($digest) && $digest !== '' ? $digest : null;
 }
 
 /**

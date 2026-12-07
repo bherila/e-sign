@@ -228,6 +228,41 @@ class OfflineEvidenceVerifierTest extends TestCase
         $this->assertSame('FAIL', $report['by_check']['document_sha256']['status']);
     }
 
+    public function test_an_acceptance_that_binds_other_digests_fails_even_where_their_inputs_are_not_exported(): void
+    {
+        $scenario = $this->withLegacyFirstAcceptance();
+        $scenario->finalizer()->finalize($scenario->envelope);
+        $envelope = $scenario->envelope->refresh();
+        $legacy = RecipientAttestation::query()->where('envelope_id', $envelope->getKey())->orderBy('id')->firstOrFail();
+
+        $directory = $this->extract($this->bundle($envelope));
+
+        // As an export without the canonical schema and material values, and without the
+        // reviewed revision: nothing at the top can be recomputed, only read. The v1 acceptance
+        // then names a schema, material values and document other than the ones recorded at the
+        // top. Its own digest cannot be recomputed, so only the binding check can notice.
+        $evidence = json_decode((string) file_get_contents($directory.'/evidence.json'), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame($legacy->public_id, $evidence['attestation_chain'][0]['attestation']);
+        $evidence['field_schema']['canonical_json'] = null;
+        $evidence['material_values']['canonical_json'] = null;
+        $evidence['attestation_chain'][0]['field_schema_sha256'] = hash('sha256', 'another schema');
+        $evidence['attestation_chain'][0]['material_values_sha256'] = hash('sha256', 'other values');
+        $evidence['attestation_chain'][0]['document_sha256'] = hash('sha256', 'another document');
+        $this->rewrite($directory, 'evidence.json', json_encode($evidence, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+        $this->remove($directory, 'reviewed-revision.pdf');
+
+        $report = $this->verify($directory);
+
+        $this->assertSame(2, $report['exit'], $report['output']);
+        $this->assertSame('NOT-RECOMPUTABLE', $report['by_check']['field_schema_sha256']['status']);
+        $this->assertSame('NOT-RECOMPUTABLE', $report['by_check']['document_sha256']['status']);
+        $binds = $report['by_check']['attestation_binds:'.$legacy->public_id];
+        $this->assertSame('FAIL', $binds['status'], $report['output']);
+        $this->assertStringContainsString('document_sha256', $binds['detail']);
+        $this->assertStringContainsString('field_schema_sha256', $binds['detail']);
+        $this->assertStringContainsString('material_values_sha256', $binds['detail']);
+    }
+
     public function test_an_altered_v2_row_no_longer_verifies_in_app(): void
     {
         $scenario = SigningScenario::create();
@@ -358,6 +393,17 @@ class OfflineEvidenceVerifierTest extends TestCase
                 $manifest['files'][$index]['bytes'] = strlen($contents);
             }
         }
+
+        file_put_contents($directory.'/manifest.json', json_encode($manifest, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+    }
+
+    /** Drop one member from the export and from its manifest, as an export without that file. */
+    private function remove(string $directory, string $member): void
+    {
+        unlink($directory.'/'.$member);
+
+        $manifest = json_decode((string) file_get_contents($directory.'/manifest.json'), true, 512, JSON_THROW_ON_ERROR);
+        $manifest['files'] = array_values(array_filter($manifest['files'], static fn (array $entry): bool => $entry['file'] !== $member));
 
         file_put_contents($directory.'/manifest.json', json_encode($manifest, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
     }
