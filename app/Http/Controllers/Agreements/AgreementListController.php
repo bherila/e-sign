@@ -8,9 +8,12 @@ use App\Domain\Delivery\Mail\RecipientDeliveryReader;
 use App\Domain\Identity\Enums\WorkspacePermission;
 use App\Domain\Identity\Models\Workspace;
 use App\Domain\Integration\Native\EnvelopeCatalog;
+use App\Domain\Integration\SendRequests\SendRequest;
+use App\Domain\Integration\SendRequests\SendRequests;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Agreements\ListAgreementsRequest;
 use App\Http\Resources\Api\V1\EnvelopeSummaryResource;
+use App\Models\User;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Route;
@@ -28,6 +31,7 @@ class AgreementListController extends Controller
     public function __construct(
         private readonly EnvelopeCatalog $catalog,
         private readonly RecipientDeliveryReader $deliveries,
+        private readonly SendRequests $sendRequests,
     ) {}
 
     public function index(ListAgreementsRequest $request): View|JsonResponse
@@ -52,6 +56,10 @@ class AgreementListController extends Controller
                     // on. Shown to whoever may act on it (resend, correct the address, cancel),
                     // and to nobody else. No email is sent about a bounce.
                     'attention' => $canCreate ? $this->attention($workspace) : [],
+                    // Agents waiting for a person to approve a send (issue #252): the ones this
+                    // person may decide, which is their own agents' and, for an owner or
+                    // administrator, everyone's. Each row of the list carries a badge for them.
+                    'approvals' => $this->approvals($workspace, $request->currentUser()),
                 ],
             ]);
         }
@@ -69,6 +77,26 @@ class AgreementListController extends Controller
                 static fn (mixed $envelope): array => EnvelopeSummaryResource::make($envelope)->resolve($request),
             ));
         });
+    }
+
+    /**
+     * @return list<array{requestId: string, envelopeId: string, title: string, requestedBy: string, requestedAt: string, expiresAt: string, url: string}>
+     */
+    private function approvals(Workspace $workspace, User $viewer): array
+    {
+        if (! Route::has('agreements.show')) {
+            return [];
+        }
+
+        return array_map(static fn (SendRequest $request): array => [
+            'requestId' => $request->public_id,
+            'envelopeId' => $request->envelope->public_id,
+            'title' => $request->envelope->title,
+            'requestedBy' => $request->requesterLabel(),
+            'requestedAt' => $request->requested_at->toIso8601String(),
+            'expiresAt' => $request->expires_at->toIso8601String(),
+            'url' => route('agreements.show', ['workspace' => $workspace->public_id, 'envelope' => $request->envelope->public_id]),
+        ], $this->sendRequests->pendingVisibleTo($workspace, $viewer));
     }
 
     /**

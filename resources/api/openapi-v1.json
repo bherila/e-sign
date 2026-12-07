@@ -739,7 +739,7 @@
         ],
         "operationId": "sendEnvelope",
         "summary": "Issue the invitations.",
-        "description": "Legal from `draft` only; sending twice is `409 illegal_transition`.\n\nThis is the last cheap moment: after it, correcting material content means a new envelope. The gate is strict and reports **every** problem at once under `details.problems`, so a caller fixing an envelope sees the whole list rather than discovering the next problem after fixing the previous one.\n\nA requested assurance level the deployment cannot actually meet is a problem here, never a silent downgrade.\n\nSending resolves every text anchor against the envelope's document and stores the resulting rectangles with the transition. An anchor that cannot be placed is one of the problems; an absent optional anchor omits its field, recorded in `omitted_anchor_fields`.",
+        "description": "Legal from `draft` only; sending twice is `409 illegal_transition`.\n\nThis is the last cheap moment: after it, correcting material content means a new envelope. The gate is strict and reports **every** problem at once under `details.problems`, so a caller fixing an envelope sees the whole list rather than discovering the next problem after fixing the previous one.\n\nA requested assurance level the deployment cannot actually meet is a problem here, never a silent downgrade.\n\nSending resolves every text anchor against the envelope's document and stores the resulting rectangles with the transition. An anchor that cannot be placed is one of the problems; an absent optional anchor omits its field, recorded in `omitted_anchor_fields`.\n\nAn agent that may not send (one acting for a person whose agent permissions do not let it send, or a service credential calling `send_envelope` over MCP while it may not send) does not send: the call records a send request for a person in the workspace to approve, and answers `202` with the draft, its `send_request`, and `approval: pending`. Asking again while a request is pending answers `202` with the same request. Follow it with `GET /envelopes/{envelope}`.",
         "parameters": [
           {
             "name": "envelope",
@@ -768,6 +768,35 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Envelope"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Nothing was sent: this caller may not send, so a person was asked to approve the send. The draft, with its pending `send_request` and `approval: pending`. Open `console_url` to see it in the app.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "approval",
+                        "send_request"
+                      ],
+                      "properties": {
+                        "approval": {
+                          "type": "string",
+                          "enum": [
+                            "pending"
+                          ]
+                        }
+                      }
+                    }
+                  ]
                 }
               }
             }
@@ -823,7 +852,7 @@
             }
           },
           "403": {
-            "description": "The credential is valid but was not granted the scope this endpoint requires (`error.code` is `insufficient_scope`), or it is an agent holding a person's OAuth token and that person's agent permissions in the workspace do not let their agents send, cancel or resend invitations (`error.code` is `agent_send_disabled`). A service credential is never refused `agent_send_disabled`.",
+            "description": "The credential is valid but was not granted the scope this endpoint requires (`error.code` is `insufficient_scope`). An agent that may not send is not refused here: it is answered `202` instead.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3546,6 +3575,7 @@
                   "too_many_requests",
                   "destination_refused",
                   "document_unavailable",
+                  "identity_provider_unavailable",
                   "unknown_event_name",
                   "unsupported",
                   "internal_error"
@@ -4225,6 +4255,17 @@
             "type": "string",
             "format": "uri",
             "description": "Where a person in the workspace opens this agreement in the app, to review a draft and send it, or to follow it. Requires signing in; it grants nothing by itself."
+          },
+          "send_request": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SendRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The latest request an agent made to send this envelope and where it stands; null when no agent has asked."
           },
           "created_at": {
             "type": [
@@ -6749,6 +6790,120 @@
             "items": {
               "$ref": "#/components/schemas/DownloadLink"
             }
+          }
+        }
+      },
+      "SendRequest": {
+        "type": "object",
+        "description": "An agent's request to send a draft it was not allowed to send itself. A person in the workspace approves it (the envelope is then sent as them, exactly as the draft stood when the agent asked) or declines it, with a reason the agent can read. Any edit to the draft, a send or cancel by a person, or `expires_at` passing settles it otherwise. `state` is where it stands now: a pending request whose time has passed reads `expired`, and one whose draft has changed reads `invalidated`, even before anything has recorded that.",
+        "required": [
+          "id",
+          "state",
+          "requested_at",
+          "expires_at",
+          "requested_via",
+          "requested_by",
+          "content_sha256"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "approved",
+              "declined",
+              "expired",
+              "invalidated"
+            ],
+            "description": "`pending`: waiting for a person. `approved`: a person approved it and the envelope was sent as them. `declined`: a person declined it; see `decline_reason`. `expired`: nobody decided before `expires_at`. `invalidated`: the request no longer describes the envelope; see `invalidated_reason`."
+          },
+          "requested_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "requested_via": {
+            "type": "string",
+            "enum": [
+              "mcp",
+              "rest"
+            ]
+          },
+          "requested_by": {
+            "type": "object",
+            "required": [
+              "type",
+              "name",
+              "client_name"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "person",
+                  "service_credential"
+                ],
+                "description": "`person`: an agent acting for a person with their OAuth token. `service_credential`: a service credential."
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The person's name, or the service credential's label."
+              },
+              "client_name": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The OAuth client acting for the person; null for a service credential."
+              }
+            }
+          },
+          "content_sha256": {
+            "type": "string",
+            "description": "The digest of the draft as it stood when the agent asked: its title, documents, recipients, filled-in values, contract and settings. What a person approves is exactly this."
+          },
+          "settled_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "settled_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of the person who approved or declined it."
+          },
+          "decline_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the person who declined it wrote, if anything."
+          },
+          "invalidated_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "draft_changed",
+              "envelope_sent",
+              "envelope_closed",
+              null
+            ],
+            "description": "`draft_changed`: the draft was edited after the agent asked. `envelope_sent`: a person sent it. `envelope_closed`: it was cancelled or otherwise left `draft` unsent."
           }
         }
       }

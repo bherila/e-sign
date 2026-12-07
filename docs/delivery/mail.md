@@ -118,6 +118,7 @@ from the same source and the two cannot drift.
 | `completed` | every party | a download URL, optional |
 | `otp` | a guest starting a signing session | **never** — see below |
 | `admin_failure` | the workspace's owners | no |
+| `send_request` | the person whose agent asked to send, and the workspace's owners and administrators | the agreement's page in the app, which requires signing in ([send requests](../operations/workspace-settings.md#send-requests)) |
 
 `expired` is separate from `cancelled` rather than reusing it. An expiry is the clock
 arriving and a cancellation is a person deciding; telling somebody their agreement "was

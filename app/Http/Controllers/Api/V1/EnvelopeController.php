@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Domain\Identity\Audit\AuditChannel;
 use App\Domain\Integration\Native\EnvelopeCatalog;
 use App\Domain\Integration\Native\EnvelopeService;
+use App\Domain\Integration\SendRequests\SendRequester;
+use App\Domain\Integration\SendRequests\SendRequests;
 use App\Http\Requests\Api\V1\CancelEnvelopeRequest;
 use App\Http\Requests\Api\V1\EnvelopeRequest;
 use App\Http\Requests\Api\V1\ListEnvelopesRequest;
@@ -32,6 +35,7 @@ use Symfony\Component\HttpFoundation\Response;
  * | Situation | Status |
  * |---|---|
  * | created | `201` |
+ * | send asked for, waiting for a person to approve it (an agent that may not send) | `202` |
  * | read, patched, sent, cancelled, invitation resent | `200` |
  * | id belongs to another workspace, or to nothing | `404` |
  * | the transition is illegal from this state (send twice, cancel a completed envelope) | `409` |
@@ -45,6 +49,8 @@ class EnvelopeController extends ApiController
     public function __construct(
         private readonly EnvelopeService $envelopes,
         private readonly EnvelopeCatalog $catalog,
+        private readonly SendRequests $sendRequests,
+        private readonly AuditChannel $channel,
     ) {}
 
     /**
@@ -118,6 +124,22 @@ class EnvelopeController extends ApiController
      */
     public function send(EnvelopeRequest $request): JsonResponse
     {
+        // An agent that may not send asks instead (issue #252): the request is recorded on the
+        // draft, a person approves or declines it in the app, and the answer is `202` with the
+        // draft, its `send_request`, and `approval: pending`. Asking again while one is pending
+        // returns that one.
+        $requester = SendRequester::forSend($request->principal(), $this->channel);
+
+        if ($requester !== null) {
+            $this->sendRequests->request($request->envelope(), $requester);
+            $envelope = $request->envelope()->refresh()->load('recipients');
+
+            return $this->item(
+                [...EnvelopeResource::make($envelope)->resolve($request), 'approval' => 'pending'],
+                Response::HTTP_ACCEPTED,
+            );
+        }
+
         $envelope = $this->envelopes->send($request->envelope(), $request->credential(), $request->person());
 
         return $this->item(EnvelopeResource::make($envelope)->resolve($request));

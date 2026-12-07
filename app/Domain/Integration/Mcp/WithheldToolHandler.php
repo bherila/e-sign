@@ -61,9 +61,10 @@ final readonly class WithheldToolHandler implements RequestHandlerInterface
         $error = match (true) {
             $withheld->reason === WithheldReason::Policy && $withheld->detail === AgentSendPolicy::DISABLED => [
                 'code' => AgentSendPolicy::DISABLED,
-                'message' => "This connection may not send, cancel or resend invitations, so {$request->name} is not "
+                'message' => "This connection may not cancel envelopes or resend invitations, so {$request->name} is not "
                     .'available. An owner or administrator decides whether a person\'s agents, or a service credential, '
-                    .'may send; until then, prepare a draft and a person sends it.',
+                    .'may send; until then, a person does it in the app. send_envelope still works: it asks a person to '
+                    .'approve the send.',
             ],
             $withheld->reason === WithheldReason::MissingScope => [
                 'code' => 'insufficient_scope',

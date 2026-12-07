@@ -123,7 +123,10 @@ class McpToolCatalogTest extends TestCase
 
             $this->assertSame($effect, $tool->operation->effect, $name);
             $this->assertSame($sends, $tool->sends(), $name);
-            $this->assertSame($sends ? [McpToolCatalog::SEND_TAG] : [], $tool->operation->tags, $name);
+            // send_envelope alone is also callable by a connection that may not send: it asks instead (issue #252).
+            $tags = $name === 'send_envelope' ? [McpToolCatalog::SEND_TAG, McpToolCatalog::REQUEST_TAG] : [McpToolCatalog::SEND_TAG];
+            $this->assertSame($sends ? $tags : [], $tool->operation->tags, $name);
+            $this->assertSame($name === 'send_envelope', $tool->asks(), $name);
             $this->assertSame(IdempotencyKey::HeaderAndArgument, $tool->operation->safety->idempotencyKey, $name);
 
             $this->assertNotNull($annotations, $name);

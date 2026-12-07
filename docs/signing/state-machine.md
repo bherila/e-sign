@@ -236,6 +236,12 @@ mismatch is the same `StaleReview`. Without it, a save from a page still showing
 terms would succeed and return the current digest and version, and the page would carry a
 review of terms it never displayed into its acceptance.
 
+`submitValues()` also takes `clear`, field ids whose stored value is deleted. Each is checked
+like a value (`assertRecipientMaySubmit`: own, not read-only, not service-supplied, not frozen)
+and additionally refused for a required field (`field_required`). A deleted row advances the
+version, and the material digest when the field is material; a clear of a field with no row is
+acknowledged in `fieldIds` without a transition.
+
 **A required field is complete when it holds a value somebody supplied, not when it holds a
 row.** `null` is nothing, `false` is a refusal rather than an answer, and a string that trims to
 empty is a blank box. Counting rows meant a required checkbox — which `FieldMateriality`

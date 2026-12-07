@@ -36,6 +36,15 @@ Route::middleware(['web', 'auth', 'provider-session'])
         Route::get('/{envelope}/events', [AgreementController::class, 'events'])->name('events');
         Route::post('/{envelope}/send', [AgreementController::class, 'send'])->name('send');
         Route::post('/{envelope}/cancel', [AgreementController::class, 'cancel'])->name('cancel');
+
+        // An agent's request to send this draft (issue #252): approving sends it as the signed-in
+        // person; declining closes the request with an optional reason the agent can read.
+        Route::post('/{envelope}/send-requests/{sendRequest}/approve', [AgreementController::class, 'approveSendRequest'])
+            ->whereUlid('sendRequest')
+            ->name('send-requests.approve');
+        Route::post('/{envelope}/send-requests/{sendRequest}/decline', [AgreementController::class, 'declineSendRequest'])
+            ->whereUlid('sendRequest')
+            ->name('send-requests.decline');
         // A fresh invitation to the recipient being waited on (InvitationResender). Throttled
         // as well as cooled down per recipient: the cooldown protects the recipient's inbox,
         // the throttle protects the mail queue from one session.

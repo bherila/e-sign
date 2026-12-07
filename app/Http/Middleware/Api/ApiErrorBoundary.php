@@ -90,7 +90,15 @@ class ApiErrorBoundary
 
     private function render(ApiException $exception): JsonResponse
     {
-        return response()->json($exception->toArray(), $exception->status());
+        $response = response()->json($exception->toArray(), $exception->status());
+
+        // Retryable by design: say when, as the auth package's own rendering of it does.
+        if ($exception->errorCode === ErrorCode::IdentityProviderUnavailable) {
+            $response->headers->set('Retry-After', '30');
+            $response->headers->set('Cache-Control', 'private, no-store');
+        }
+
+        return $response;
     }
 
     /**
