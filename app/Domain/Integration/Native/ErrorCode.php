@@ -132,6 +132,15 @@ enum ErrorCode: string
      */
     case DocumentUnavailable = 'document_unavailable';
 
+    /**
+     * The identity provider could not confirm that the person behind an OAuth access token is
+     * still active, while provider identity enforcement is on (docs/operations/provider-identity.md).
+     *
+     * Fail closed and retryable: nothing ran, the token is not revoked, and the answer carries
+     * `Retry-After`. A service credential never sees it; it is not a provider identity.
+     */
+    case IdentityProviderUnavailable = 'identity_provider_unavailable';
+
     /* ------------------------------------------------------------------------ 500 */
 
     case InternalError = 'internal_error';
@@ -161,7 +170,8 @@ enum ErrorCode: string
             self::UnknownEventName => Response::HTTP_UNPROCESSABLE_ENTITY,
             self::TooManyRequests => Response::HTTP_TOO_MANY_REQUESTS,
             self::Unsupported => Response::HTTP_NOT_IMPLEMENTED,
-            self::DocumentUnavailable => Response::HTTP_SERVICE_UNAVAILABLE,
+            self::DocumentUnavailable,
+            self::IdentityProviderUnavailable => Response::HTTP_SERVICE_UNAVAILABLE,
             self::InternalError => Response::HTTP_INTERNAL_SERVER_ERROR,
         };
     }

@@ -3546,6 +3546,7 @@
                   "too_many_requests",
                   "destination_refused",
                   "document_unavailable",
+                  "identity_provider_unavailable",
                   "unknown_event_name",
                   "unsupported",
                   "internal_error"
