@@ -29,8 +29,6 @@ final class McpAccessSettingTest extends TestCase
     use InteractsWithMcp;
     use RefreshDatabase;
 
-    protected array $envOverrides = ['OAUTH_SERVER_ENABLED' => 'true'];
-
     private Workspace $workspace;
 
     private User $owner;
@@ -112,7 +110,6 @@ final class McpAccessSettingTest extends TestCase
 
     public function test_switched_off_the_endpoint_is_a_404_for_the_workspaces_agents_and_nobody_elses(): void
     {
-        $this->useAgentOAuthKeys();
         $scenario = NativeApiScenario::create();
         $workspace = $scenario->workspace;
         $person = User::factory()->create();

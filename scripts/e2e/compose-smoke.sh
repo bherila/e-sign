@@ -105,7 +105,6 @@ ESIGN_SEAL_PRIVATE_KEY_PATH=/keys/seal.test.pkey
 ESIGN_SEAL_CHAIN_PATH=/keys/root.test.crt
 ESIGN_FINALIZATION_RESUME_AFTER_MINUTES=1
 ESIGN_SEAL_READINESS=attested
-OAUTH_SERVER_ENABLED=true
 PASSPORT_PRIVATE_KEY="$(printf '%s\n' "$oauth_private" | one_line)"
 PASSPORT_PUBLIC_KEY="$(printf '%s\n' "$oauth_public" | one_line)"
 ENV

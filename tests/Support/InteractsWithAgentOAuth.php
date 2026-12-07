@@ -15,10 +15,10 @@ use RuntimeException;
  * The agent OAuth flow (issue #242) as a test drives it: a self-registered public client, the
  * consent screen with its workspace picker, and the PKCE code exchange.
  *
- * A test class using this also sets `$envOverrides = ['OAUTH_SERVER_ENABLED' => 'true']`: the
- * auth package decides at boot whether the server is on. The signing keys are generated once per
- * process (a 2048-bit RSA pair costs a noticeable fraction of a second) and handed to Passport
- * through configuration, as a deployment does with PASSPORT_PRIVATE_KEY/PASSPORT_PUBLIC_KEY.
+ * The server runs wherever its signing keys are configured, which the auth package reads at boot,
+ * so this puts a pair in the environment before the application is created, as a deployment does
+ * with PASSPORT_PRIVATE_KEY/PASSPORT_PUBLIC_KEY (one line each, newlines written as `\n`). The
+ * pair is generated once per process: a 2048-bit RSA pair costs a noticeable fraction of a second.
  */
 trait InteractsWithAgentOAuth
 {
@@ -27,7 +27,8 @@ trait InteractsWithAgentOAuth
     /** @var array{private: string, public: string}|null */
     private static ?array $agentOAuthKeys = null;
 
-    protected function useAgentOAuthKeys(): void
+    /** @return array<string, string> */
+    protected function bootEnvironment(): array
     {
         if (self::$agentOAuthKeys === null) {
             $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
@@ -40,10 +41,11 @@ trait InteractsWithAgentOAuth
             self::$agentOAuthKeys = ['private' => (string) $private, 'public' => (string) ($details['key'] ?? '')];
         }
 
-        config([
-            'passport.private_key' => self::$agentOAuthKeys['private'],
-            'passport.public_key' => self::$agentOAuthKeys['public'],
-        ]);
+        return [
+            ...parent::bootEnvironment(),
+            'PASSPORT_PRIVATE_KEY' => str_replace("\n", '\n', self::$agentOAuthKeys['private']),
+            'PASSPORT_PUBLIC_KEY' => str_replace("\n", '\n', self::$agentOAuthKeys['public']),
+        ];
     }
 
     protected function member(Workspace $workspace, User $user, WorkspaceRole $role): WorkspaceMembership
