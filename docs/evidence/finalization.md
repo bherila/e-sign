@@ -282,6 +282,14 @@ advanced or qualified claim.
   revision, the executed PDF, the evidence JSON, the completion report, the seal certificate
   chain, the validation report, and a `manifest.json` listing every file with its SHA-256 and
   what that digest covers.
+- The bundled `seal-certificate.pem` is the certificate the executed PDF was sealed under,
+  resolved by the artifact's recorded `seal_key_id` through `SealCertificateDirectory` and
+  included only when it hashes to the recorded `seal_certificate_sha256` — never the active
+  seal configuration, which after a rotation is a different key. When that certificate is not
+  available here (the key id is not configured, its file is unreadable, or the configured file
+  is a different certificate) nothing is substituted: the archive carries
+  `seal-certificate-unavailable.txt` naming the key id, fingerprint and reason, the manifest
+  records `seal_certificate_included: false` and repeats the reason in `notes`.
 
 The manifest is **not** signed, on purpose: signing an inventory of its own evidence with the
 same key adds no independent assurance. The seal that matters is inside the executed PDF.
