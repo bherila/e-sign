@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\Delivery\Webhooks\Jobs;
 
 use App\Domain\Delivery\Outbound\Exceptions\DestinationRefusedException;
+use App\Domain\Delivery\Relay\RelayLease;
 use App\Domain\Delivery\Webhooks\DeliveryState;
 use App\Domain\Delivery\Webhooks\Models\WebhookDelivery;
 use App\Domain\Delivery\Webhooks\TextRedactor;
@@ -17,6 +18,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
+use Illuminate\Support\Facades\DB;
 
 /**
  * One attempt to deliver one event to one endpoint.
@@ -31,6 +33,14 @@ use Illuminate\Http\Client\Response;
  * excerpt and transport error alike — goes through the redactor before it is
  * stored, because a receiver's error page routinely echoes the request headers
  * it did not like.
+ *
+ * **One job may not be the only job.** The relay (`esign:delivery:relay`)
+ * dispatches an attempt again once its lease runs out, so a job that was merely
+ * slow can meet a second copy of itself. Before it sends, the job claims the
+ * row with a compare-and-swap on `claimed_at`; the loser returns without a
+ * request. And it records an outcome and creates the next attempt in one
+ * transaction, so a crash between the two leaves the attempt open for the relay
+ * rather than failed with a retry that was never written.
  */
 final class DeliverWebhook implements ShouldQueue
 {
@@ -65,6 +75,11 @@ final class DeliverWebhook implements ShouldQueue
             return;
         }
 
+        // Another copy of this job is mid-attempt. It will record the outcome.
+        if (! $this->claim($delivery)) {
+            return;
+        }
+
         $endpoint = $delivery->endpoint;
         $event = $delivery->event;
 
@@ -93,12 +108,14 @@ final class DeliverWebhook implements ShouldQueue
             // interpolates only a filtered host, a scheme, and a resolved address. Uniformity
             // is the point: it is the one path that skipped the control-character strip and
             // the length cap (docs/security/review-2026-09.md finding D-8).
-            $this->settle($delivery, DeliveryState::Failed, error: $redactor->redact(
-                $refusal->getMessage(),
-                $secrets,
-                (int) $config['response_excerpt_bytes'],
-            ));
-            $dispatcher->registerFailure($endpoint);
+            DB::transaction(function () use ($delivery, $dispatcher, $endpoint, $redactor, $refusal, $secrets, $config): void {
+                $this->settle($delivery, DeliveryState::Failed, error: $redactor->redact(
+                    $refusal->getMessage(),
+                    $secrets,
+                    (int) $config['response_excerpt_bytes'],
+                ));
+                $dispatcher->registerFailure($endpoint);
+            });
 
             return;
         }
@@ -147,14 +164,16 @@ final class DeliverWebhook implements ShouldQueue
         $excerpt = $redactor->redact($response->body(), $secrets, (int) $config['response_excerpt_bytes']);
 
         if ($response->successful()) {
-            $this->settle(
-                $delivery,
-                DeliveryState::Succeeded,
-                signatureTimestamp: $timestamp,
-                status: $response->status(),
-                excerpt: $excerpt,
-            );
-            $dispatcher->registerSuccess($endpoint);
+            DB::transaction(function () use ($delivery, $dispatcher, $endpoint, $timestamp, $response, $excerpt): void {
+                $this->settle(
+                    $delivery,
+                    DeliveryState::Succeeded,
+                    signatureTimestamp: $timestamp,
+                    status: $response->status(),
+                    excerpt: $excerpt,
+                );
+                $dispatcher->registerSuccess($endpoint);
+            });
 
             return;
         }
@@ -165,15 +184,17 @@ final class DeliverWebhook implements ShouldQueue
             // will not accept. Repeating it unchanged for two days cannot help,
             // so we stop and let the streak disable the endpoint. Replay is the
             // supported way back once the receiver is fixed.
-            $this->settle(
-                $delivery,
-                DeliveryState::Failed,
-                signatureTimestamp: $timestamp,
-                status: $response->status(),
-                excerpt: $excerpt,
-                error: 'HTTP '.$response->status().' is not retryable; no further attempt will be made.',
-            );
-            $dispatcher->registerFailure($endpoint);
+            DB::transaction(function () use ($delivery, $dispatcher, $endpoint, $timestamp, $response, $excerpt): void {
+                $this->settle(
+                    $delivery,
+                    DeliveryState::Failed,
+                    signatureTimestamp: $timestamp,
+                    status: $response->status(),
+                    excerpt: $excerpt,
+                    error: 'HTTP '.$response->status().' is not retryable; no further attempt will be made.',
+                );
+                $dispatcher->registerFailure($endpoint);
+            });
 
             return;
         }
@@ -198,6 +219,16 @@ final class DeliverWebhook implements ShouldQueue
             || in_array($response->status(), [408, 429], true);
     }
 
+    /**
+     * Record a failed attempt and, when the schedule allows, its successor.
+     *
+     * One transaction: the attempt becomes `failed` with a `next_attempt_at` only
+     * if the attempt that `next_attempt_at` promises is written with it. A crash
+     * in between rolls both back, the attempt stays `pending` and claimed, and
+     * once the claim's lease runs out the relay dispatches it again. The cost is
+     * one repeated request, which the stable event id makes harmless; the
+     * alternative was an attempt that promised a retry nobody would ever make.
+     */
     private function retryOrGiveUp(
         WebhookDelivery $delivery,
         WebhookDispatcher $dispatcher,
@@ -208,23 +239,48 @@ final class DeliverWebhook implements ShouldQueue
     ): void {
         $dueAt = $dispatcher->nextAttemptAt($delivery->attempt);
 
-        $this->settle(
-            $delivery,
-            $dueAt === null ? DeliveryState::Exhausted : DeliveryState::Failed,
-            signatureTimestamp: $signatureTimestamp,
-            status: $status,
-            excerpt: $excerpt,
-            error: $error,
-            nextAttemptAt: $dueAt,
-        );
+        DB::transaction(function () use ($delivery, $dispatcher, $signatureTimestamp, $status, $excerpt, $error, $dueAt): void {
+            $this->settle(
+                $delivery,
+                $dueAt === null ? DeliveryState::Exhausted : DeliveryState::Failed,
+                signatureTimestamp: $signatureTimestamp,
+                status: $status,
+                excerpt: $excerpt,
+                error: $error,
+                nextAttemptAt: $dueAt,
+            );
 
-        if ($dueAt === null) {
-            $dispatcher->registerFailure($delivery->endpoint);
+            if ($dueAt === null) {
+                $dispatcher->registerFailure($delivery->endpoint);
 
-            return;
-        }
+                return;
+            }
 
-        $dispatcher->queueRetry($delivery, $dueAt);
+            $dispatcher->queueRetry($delivery, $dueAt);
+        });
+    }
+
+    /**
+     * Take this attempt, or learn that a live copy of this job already has.
+     *
+     * A conditional update rather than a read: two workers holding the same
+     * pending row would both read it as unclaimed. A claim older than the lease
+     * belongs to a worker that died mid-attempt, and is taken over.
+     */
+    private function claim(WebhookDelivery $delivery): bool
+    {
+        $now = CarbonImmutable::now();
+
+        $claimed = WebhookDelivery::query()
+            ->whereKey($delivery->getKey())
+            ->where('state', DeliveryState::Pending->value)
+            ->where(fn ($query) => $query
+                ->whereNull('claimed_at')
+                ->orWhere('claimed_at', '<=', RelayLease::cutoff($now)))
+            ->toBase()
+            ->update(['claimed_at' => $now, 'lease_expires_at' => RelayLease::from($now)]);
+
+        return $claimed === 1;
     }
 
     private function settle(

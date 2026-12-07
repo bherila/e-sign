@@ -8,6 +8,9 @@ difference between them is the whole of this document:
   not happen, and no transition happens without its event.
 - **Mail, scheduled after that transaction commits.** Mail has no undo. A message enqueued
   inside a transaction that later rolls back has already told somebody something untrue.
+  What the transaction does write is the obligation, an `envelope_mail_intents` row, so a
+  scheduling job lost after the commit is recovered rather than lost with it
+  ([Durability](#durability)).
 
 | | |
 |---|---|
@@ -186,7 +189,8 @@ a stub waiting to be forgotten: an implementation that returned a plausible URL 
 deployment mail dead links and record them as sent, which is the "successful no-op" AGENTS.md
 rules out. The refusal surfaces as a failed `ScheduleEnvelopeMail` job with the interface name
 in the message, and nothing is written to the mail outbox, so no row claims a signer was
-invited when they were not.
+invited when they were not. The event's intent stays unscheduled, so the relay tries it again
+every lease and the `mail_backlog` probe reports it until the minter is fixed.
 
 **What the guest-access module binds:**
 
@@ -222,6 +226,34 @@ The claim and the outbox row are written in one transaction, so a failure betwee
 the recipient uninvited rather than silently skipped. The signing URL is minted *before*
 either, because the placeholder minter throws and a throw must leave the recipient exactly as
 uninvited as they were.
+
+## Durability
+
+The scheduling job is dispatched after the commit, from memory; a process that dies in
+between loses it. So for every event that produces mail (every row of the map above with
+something in the Mail column), the sink also writes an `envelope_mail_intents` row in the
+transition's transaction, beside the outbox event, and the job carries its id.
+
+`App\Domain\Delivery\Events\EnvelopeMailIntents::run()` is the one way an intent becomes
+messages, for the job and for the relay alike. It claims the intent (`scheduled_at`, set with
+`UPDATE … WHERE scheduled_at IS NULL`) and writes every message in the same transaction:
+
+- the relay and a late job reaching the same intent write each message once, which the
+  completion, decline, cancellation, expiry, and owner notices need, since unlike invitations
+  they have no per-recipient claim of their own;
+- a crash halfway through a recipient list rolls the whole list back with the claim, so the
+  retry writes it whole.
+
+`esign:delivery:relay` (every minute, `routes/console.php`) runs any intent still unscheduled a
+lease (`ESIGN_DELIVERY_RELAY_LEASE_SECONDS`, default 300) after it was written, and the
+`mail_backlog` probe counts them. Messages run late are still re-read against the envelope as
+it is then, exactly as the job always did, so an invitation to an envelope cancelled in the
+meantime is not sent.
+
+A scheduling job queued by the previous release carries no intent and schedules directly, as
+before. During a deploy, a worker still on the previous release that picks up a job queued by
+this one ignores the intent id; the relay then runs that intent too, and the non-invitation
+notices of that one event can go out twice. That window closes when the workers restart.
 
 ## Reminders and expiry
 

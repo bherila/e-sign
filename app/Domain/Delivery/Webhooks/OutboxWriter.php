@@ -29,6 +29,12 @@ use Illuminate\Support\Str;
  * queued job dispatched *after* the commit, so a worker can never read an event
  * row that a rollback is about to remove.
  *
+ * That dispatch is the fast path, and it lives in memory: a process that dies
+ * between the commit and the dispatch loses it. The committed row is what
+ * counts. It carries `fanned_out_at = null` until its attempts exist, and
+ * `esign:delivery:relay` fans out any event still in that state a lease after
+ * it was recorded (`App\Domain\Delivery\Relay\DeliveryRelay`).
+ *
  * The completion event carries one more rule that lives with its caller, not
  * here: `signing_request.completed` may only be recorded once the validated
  * final PDF is durably stored and retrievable (AGENTS.md, "Fail closed").

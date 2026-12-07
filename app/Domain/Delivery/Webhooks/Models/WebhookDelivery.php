@@ -30,6 +30,10 @@ use Illuminate\Support\Str;
  * @property string|null $response_excerpt
  * @property string|null $error
  * @property CarbonImmutable|null $next_attempt_at
+ * @property CarbonImmutable|null $lease_expires_at Until when the job last dispatched for
+ *                                                  this row is presumed alive; the relay
+ *                                                  leaves the row alone until then.
+ * @property CarbonImmutable|null $claimed_at When a worker last started this attempt.
  */
 class WebhookDelivery extends Model
 {
@@ -57,6 +61,8 @@ class WebhookDelivery extends Model
             'signature_timestamp' => 'integer',
             'response_status' => 'integer',
             'next_attempt_at' => 'immutable_datetime',
+            'lease_expires_at' => 'immutable_datetime',
+            'claimed_at' => 'immutable_datetime',
         ];
     }
 

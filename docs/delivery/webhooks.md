@@ -135,6 +135,67 @@ and the endpoint's failure streak advances. Fix the receiver, then replay.
 before the connection dropped. This is exactly why the event id is stable and deduplication
 is the receiver's job.
 
+### Durability
+
+Delivery is **at-least-once**, and it survives a crash at any point. The rows are the source
+of truth; the queue jobs dispatched after each commit are only the fast way to act on them.
+
+That dispatch lives in memory, so a process that dies between a commit and its dispatch loses
+the job and leaves a committed row with nothing coming for it. `esign:delivery:relay` runs
+every minute (`routes/console.php`, `delivery:relay`), reads the rows, and finishes what the
+lost job would have done:
+
+| Left behind | How it is recognised | What the relay does |
+|---|---|---|
+| An event never fanned out | `outbox_events.fanned_out_at` still null a lease after the event was recorded | fans it out, in-process |
+| A pending attempt with no job | its `lease_expires_at` has passed and no worker holds a live claim | claims it and dispatches its job again |
+| A failed attempt whose retry was never written | `failed`, `next_attempt_at` set, no next attempt row | writes the retry |
+
+The lease is `ESIGN_DELIVERY_RELAY_LEASE_SECONDS` (default 300, minimum 60). A new attempt's
+lease runs from when it falls due, so a retry waiting for tomorrow is not mistaken for a
+stranded one. Inside the lease the fast path is presumed to be on its way and the relay leaves
+the row alone, so a healthy queue is never second-guessed.
+
+What makes running everything twice safe:
+
+- **Fan-out is idempotent per (event, endpoint).** It runs in one transaction that begins by
+  stamping `fanned_out_at` (`UPDATE … WHERE fanned_out_at IS NULL`); whoever stamps it fans it
+  out, and a second caller — the relay and a late job, or a queue retry — finds it stamped and
+  creates nothing. Each attempt row is written with an insert that ignores the existing
+  `(event, endpoint, attempt)` key, so a fan-out resumed over a first attempt that already
+  exists creates only the missing ones instead of colliding with the first and never reaching
+  the rest. Only the call that wrote a row dispatches its job.
+- **An event goes to the endpoints that existed when it was recorded** and are enabled at
+  fan-out. Normally fan-out runs seconds after the commit and the distinction is invisible;
+  an event recovered late is not delivered to an endpoint created afterwards.
+- **Recording an outcome and writing the retry are one transaction.** An attempt becomes
+  `failed` with a `next_attempt_at` only together with the attempt that promises. A crash in
+  between rolls both back; the attempt stays `pending`, and the relay dispatches it again once
+  the worker's claim is a lease old.
+- **Each attempt is claimed before it is sent.** The job takes the row with a compare-and-swap
+  on `claimed_at`; a second copy of the job — the relay re-dispatching an attempt whose job was
+  only slow — finds it claimed and sends nothing. The relay claims too, by a compare-and-swap
+  on the lease, so two relays running at once (an overlapping tick, two servers) dispatch
+  disjoint rows.
+
+At-least-once still means a receiver can see an event twice: a worker that dies after the
+receiver answered and before the outcome was recorded is indistinguishable from one that died
+before sending, and the attempt is made again. Deduplicate on the event id — `id` in the body
+and the `X-Esign-Event-Id` header — which is the same for every attempt, retry, recovery, and
+replay. `X-Firma-Delivery` names the attempt and changes.
+
+Nothing is relayed on a restored copy (`ESIGN_RESTORE_DRILL`).
+
+**Deploying this.** The migration adds only nullable columns and a table, and stamps
+`fanned_out_at` on every existing event that already has an attempt, or whose workspace had no
+endpoint when it was recorded. An earlier event with endpoints and no attempt at all is left
+for the relay: either no endpoint's filter wanted it, and the relay settles it by creating
+nothing, or its fan-out was lost, and the relay now delivers it, late, to the endpoints that
+existed at the time. Rows the previous release writes while it is still running have no
+lease; the relay counts from their due time instead, and fans out their events again, which
+creates nothing that exists. Failed attempts whose retry an earlier release never wrote are
+recovered as far back as `ESIGN_DELIVERY_RELAY_RETRY_LOOKBACK_HOURS` (default 168).
+
 ### Attempt states
 
 Each attempt is its own row in `webhook_deliveries`.
@@ -240,7 +301,8 @@ DB::transaction(function () use ($envelope, $outbox): void {
 
 The event row and the transition then commit together or roll back together. Fan-out is a
 job dispatched *after* the commit, so a worker can never read an event row a rollback is
-about to remove.
+about to remove. If that job is lost, the relay fans the event out instead
+([Durability](#durability)); the committed row is what guarantees delivery, not the job.
 
 Event names are checked against a closed list: the exact `signing_request.*` names the
 profile documents, or a name of ours prefixed `esign.`. A typo, or an event upstream does not
@@ -266,6 +328,7 @@ php artisan esign:webhook:endpoint:disable <endpoint> [--reason=]
 php artisan esign:webhook:endpoint:enable <endpoint>
 php artisan esign:webhook:replay <event> [--endpoint=]
 php artisan esign:webhook:backlog
+php artisan esign:delivery:relay
 ```
 
 Every command that changes state writes an audit event (`webhook.endpoint.created`,
@@ -277,12 +340,19 @@ output — only the fact that a rotation happened and when the old secret stops 
 every event. Filters match exactly, with no wildcards, so an event family added later is
 never silently delivered to an endpoint that did not ask for it by name.
 
-The `webhook_backlog` readiness probe reports the age of the oldest **overdue** delivery
+The `webhook_backlog` readiness probe reports the age of the oldest **overdue** work
 against `ESIGN_WEBHOOK_BACKLOG_WARN_SECONDS` / `…_FAIL_SECONDS`, plus the number of disabled
 endpoints (a warn, not a fail: delivery has stopped and someone needs to know, but the
-instance is not unready). A retry scheduled for twelve hours from now is the schedule
-working, not a backlog, and is counted separately. `esign:webhook:backlog` prints the same
-snapshot.
+instance is not unready). Overdue work is a pending attempt past its due time, an event not
+yet fanned out, or a failed attempt whose retry was never written; the last two have no
+pending attempt at all, so a probe that read only attempts would report a lost fan-out as an
+empty outbox. A retry scheduled for twelve hours from now is the schedule working, not a
+backlog, and is counted separately. `esign:webhook:backlog` prints the same snapshot, and
+warns when anything has waited longer than the relay lease.
+
+`esign:delivery:relay` is scheduled every minute and safe to run by hand at any time; with
+nothing to do it says so and writes nothing. Run it after an incident (a purged queue, a
+restored `jobs` table) rather than waiting for the next tick.
 
 ## Tests
 
@@ -301,4 +371,6 @@ snapshot.
 | Redirects refused, address pinning | `tests/Unit/Delivery/WebhookTransportOptionsTest.php` |
 | Redaction of stored responses and errors | `tests/Unit/Delivery/TextRedactorTest.php`, `DeliverWebhookTest` |
 | Administration and audit | `tests/Feature/Delivery/Webhooks/WebhookConsoleTest.php` |
-| Backlog probe thresholds | `tests/Feature/Delivery/WebhookBacklogProbeTest.php` |
+| Backlog probe thresholds, events not fanned out, retries never written | `tests/Feature/Delivery/WebhookBacklogProbeTest.php` |
+| Durability: lost fan-out, lost attempt job, partial fan-out, crash between outcome and retry, concurrent relays, no-op | `tests/Feature/Delivery/Relay/WebhookRelayTest.php` |
+| Backfill of `fanned_out_at` | `tests/Feature/Delivery/Relay/RelayColumnsBackfillTest.php` |

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Delivery\Webhooks;
 
+use App\Domain\Delivery\Relay\RelayLease;
 use App\Domain\Delivery\Webhooks\Jobs\DeliverWebhook;
 use App\Domain\Delivery\Webhooks\Models\OutboxEvent;
 use App\Domain\Delivery\Webhooks\Models\WebhookDelivery;
@@ -13,6 +14,8 @@ use App\Domain\Evidence\Retention\RestoreDrill;
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditRecorder;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 /**
  * Turns a recorded event into attempts, and keeps an endpoint's health up to
@@ -31,6 +34,15 @@ use Carbon\CarbonImmutable;
  * delivery job checks again before it puts anything on the wire — a restored
  * database already holds pending deliveries queued before the backup was taken.
  * See {@see RestoreDrill}.
+ *
+ * **Idempotent by (event, endpoint, attempt).** Fan-out may run more than once for
+ * one event — the fast-path job, the relay (`esign:delivery:relay`), a queue retry
+ * of a job that died — and must create each first attempt exactly once. So an
+ * attempt row is written with an insert that ignores the existing unique key, and
+ * only the call that actually wrote the row dispatches its job; a row that
+ * already existed is the relay's to recover if its job was lost. Fan-out itself
+ * runs in one transaction that also stamps `outbox_events.fanned_out_at`, so an
+ * event is either fanned out to every endpoint or to none.
  */
 final class WebhookDispatcher
 {
@@ -45,23 +57,69 @@ final class WebhookDispatcher
     /**
      * Create the first attempt for every endpoint that wants this event.
      *
+     * Returns the first attempts this call created. An event that is already fanned
+     * out returns an empty list and changes nothing, which is what makes a second
+     * call — a duplicate job, the relay reaching an event the fast path also
+     * reached — safe.
+     *
+     * The endpoints are the ones that existed when the event was recorded and are
+     * enabled now. Fan-out normally runs seconds after the commit and the
+     * distinction never shows; when the relay recovers an event late, it must not
+     * deliver it to an endpoint created after the fact, which never asked for it.
+     *
      * @return list<WebhookDelivery>
+     *
+     * @throws RestoreDrillActive When this instance is a restored copy.
      */
     public function fanOut(OutboxEvent $event): array
     {
-        $endpoints = WebhookEndpoint::query()
-            ->enabled()
-            ->where('workspace_id', $event->workspace_id)
-            ->get()
-            ->filter(fn (WebhookEndpoint $endpoint): bool => $endpoint->wants($event->event_name));
+        return $this->fanOutIfPending($event) ?? [];
+    }
 
-        $deliveries = [];
+    /**
+     * {@see fanOut()}, telling an event this call fanned out (the attempts it created, possibly
+     * none) apart from one that was already fanned out (null).
+     *
+     * @return list<WebhookDelivery>|null
+     *
+     * @throws RestoreDrillActive When this instance is a restored copy.
+     */
+    public function fanOutIfPending(OutboxEvent $event): ?array
+    {
+        $this->restoreDrill->assertNotDrilling('to queue a webhook delivery');
 
-        foreach ($endpoints as $endpoint) {
-            $deliveries[] = $this->queueAttempt($event, $endpoint, attempt: 1, dueAt: CarbonImmutable::now());
-        }
+        return DB::transaction(function () use ($event): ?array {
+            // The claim: whoever stamps the row fans it out. A concurrent caller waits on
+            // the row lock and then finds it already stamped.
+            $claimed = DB::table('outbox_events')
+                ->where('id', $event->getKey())
+                ->whereNull('fanned_out_at')
+                ->update(['fanned_out_at' => CarbonImmutable::now()]);
 
-        return $deliveries;
+            if ($claimed !== 1) {
+                return null;
+            }
+
+            $endpoints = WebhookEndpoint::query()
+                ->enabled()
+                ->where('workspace_id', $event->workspace_id)
+                ->when($event->created_at !== null, fn ($query) => $query->where('created_at', '<=', $event->created_at))
+                ->orderBy('id')
+                ->get()
+                ->filter(fn (WebhookEndpoint $endpoint): bool => $endpoint->wants($event->event_name));
+
+            $deliveries = [];
+
+            foreach ($endpoints as $endpoint) {
+                $delivery = $this->queueAttempt($event, $endpoint, attempt: 1, dueAt: CarbonImmutable::now());
+
+                if ($delivery->wasRecentlyCreated) {
+                    $deliveries[] = $delivery;
+                }
+            }
+
+            return $deliveries;
+        });
     }
 
     /**
@@ -168,6 +226,19 @@ final class WebhookDispatcher
     }
 
     /**
+     * Write one attempt and dispatch its job, or find the attempt that already exists.
+     *
+     * `insertOrIgnore` on the (event, endpoint, attempt) key rather than a create
+     * that throws: a fan-out resumed after a crash, a retry the relay recovers, and
+     * a replay racing another replay all reach a row that may already be there,
+     * and the right answer is that row, not an exception that stops the loop
+     * before the endpoints after it. The returned model's `wasRecentlyCreated`
+     * says which happened.
+     *
+     * The job is dispatched after the surrounding commit, and only for a row this
+     * call wrote. If the process dies before it is dispatched, the row is pending
+     * with a lease that runs out, and the relay dispatches it.
+     *
      * @throws RestoreDrillActive When this instance is a restored copy.
      */
     private function queueAttempt(
@@ -178,22 +249,55 @@ final class WebhookDispatcher
     ): WebhookDelivery {
         $this->restoreDrill->assertNotDrilling('to queue a webhook delivery');
 
-        $delivery = WebhookDelivery::create([
+        $now = CarbonImmutable::now();
+
+        $inserted = DB::table('webhook_deliveries')->insertOrIgnore([
+            'public_id' => (string) Str::ulid(),
             'outbox_event_id' => $event->getKey(),
             'webhook_endpoint_id' => $endpoint->getKey(),
             'attempt' => $attempt,
-            'state' => DeliveryState::Pending,
+            'state' => DeliveryState::Pending->value,
             'next_attempt_at' => $dueAt,
+            // The fast path's job is presumed alive until a lease past the moment it is
+            // due; a delayed retry is not stranded while it is still waiting.
+            'lease_expires_at' => RelayLease::from($dueAt->max($now)),
+            'created_at' => $now,
+            'updated_at' => $now,
         ]);
 
-        $job = DeliverWebhook::dispatch($delivery->getKey())
-            ->onQueue($this->queue ?? (string) config('esign.delivery.webhooks.queue', 'default'));
+        $delivery = WebhookDelivery::query()
+            ->where('outbox_event_id', $event->getKey())
+            ->where('webhook_endpoint_id', $endpoint->getKey())
+            ->where('attempt', $attempt)
+            ->sole();
 
-        if ($dueAt->isFuture()) {
-            $job->delay($dueAt);
+        $delivery->wasRecentlyCreated = $inserted === 1;
+
+        if ($delivery->wasRecentlyCreated) {
+            $this->dispatchAttempt($delivery);
         }
 
         return $delivery;
+    }
+
+    /**
+     * Hand an attempt to the queue, after the surrounding transaction commits.
+     *
+     * Also how the relay re-dispatches an attempt whose job was lost: the job claims
+     * the row before it sends, so a second job for one attempt is a no-op, not a
+     * second POST.
+     */
+    public function dispatchAttempt(WebhookDelivery $delivery): void
+    {
+        $job = DeliverWebhook::dispatch($delivery->getKey())
+            ->onQueue($this->queue ?? (string) config('esign.delivery.webhooks.queue', 'default'))
+            ->afterCommit();
+
+        $dueAt = $delivery->next_attempt_at;
+
+        if ($dueAt !== null && $dueAt->isFuture()) {
+            $job->delay($dueAt);
+        }
     }
 
     private function nextAttemptNumber(OutboxEvent $event, WebhookEndpoint $endpoint): int

@@ -27,6 +27,15 @@ use Throwable;
  * count above zero warns rather than fails, because one address that no longer exists is
  * not an outage; a large number of them is.
  *
+ * It also measures the step before a message exists. An envelope event that owes mail records
+ * an `envelope_mail_intents` row in the transition's transaction, and the messages are written
+ * from it after the commit. An intent still unscheduled is mail that should exist and does
+ * not — invisible to a probe that reads only `outbound_mails`, because there is no row there
+ * yet. Its age is judged against the same thresholds as the oldest queued message.
+ *
+ * A queued message whose job was lost is still `queued`, so it is already counted here; the
+ * relay (`esign:delivery:relay`) is what recovers it.
+ *
  * Reads through the query builder rather than Eloquent, like the other probes: readiness has
  * to answer while the application is degraded, and that is not the moment to boot model
  * events and casts.
@@ -45,6 +54,14 @@ final class MailBacklogProbe implements HealthProbe
                 ->where('state', MailState::Queued->value)
                 ->min('created_at');
 
+            $oldestUnscheduledAt = DB::table('envelope_mail_intents')
+                ->whereNull('scheduled_at')
+                ->min('created_at');
+
+            $unscheduled = $oldestUnscheduledAt === null
+                ? 0
+                : DB::table('envelope_mail_intents')->whereNull('scheduled_at')->count();
+
             $failedLast24h = DB::table('outbound_mails')
                 ->where('state', MailState::Failed->value)
                 ->where('state_changed_at', '>=', CarbonImmutable::now()->subDay())
@@ -55,21 +72,13 @@ final class MailBacklogProbe implements HealthProbe
             return ProbeResult::fail($this->name(), 'The mail outbox is unavailable.');
         }
 
-        $backlogStatus = HealthStatus::Ok;
-        $ageSeconds = null;
+        $ageSeconds = $oldestQueuedAt === null ? null : $this->ageOf($oldestQueuedAt);
+        $unscheduledAgeSeconds = $oldestUnscheduledAt === null ? null : $this->ageOf($oldestUnscheduledAt);
 
-        if ($oldestQueuedAt !== null) {
-            $ageSeconds = max(0, CarbonImmutable::now()->getTimestamp() - $this->timestampOf($oldestQueuedAt));
-
-            $warnAt = (int) config('esign.mail.backlog_warn_seconds', 300);
-            $failAt = (int) config('esign.mail.backlog_fail_seconds', 1800);
-
-            $backlogStatus = match (true) {
-                $ageSeconds >= $failAt => HealthStatus::Fail,
-                $ageSeconds >= $warnAt => HealthStatus::Warn,
-                default => HealthStatus::Ok,
-            };
-        }
+        $backlogStatus = HealthStatus::worst([
+            $this->backlogStatus($ageSeconds),
+            $this->backlogStatus($unscheduledAgeSeconds),
+        ]);
 
         $failedWarnAt = (int) config('esign.mail.failed_warn_count', 1);
         $failedFailAt = (int) config('esign.mail.failed_fail_count', 25);
@@ -84,11 +93,36 @@ final class MailBacklogProbe implements HealthProbe
             ? 'No queued mail.'
             : "Oldest queued message is {$ageSeconds}s old.";
 
+        if ($unscheduledAgeSeconds !== null) {
+            $backlogMessage .= " {$unscheduled} envelope event(s) have mail not yet written, the oldest {$unscheduledAgeSeconds}s old.";
+        }
+
         return new ProbeResult(
             $this->name(),
             HealthStatus::worst([$backlogStatus, $failedStatus]),
             "{$backlogMessage} {$failedLast24h} message(s) failed in the last 24h.",
         );
+    }
+
+    private function backlogStatus(?int $ageSeconds): HealthStatus
+    {
+        if ($ageSeconds === null) {
+            return HealthStatus::Ok;
+        }
+
+        $warnAt = (int) config('esign.mail.backlog_warn_seconds', 300);
+        $failAt = (int) config('esign.mail.backlog_fail_seconds', 1800);
+
+        return match (true) {
+            $ageSeconds >= $failAt => HealthStatus::Fail,
+            $ageSeconds >= $warnAt => HealthStatus::Warn,
+            default => HealthStatus::Ok,
+        };
+    }
+
+    private function ageOf(mixed $timestamp): int
+    {
+        return max(0, CarbonImmutable::now()->getTimestamp() - $this->timestampOf($timestamp));
     }
 
     /**

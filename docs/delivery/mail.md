@@ -66,16 +66,20 @@ the change is exactly how a `log` mailer would otherwise get to claim a send.
    dispatched *after commit*. This is the transactional-outbox pattern: a worker can never
    pick up a message whose row is not visible yet, and a rolled-back caller cannot leave a
    job pointing at a row that does not exist.
-4. The job renders the Mailable from `outbound_mails.context` and sends it through
-   `mail.default`. It is `ShouldBeUnique` on the message ULID, so a retried enqueue or a
-   worker restart mid-dispatch cannot put two copies of the same invitation, with the same
-   link, in one mailbox.
+4. The job claims the row (`claimed_at`, a compare-and-swap), renders the Mailable from
+   `outbound_mails.context`, and sends it through `mail.default`. It is `ShouldBeUnique` on
+   the message ULID, and the claim stops a second copy of the job that got past the lock, so
+   a retried enqueue, a worker restart mid-dispatch, or the relay cannot put two copies of the
+   same invitation, with the same link, in one mailbox.
 5. On success the row records `sent_to_provider`, the mailer name, and the normalized
    provider Message-ID from the Symfony `SentMessage`.
-6. On a transport error the attempt count and a redacted error are recorded and the exception
-   is re-thrown so the queue retries. The state stays `queued`, because nothing has been
-   handed over.
+6. On a transport error the attempt count and a redacted error are recorded, the claim is
+   released with the row's lease moved past the queue's backoff, and the exception is
+   re-thrown so the queue retries. The state stays `queued`, because nothing has been handed
+   over.
 7. When the queue gives up, the job's `failed()` hook writes `failed`.
+
+Step 3's dispatch is the fast path, not the guarantee. See [Durability](#durability).
 
 Retries come from `ESIGN_MAIL_TRIES` and `ESIGN_MAIL_BACKOFF`. Send jobs go on their own
 queue (`ESIGN_MAIL_QUEUE`, default `mail`) so mail never waits behind sealing work — **run a
@@ -84,6 +88,48 @@ worker on it**, or nothing is sent:
 ```bash
 php artisan queue:work --queue=mail
 ```
+
+## Durability
+
+The rows are the source of truth; the after-commit dispatch is only the fast way to act on
+them. That dispatch lives in memory, so a process that dies between the commit and the
+dispatch loses it, and two committed things can then sit with nothing coming for them:
+
+- **A `queued` message with no job.** Every row is written with a lease
+  (`outbound_mails.lease_expires_at`, now plus `ESIGN_DELIVERY_RELAY_LEASE_SECONDS`, default
+  300). A send attempt renews it, and a failed attempt moves it past the queue's backoff.
+- **An envelope event whose messages were never written.** The scheduling job
+  (`ScheduleEnvelopeMail`) is itself dispatched after the transition commits. So the event
+  sink also writes an `envelope_mail_intents` row *inside* the transition's transaction:
+  the obligation is as durable as the event. See
+  [`envelope-events.md`](envelope-events.md#durability).
+
+`esign:delivery:relay` runs every minute (`routes/console.php`, `delivery:relay`) and
+recovers both:
+
+- An intent still unscheduled a lease after it was written is run in-process. Running an
+  intent claims it (`scheduled_at`, compare-and-swap) in the same transaction that writes its
+  messages, so the relay and a late job reaching the same intent write each message once, and
+  a crash halfway through a recipient list writes the whole list on the retry, never half of
+  it twice.
+- A `queued` message whose lease has run out, and that no worker holds a live claim on, is
+  claimed by the relay (a compare-and-swap on its lease; two relays claim disjoint rows) and
+  dispatched again. The relay first releases any `ShouldBeUnique` lock the message still has:
+  the lock is taken when the job is dispatched, before the after-commit push, so a process
+  that died in between would otherwise block the recovery for `uniqueFor()`, six hours.
+
+Mail stays at-least-once. A worker that dies after the provider accepted a message but
+before `sent_to_provider` was recorded looks exactly like one that died before sending, and
+the relay sends it again once the worker's claim is a lease old. The claim makes that the
+only way a second copy can go out.
+
+Nothing is relayed on a restored copy (`ESIGN_RESTORE_DRILL`). A row written by the previous
+release during a deploy has no lease; the relay counts its lease from when its state last
+changed instead. `docs/delivery/webhooks.md#durability` describes the webhook half.
+
+Tested in `tests/Feature/Delivery/Relay/MailRelayTest.php`: a lost send job, a worker that
+died holding its claim, a lost scheduling job, the relay and a late job overlapping, two
+relays at once, and a pass with nothing to do.
 
 ## The mail context
 
@@ -594,6 +640,10 @@ php artisan esign:mail:backlog --all --limit=50
 
 # Send a message again, as a new message linked to the original.
 php artisan esign:mail:resend 01JQZX9K7M4N2P5R8T3V6W1Y0B
+
+# Recover now rather than at the next minute: messages whose job was lost, and envelope
+# events whose messages were never written. Scheduled every minute; safe to run by hand.
+php artisan esign:delivery:relay
 ```
 
 `esign:mail:resend` never rewinds the original row. That row records that an attempt was
@@ -603,7 +653,12 @@ context — including its action URL — is replayed verbatim; whether that cred
 valid is decided by its own expiry, not silently rewritten here.
 
 The `mail_backlog` readiness probe reports the same two numbers to a monitor: the age of the
-oldest `queued` message and the count that reached `failed` in the last 24 hours. Thresholds
+oldest `queued` message and the count that reached `failed` in the last 24 hours. It also
+counts envelope events whose messages have not been written yet (unscheduled
+`envelope_mail_intents`), judged by age against the same thresholds: a lost scheduling job
+leaves no `outbound_mails` row to be old, so without this a lost completion notice would read
+as an empty outbox. A message whose send job was lost is still `queued`, so it is already
+counted; `esign:mail:backlog` prints the intent count beside the oldest queued message. Thresholds
 are `ESIGN_MAIL_BACKLOG_WARN_SECONDS`, `ESIGN_MAIL_BACKLOG_FAIL_SECONDS`,
 `ESIGN_MAIL_FAILED_WARN_COUNT`, and `ESIGN_MAIL_FAILED_FAIL_COUNT`. It counts `queued` only:
 a message at `sent_to_provider` is out of the application's hands, and counting it would make

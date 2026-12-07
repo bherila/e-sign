@@ -8,7 +8,9 @@ use App\Domain\Delivery\Mail\MailContext;
 use App\Domain\Delivery\Mail\MailEventSource;
 use App\Domain\Delivery\Mail\MailKind;
 use App\Domain\Delivery\Mail\MailState;
+use App\Domain\Delivery\Relay\RelayLease;
 use App\Domain\Identity\Models\Workspace;
+use Carbon\CarbonImmutable;
 use Database\Factories\OutboundMailFactory;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\Factory;
@@ -45,6 +47,8 @@ use Illuminate\Support\Str;
  * @property string|null $related_type
  * @property string|null $related_id
  * @property int|null $resent_from_id
+ * @property CarbonImmutable|null $lease_expires_at
+ * @property CarbonImmutable|null $claimed_at
  */
 class OutboundMail extends Model
 {
@@ -60,6 +64,7 @@ class OutboundMail extends Model
         'context',
         'state',
         'state_changed_at',
+        'lease_expires_at',
         'related_type',
         'related_id',
         'resent_from_id',
@@ -84,6 +89,8 @@ class OutboundMail extends Model
             'context' => 'array',
             'state_changed_at' => 'datetime',
             'attempts' => 'integer',
+            'lease_expires_at' => 'immutable_datetime',
+            'claimed_at' => 'immutable_datetime',
         ];
     }
 
@@ -200,6 +207,54 @@ class OutboundMail extends Model
     {
         $this->last_error = $redactedError;
         $this->moveTo(MailState::Failed);
+    }
+
+    /**
+     * Take this message for one send attempt, or learn that a live worker already has.
+     *
+     * A compare-and-swap rather than a read, because the relay may dispatch a message
+     * again once its lease runs out and the original job may only have been slow: two
+     * workers holding the same `queued` row must not both hand it to a transport. A claim
+     * older than the lease belongs to a worker that died mid-send, and is taken over.
+     */
+    public function claimForSending(): bool
+    {
+        $now = CarbonImmutable::now();
+
+        $claimed = self::query()
+            ->whereKey($this->getKey())
+            ->where('state', MailState::Queued->value)
+            ->where(fn (Builder $query) => $query
+                ->whereNull('claimed_at')
+                ->orWhere('claimed_at', '<=', RelayLease::cutoff($now)))
+            ->toBase()
+            ->update(['claimed_at' => $now, 'lease_expires_at' => RelayLease::from($now)]);
+
+        if ($claimed !== 1) {
+            return false;
+        }
+
+        $this->forceFill(['claimed_at' => $now, 'lease_expires_at' => RelayLease::from($now)]);
+        $this->syncOriginalAttributes(['claimed_at', 'lease_expires_at']);
+
+        return true;
+    }
+
+    /**
+     * Give the claim back after an attempt the queue will retry.
+     *
+     * The queue owns the retry and waits `$retryInSeconds` before it; the lease is pushed
+     * past that wait so the relay does not mistake a message in its backoff for a stranded
+     * one.
+     */
+    public function releaseClaim(int $retryInSeconds): void
+    {
+        $now = CarbonImmutable::now();
+
+        self::query()->whereKey($this->getKey())->toBase()->update([
+            'claimed_at' => null,
+            'lease_expires_at' => RelayLease::from($now->addSeconds(max(0, $retryInSeconds))),
+        ]);
     }
 
     public function recordAttemptStarted(): void

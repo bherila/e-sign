@@ -1,0 +1,318 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Feature\Delivery\Relay;
+
+use App\Domain\Delivery\Events\DeliveryEnvelopeEventSink;
+use App\Domain\Delivery\Events\DownloadUrlMinter;
+use App\Domain\Delivery\Events\Jobs\ScheduleEnvelopeMail;
+use App\Domain\Delivery\Events\SigningUrlMinter;
+use App\Domain\Delivery\Mail\Jobs\SendOutboundMail;
+use App\Domain\Delivery\Mail\MailKind;
+use App\Domain\Delivery\Mail\MailOutbox;
+use App\Domain\Delivery\Mail\MailRecipient;
+use App\Domain\Delivery\Mail\MailState;
+use App\Domain\Delivery\Mail\Models\OutboundMail;
+use App\Domain\Delivery\Relay\DeliveryRelay;
+use App\Domain\Delivery\Webhooks\Jobs\DispatchOutboxEvent;
+use App\Domain\Identity\Models\Workspace;
+use App\Domain\Signing\Contracts\AnchorResolution;
+use App\Domain\Signing\Envelopes\EnvelopeStateMachine;
+use App\Domain\Signing\Models\Envelope;
+use Carbon\CarbonImmutable;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
+use Tests\Support\FakeDownloadUrlMinter;
+use Tests\Support\FakeSigningUrlMinter;
+use Tests\Support\SigningScenario;
+use Tests\Support\SyntheticMailContext;
+use Tests\TestCase;
+
+/**
+ * The mail half of the relay: a committed message, or a committed envelope event that owes
+ * messages, is eventually handed to a transport even when the job that should have done it
+ * never reached the queue.
+ *
+ * Mail has no undo, so the second half of every test is the same: whatever ran twice — the
+ * relay and a late fast-path job, or two relays — wrote and sent each message once.
+ */
+class MailRelayTest extends TestCase
+{
+    use RefreshDatabase;
+
+    /** @var array<int, true> */
+    private array $ran = [];
+
+    private SigningScenario $scenario;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        Queue::fake();
+
+        $this->scenario = SigningScenario::create();
+        $this->app->instance(SigningUrlMinter::class, new FakeSigningUrlMinter);
+        $this->app->instance(DownloadUrlMinter::class, new FakeDownloadUrlMinter);
+    }
+
+    public function test_a_message_whose_send_job_never_reached_the_queue_is_sent_by_the_relay(): void
+    {
+        $mail = $this->enqueue('avery@counterparty.test');
+
+        // The process died after the commit and before the after-commit dispatch.
+        $this->dropQueuedJobs();
+
+        $this->relay();
+        Queue::assertNotPushed(SendOutboundMail::class);
+
+        $this->travel(10)->minutes();
+        $this->relay();
+        $this->drain();
+
+        $this->assertSame(MailState::SentToProvider, $mail->refresh()->state);
+        $this->assertSame(1, $mail->attempts);
+
+        // Once sent, there is nothing left for a later pass.
+        $this->travel(10)->minutes();
+        $this->relay();
+        $this->drain();
+        $this->assertSame(1, $mail->refresh()->attempts);
+    }
+
+    public function test_a_message_the_relay_sent_is_not_sent_again_by_the_late_original_job(): void
+    {
+        $mail = $this->enqueue('avery@counterparty.test');
+        [$original] = $this->takeQueued(SendOutboundMail::class);
+
+        $this->travel(10)->minutes();
+        $this->relay();
+        $this->drain();
+
+        $this->assertSame(MailState::SentToProvider, $mail->refresh()->state);
+
+        $this->app->call([$original, 'handle']);
+
+        $this->assertSame(1, $mail->refresh()->attempts);
+    }
+
+    public function test_a_message_whose_worker_died_mid_send_is_sent_once_its_claim_runs_out(): void
+    {
+        $mail = $this->enqueue('avery@counterparty.test');
+        $this->dropQueuedJobs();
+
+        // A worker took the message and died before recording anything.
+        $this->assertTrue($mail->claimForSending());
+
+        $this->travel(2)->minutes();
+        $this->relay();
+        Queue::assertNotPushed(SendOutboundMail::class);
+
+        $this->travel(10)->minutes();
+        $this->relay();
+        $this->drain();
+
+        $this->assertSame(MailState::SentToProvider, $mail->refresh()->state);
+    }
+
+    public function test_a_scheduling_job_queued_by_the_previous_release_still_writes_its_mail(): void
+    {
+        $envelope = $this->sentEnvelope();
+        $floor = (int) OutboundMail::query()->max('id');
+
+        $this->machine()->cancel($envelope, 'Superseded by a revised draft.');
+        $this->dropQueuedJobs();
+
+        // The shape the previous release queued: no intent.
+        $this->app->call([new ScheduleEnvelopeMail($envelope->public_id, 'signing_request.cancelled'), 'handle']);
+
+        $this->assertSame(2, OutboundMail::query()->where('id', '>', $floor)->count());
+    }
+
+    public function test_envelope_mail_whose_scheduling_job_never_reached_the_queue_is_written_by_the_relay(): void
+    {
+        $envelope = $this->sentEnvelope();
+        $floor = (int) OutboundMail::query()->max('id');
+
+        $this->machine()->cancel($envelope, 'Superseded by a revised draft.');
+
+        // The cancellation committed; the job that writes its notices did not survive.
+        $this->dropQueuedJobs();
+        $this->assertSame(0, OutboundMail::query()->where('id', '>', $floor)->count());
+
+        $this->travel(10)->minutes();
+        $this->relay();
+        $this->drain();
+
+        $notices = OutboundMail::query()->where('id', '>', $floor)->get();
+
+        $this->assertEqualsCanonicalizing(
+            ['buyer@example.test', $this->scenario->user->email],
+            $notices->pluck('to_email')->all(),
+        );
+        $this->assertTrue($notices->every(fn (OutboundMail $mail): bool => $mail->kind === MailKind::Cancelled));
+        $this->assertTrue($notices->every(fn (OutboundMail $mail): bool => $mail->state === MailState::SentToProvider));
+
+        // A second pass writes nothing more.
+        $this->travel(10)->minutes();
+        $this->relay();
+        $this->drain();
+        $this->assertSame(2, OutboundMail::query()->where('id', '>', $floor)->count());
+    }
+
+    public function test_a_late_scheduling_job_after_the_relay_wrote_the_notices_writes_nothing_more(): void
+    {
+        $envelope = $this->sentEnvelope();
+        $floor = (int) OutboundMail::query()->max('id');
+
+        $this->machine()->cancel($envelope, 'Superseded by a revised draft.');
+        [$late] = $this->takeQueued(ScheduleEnvelopeMail::class);
+
+        $this->travel(10)->minutes();
+        $this->relay();
+        $this->assertSame(2, OutboundMail::query()->where('id', '>', $floor)->count());
+
+        // The original job turns up after all.
+        $this->app->call([$late, 'handle']);
+        $this->drain();
+
+        $this->assertSame(2, OutboundMail::query()->where('id', '>', $floor)->count());
+        $this->assertSame(0, OutboundMail::query()->where('state', MailState::Queued->value)->count());
+    }
+
+    public function test_two_relays_running_at_once_claim_disjoint_messages(): void
+    {
+        foreach (['a', 'b', 'c', 'd'] as $local) {
+            $this->enqueue($local.'@counterparty.test');
+        }
+
+        $this->dropQueuedJobs();
+        $this->travel(10)->minutes();
+
+        $a = $this->app->make(DeliveryRelay::class);
+        $b = $this->app->make(DeliveryRelay::class);
+        $now = CarbonImmutable::now();
+
+        $seenByA = $a->strandedMailIds($now);
+        $seenByB = $b->strandedMailIds($now);
+        $this->assertCount(4, $seenByA);
+        $this->assertSame($seenByA, $seenByB);
+
+        $claimedByA = array_values(array_filter(array_slice($seenByA, 0, 2), fn (int $id): bool => $a->claimMail($id, $now)));
+        $claimedByB = array_values(array_filter($seenByB, fn (int $id): bool => $b->claimMail($id, $now)));
+        $claimedByA = [...$claimedByA, ...array_values(array_filter(array_slice($seenByA, 2), fn (int $id): bool => $a->claimMail($id, $now)))];
+
+        $this->assertSame([], array_intersect($claimedByA, $claimedByB));
+        $this->assertEqualsCanonicalizing($seenByA, [...$claimedByA, ...$claimedByB]);
+        $this->assertSame([], $a->strandedMailIds($now));
+    }
+
+    public function test_the_relay_leaves_sent_mail_and_scheduled_notices_alone(): void
+    {
+        $envelope = $this->sentEnvelope();
+        $this->machine()->cancel($envelope, 'Superseded by a revised draft.');
+        $this->drain();
+        $this->travel(10)->minutes();
+
+        $before = $this->snapshotRows();
+        $this->dropQueuedJobs();
+
+        $this->artisan('esign:delivery:relay')
+            ->expectsOutputToContain('Nothing to relay')
+            ->assertSuccessful();
+
+        $this->assertSame($before, $this->snapshotRows());
+        Queue::assertNothingPushed();
+    }
+
+    private function enqueue(string $email): OutboundMail
+    {
+        return $this->app->make(MailOutbox::class)->enqueue(
+            kind: MailKind::Invitation,
+            recipient: new MailRecipient($email, 'Synthetic Counterparty'),
+            context: SyntheticMailContext::for(MailKind::Invitation),
+            workspace: Workspace::factory()->create(),
+        );
+    }
+
+    private function sentEnvelope(): Envelope
+    {
+        $envelope = $this->scenario->preparedDraft();
+        $this->machine()->send($envelope);
+        $this->drain();
+
+        return $envelope->refresh();
+    }
+
+    private function machine(): EnvelopeStateMachine
+    {
+        return new EnvelopeStateMachine(
+            $this->app->make(DeliveryEnvelopeEventSink::class),
+            $this->scenario->assurance,
+            $this->app->make(AnchorResolution::class),
+        );
+    }
+
+    private function relay(): void
+    {
+        $this->artisan('esign:delivery:relay')->assertSuccessful();
+    }
+
+    private function dropQueuedJobs(): void
+    {
+        Queue::fake();
+        $this->ran = [];
+    }
+
+    /**
+     * @template T of object
+     *
+     * @param  class-string<T>  $class
+     * @return list<T>
+     */
+    private function takeQueued(string $class): array
+    {
+        $jobs = [];
+
+        foreach (Queue::pushed($class) as $job) {
+            if (isset($this->ran[spl_object_id($job)])) {
+                continue;
+            }
+
+            $this->ran[spl_object_id($job)] = true;
+            $jobs[] = $job;
+        }
+
+        return $jobs;
+    }
+
+    /**
+     * Run the queued jobs as a worker would. The scenario has no webhook endpoints, so
+     * fan-out records the event as handled and reaches nobody.
+     */
+    private function drain(): void
+    {
+        do {
+            $ran = 0;
+
+            foreach ([DispatchOutboxEvent::class, ScheduleEnvelopeMail::class, SendOutboundMail::class] as $class) {
+                foreach ($this->takeQueued($class) as $job) {
+                    $this->app->call([$job, 'handle']);
+                    $ran++;
+                }
+            }
+        } while ($ran > 0);
+    }
+
+    /**
+     * @return array<string, list<array<string, mixed>>>
+     */
+    private function snapshotRows(): array
+    {
+        return [
+            'outbound_mails' => DB::table('outbound_mails')->orderBy('id')->get()->map(fn ($row): array => (array) $row)->all(),
+        ];
+    }
+}
