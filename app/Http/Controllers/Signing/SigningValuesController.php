@@ -11,6 +11,7 @@ use App\Domain\Signing\Exceptions\FieldSubmissionRejected;
 use App\Domain\Signing\Exceptions\IllegalTransition;
 use App\Domain\Signing\Exceptions\RecipientNotEligible;
 use App\Domain\Signing\Exceptions\StaleEnvelope;
+use App\Domain\Signing\Exceptions\StaleReview;
 use App\Domain\Signing\Sessions\GuestSigningContext;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Signing\SubmitSigningValuesRequest;
@@ -24,6 +25,11 @@ use Illuminate\Http\JsonResponse;
  * digest as it now stands. That is exactly what `ValueSubmissionResult` exists to return,
  * and passing them forward is what keeps a normal fill-then-sign sequence from failing its
  * own staleness check.
+ *
+ * Because the response *is* a review the page will adopt, the request has to say which
+ * review it was made from. A page still showing terms the sender has since changed is
+ * refused with `409 stale_review` (and a `reason`), writes nothing, and gets no digest back;
+ * it reloads and the signer reads the current terms before anything else happens.
  *
  * ## The one transformation
  *
@@ -73,7 +79,18 @@ class SigningValuesController extends Controller
         }
 
         try {
-            $result = $this->machine->submitValues($context->recipient, $values);
+            $result = $this->machine->submitValues($context->recipient, $values, reviewed: $request->reviewed());
+        } catch (StaleReview $stale) {
+            // The page is showing terms the envelope no longer holds. Nothing was written, and
+            // no review is returned: handing back the current digest is exactly what would let
+            // the page adopt a review of text it never displayed. The page reloads instead,
+            // shows the current terms, and the signer reviews them again.
+            return response()->json([
+                'error' => $stale->code(),
+                'reason' => $stale->reason,
+                'message' => 'This agreement was changed after you opened it, so nothing was saved. '
+                    .'Reload the page to read the current version before you continue.',
+            ], 409);
         } catch (FieldSubmissionRejected $rejected) {
             return response()->json([
                 'error' => $rejected->code(),

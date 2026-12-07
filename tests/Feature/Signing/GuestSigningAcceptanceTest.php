@@ -368,7 +368,7 @@ class GuestSigningAcceptanceTest extends TestCase
     {
         $response = $this->asSigner($cookie)->postJson(
             GuestSigningScenario::sessionUrl($scenario->envelope, '/values'),
-            ['values' => $values],
+            ['values' => $values, ...$this->displayedReview($scenario, $cookie)],
         );
 
         $response->assertOk();

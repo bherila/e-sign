@@ -367,6 +367,9 @@ final class SyntheticConsumer
         [$values, $signatureFieldIds] = $this->valuesOwedBy($envelopeId, $email);
         $values = array_replace($values, $overrides);
 
+        // The save quotes the review the page displayed, read from the page as a browser has it.
+        $reviewed = $this->displayedReview($this->test->call('GET', $session, [], $jar));
+
         $saved = $this->test->call(
             'POST',
             $session.'/values',
@@ -374,7 +377,7 @@ final class SyntheticConsumer
             $jar,
             [],
             ['CONTENT_TYPE' => 'application/json', 'HTTP_ACCEPT' => 'application/json'],
-            json_encode(['values' => $values], JSON_THROW_ON_ERROR),
+            json_encode(['values' => $values, ...$reviewed], JSON_THROW_ON_ERROR),
         );
         $saved->assertOk();
 
@@ -420,6 +423,28 @@ final class SyntheticConsumer
         }
 
         return [$values, $signatures];
+    }
+
+    /**
+     * The `reviewed` pair a rendered signing page carries, as a values save quotes it back.
+     *
+     * @return array{reviewed_material_sha256: string, reviewed_envelope_version: int}
+     */
+    private function displayedReview(TestResponse $page): array
+    {
+        $page->assertOk();
+
+        if (preg_match('/data-signing="(.*?)"/s', (string) $page->getContent(), $matches) !== 1) {
+            throw new RuntimeException('The signing page carried no payload attribute.');
+        }
+
+        /** @var array{reviewed: array{material_values_sha256: string, envelope_version: int}} $payload */
+        $payload = json_decode(html_entity_decode($matches[1], ENT_QUOTES), true, 512, JSON_THROW_ON_ERROR);
+
+        return [
+            'reviewed_material_sha256' => (string) $payload['reviewed']['material_values_sha256'],
+            'reviewed_envelope_version' => (int) $payload['reviewed']['envelope_version'],
+        ];
     }
 
     /** A value of the right shape for a profile field type. All synthetic. */

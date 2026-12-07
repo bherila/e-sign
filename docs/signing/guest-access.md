@@ -278,6 +278,30 @@ record a successful signature merely because a canvas is nonempty.
 into a mutable table where the two could disagree.
 
 
+## Saving values, and what the page may offer to sign
+
+The page saves explicitly (`POST /sign/{envelope}/session/values`), and each save's response
+carries the review the acceptance will quote: the envelope's version and material digest after
+the write. Because the page adopts that review, a save has to say which review it was made
+from. Every save sends `reviewed_material_sha256` and `reviewed_envelope_version`, the pair the
+page is displaying, and `EnvelopeStateMachine::submitValues()` compares them with the locked
+envelope before writing anything. A page showing terms the envelope no longer holds (the sender
+changed a prefilled value, another party saved) is refused with `409`, `error: stale_review`,
+and a `reason` (`material_values_moved` or `envelope_version_moved`, as for the acceptance).
+Nothing is written and no review is returned. The page keeps the review it displayed, disables
+saving and assent, and offers a reload; the reloaded page shows the current terms and the
+signer reviews them again. A save without the pair fails validation.
+
+Inputs stay editable while a save is in flight. The page counts edits per field, records the
+count each save sent, and clears a field's unsaved mark only when the acknowledged count is
+still the current one. An acknowledgement of an older value leaves the field unsaved, and
+assent disabled, until the newer value is saved.
+
+Assent is also disabled until every page of the agreement is displayed. A document set that
+fails to load, or a page that fails to render, is reported in place with a Retry button, and
+the page does not offer assent on an agreement the signer has not been shown.
+
+
 ## What the evidence record captures
 
 An acceptance writes one `recipient_attestations` row, and that row *is* the acceptance
