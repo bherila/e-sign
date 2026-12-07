@@ -39,6 +39,19 @@ final class AgentTokens
     }
 
     /**
+     * Revoke what every one of this person's clients holds for this workspace, keeping the
+     * console's record of each connection: the person's agent permissions no longer let them
+     * connect agents here ({@see AgentConnections::disconnectPerson()}), which marks those
+     * records disconnected rather than forgetting them.
+     *
+     * @return int Access tokens revoked that were not already.
+     */
+    public function revokeEveryClientFor(User $person, Workspace $workspace): int
+    {
+        return $this->revoke($person, $workspace, null);
+    }
+
+    /**
      * Revoke what this person's one client holds for this workspace: the "Disconnect" of the
      * Connected agents page ({@see AgentConnections::disconnect()}). The same client's
      * connections to the person's other workspaces, and other clients, are left alone.

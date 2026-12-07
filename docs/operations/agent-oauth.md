@@ -40,6 +40,17 @@ and the compatibility facade whether the OAuth server is on or off.
   (`identity.agent_connection_disconnected`; [workspace-settings.md](workspace-settings.md#connected-agents)).
   A workspace's **MCP access** switch refuses every MCP caller of that workspace without revoking
   anything.
+- **Only while the person may connect agents.** Owners and administrators set, for each member,
+  whether their agents may connect and whether they may send; each person can narrow their own
+  ([workspace-settings.md](workspace-settings.md#agent-permissions)). While connect is off the
+  consent screen shows the workspace but will not let it be chosen (a person who may connect to
+  none of their workspaces is refused outright), a code already issued is not exchanged, a refresh
+  is refused, and a token that somehow survives is answered `401`. Turning it off revokes every
+  code, access token and refresh token the person's clients hold for that workspace in the same
+  transaction, under the lock on the membership row that every token issue also takes (audited on
+  `identity.member_agent_permissions_changed` as `agent_connections_disconnected` and
+  `access_tokens_revoked`). While send is off their agents cannot send, cancel or resend over
+  MCP or REST (`agent_send_disabled`).
 - **Audited as the person.** A write records the person as the actor and the client's id and name
   as `oauth_client`.
 - **Short-lived.** Access tokens last 15 minutes; refresh tokens 30 days and are rotated on use.
@@ -59,7 +70,9 @@ public client and proves possession with S256 PKCE. `compat:firma-v1` is not an 
 2. **Rebuild the configuration cache** (`php artisan config:cache`, or restart the containers: the
    Docker entrypoint rebuilds it), since whether the keys are there is read with the rest of the
    configuration.
-3. **Check discovery** from outside:
+3. **Check the keys**: `php artisan esign:doctor` (and `/health/ready`) reports `oauth_signing_keys`,
+   which fails if a key cannot be read or the two halves do not belong together.
+4. **Check discovery** from outside:
 
    ```sh
    curl -fsS https://esign.example.com/.well-known/oauth-authorization-server
@@ -67,7 +80,7 @@ public client and proves possession with S256 PKCE. `compat:firma-v1` is not an 
    ```
 
    Both answer JSON naming `APP_URL`. If they name another origin, `APP_URL` is wrong.
-4. **Connect a client** as yourself ([mcp-v1.md](../api/mcp-v1.md#with-oauth-as-a-person)) and run
+5. **Connect a client** as yourself ([mcp-v1.md](../api/mcp-v1.md#with-oauth-as-a-person)) and run
    `whoami`.
 
 `APP_URL` must be the public HTTPS origin people use: the issuer, the resources and the redirect

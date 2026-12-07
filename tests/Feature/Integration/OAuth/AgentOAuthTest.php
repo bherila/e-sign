@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature\Integration\OAuth;
 
 use App\Domain\Delivery\Webhooks\Models\WebhookEndpoint;
-use App\Domain\Identity\Agents\AgentSendSetting;
+use App\Domain\Identity\Agents\AgentPermissions;
 use App\Domain\Identity\Audit\AuditEvent;
 use App\Domain\Identity\Credentials\Scope;
 use App\Domain\Identity\Enums\WorkspaceRole;
@@ -373,7 +373,7 @@ final class AgentOAuthTest extends TestCase
 
     // ------------------------------------------------------------------ MCP
 
-    public function test_an_mcp_connection_sends_only_when_the_workspace_allows_agents_to_and_the_audit_names_the_person(): void
+    public function test_an_mcp_connection_sends_only_when_its_persons_agent_permissions_allow_it_and_the_audit_names_the_person(): void
     {
         $scenario = NativeApiScenario::create();
         $user = User::factory()->create(['name' => 'Synthetic Sender']);
@@ -393,7 +393,9 @@ final class AgentOAuthTest extends TestCase
         $this->assertFalse($draft['isError'], json_encode($draft));
         $id = $draft['structuredContent']['id'];
 
-        app(AgentSendSetting::class)->change($scenario->workspace, $user, true);
+        $membership = $scenario->workspace->membershipFor($user);
+        $this->assertNotNull($membership);
+        app(AgentPermissions::class)->setCeilings($scenario->workspace, $user, $membership, null, true);
         $this->assertContains('send_envelope', $this->mcpToolNames($authorization));
         $sent = $this->mcpCall($authorization, 'send_envelope', ['envelope' => $id, 'idempotency_key' => 'oauth-send']);
         $this->assertFalse($sent['isError'], json_encode($sent));

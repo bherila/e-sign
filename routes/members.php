@@ -41,6 +41,9 @@ Route::middleware(['web', 'auth', 'provider-session'])->group(function (): void 
             Route::get('/members', [MembersController::class, 'index'])->name('index');
             Route::patch('/members/{member}', [MembersController::class, 'update'])->name('update');
             Route::delete('/members/{member}', [MembersController::class, 'destroy'])->name('destroy');
+            // The ceilings of the member's agent permissions (issue #249).
+            Route::put('/members/{member}/agent-permissions', [MembersController::class, 'updateAgentPermissions'])
+                ->name('agent-permissions.update');
 
             Route::post('/invitations', [WorkspaceInvitationController::class, 'store'])
                 ->middleware('throttle:member-invitations')

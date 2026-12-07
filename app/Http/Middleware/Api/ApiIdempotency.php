@@ -33,6 +33,14 @@ use Throwable;
  * see {@see IdempotencyKey} for why not to the workspace. It runs *inside* {@see ApiErrorBoundary} too, so a refusal raised here
  * gets the same error envelope as everything else.
  *
+ * It also runs *inside* every authorization check on the route — `require-scope`, and
+ * {@see RequireScopeForField} for a scope the body calls for — and so is listed in
+ * routes/api.php after them, on each group with a mutating route, never on the outer group. A
+ * replay answers the call being made now, and an agent's key outlives its person's role and the
+ * scopes of the token that first used it, which is what lets a retry replay across a refresh. A
+ * caller that may no longer make the call gets the refusal, never the stored response (which may
+ * hold a webhook secret). A route must therefore not decide authorization in its controller.
+ *
  * Only 2xx responses are recorded. {@see IdempotencyStore} explains why replaying a failure
  * would be worse than re-running it.
  */

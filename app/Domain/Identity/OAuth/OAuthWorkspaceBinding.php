@@ -60,8 +60,10 @@ final class OAuthWorkspaceBinding
     }
 
     /**
-     * The live workspace this person belongs to, for a stored binding; null when either is
-     * gone (the workspace deleted, the person removed).
+     * The live workspace this person belongs to and may connect agents to, for a stored binding;
+     * null when either is gone (the workspace deleted, the person removed) or the person's agent
+     * permissions there no longer let them connect agents (App\Domain\Identity\Agents\
+     * MemberAgentPermissions), so a code is not exchanged and a refresh token does not renew.
      */
     public static function memberWorkspace(mixed $workspaceId, mixed $userId): ?Workspace
     {
@@ -76,6 +78,8 @@ final class OAuthWorkspaceBinding
             return null;
         }
 
-        return $workspace->membershipFor($user) === null ? null : $workspace;
+        $membership = $workspace->membershipFor($user);
+
+        return $membership !== null && $membership->agentPermissions()->mayConnect() ? $workspace : null;
     }
 }

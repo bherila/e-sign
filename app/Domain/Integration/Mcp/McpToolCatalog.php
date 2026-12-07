@@ -38,7 +38,8 @@ use stdClass;
  *
  * Reads are `GET`s. Writes prepare drafts and record contract changes; the three that reach a
  * person by email (send, cancel, resend) carry {@see SEND_TAG} and are offered only while the
- * workspace lets agents send ({@see AgentSendPolicy}). Every write takes an `idempotency_key`,
+ * connection may send ({@see AgentSendPolicy}); their REST routes refuse a person's agent the same
+ * way ({@see self::sendOperations()}). Every write takes an `idempotency_key`,
  * passed to the route as its `Idempotency-Key` header. No tool carries document bytes: an
  * agreement or a notice letter is PUT to a signed URL from request_upload_url and named by its
  * `document_id`.
@@ -62,7 +63,7 @@ final class McpToolCatalog
      */
     private const ULID_PATTERN = '^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$';
 
-    /** The tag of a tool that reaches a person, offered only while the workspace lets agents send. */
+    /** The tag of a tool that reaches a person, offered only while the connection may send. */
     public const SEND_TAG = 'send';
 
     /** The operation whose availability whoami reports as `agents_may_send`. */
@@ -103,6 +104,20 @@ final class McpToolCatalog
         return $this->tools()[$name] ?? null;
     }
 
+    /**
+     * The operations that reach a person (tagged {@see SEND_TAG}): the REST routes
+     * App\Http\Middleware\Api\EnsureAgentMaySend refuses to a person's agent that may not send.
+     *
+     * @return list<Operation>
+     */
+    public function sendOperations(): array
+    {
+        return array_values(array_filter(
+            array_map(static fn (McpTool $tool): Operation => $tool->operation, $this->tools()),
+            static fn (Operation $operation): bool => in_array(self::SEND_TAG, $operation->tags, true),
+        ));
+    }
+
     public function registry(): OperationRegistry
     {
         return (new OperationRegistry)->register(...array_values(array_map(
@@ -112,8 +127,8 @@ final class McpToolCatalog
     }
 
     /**
-     * Who may use which tool: the scope the REST route requires, then, for a send tool, the
-     * workspace's "Agents may send envelopes" setting ({@see AgentSendPolicy}). No deployment
+     * Who may use which tool: the scope the REST route requires, then, for a send tool, whether
+     * the connection may send ({@see AgentSendPolicy}). No deployment
      * flag withdraws a tool: the kill switch is the whole endpoint (`esign.mcp.enabled`), not a
      * tool at a time.
      */
@@ -195,16 +210,17 @@ final class McpToolCatalog
                             'agents_may_send' => [
                                 'type' => 'boolean',
                                 'description' => 'Whether this connection may send envelopes, cancel them and resend '
-                                    .'invitations: true when the workspace\'s owner or an administrator turned on "Agents '
-                                    .'may send envelopes" and this credential holds `envelopes:write`. Otherwise false, and '
-                                    .'a person sends the drafts an agent prepares.',
+                                    .'invitations: true when it may send (for a person\'s connection, their agent '
+                                    .'permissions in the workspace allow it; for a service credential, an owner or '
+                                    .'administrator allowed it) and it holds `envelopes:write`. Otherwise false, and a '
+                                    .'person sends the drafts an agent prepares.',
                             ],
                             'limits' => self::limitsSchema(),
                         ],
                     ),
                 ),
                 facts: [
-                    'agents_may_send' => 'Whether send_envelope is offered to this connection: the workspace setting is on and the credential holds `envelopes:write`.',
+                    'agents_may_send' => 'Whether send_envelope is offered to this connection: it may send and it holds `envelopes:write`.',
                     'limits' => 'How many tool calls this connection may make, and how many are left.',
                 ],
             ),

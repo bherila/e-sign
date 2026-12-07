@@ -22,8 +22,8 @@ use Mcp\Server\Session\SessionInterface;
  * SDK would say only that no such tool exists, which is true of a misspelling and misleading
  * for a tool the credential simply lacks the scope for. This answers that case as the route
  * would: a tool error carrying `insufficient_scope` and the scope to ask an operator for. A send
- * tool the workspace has not let agents use is refused with `agent_send_disabled`, which exists
- * only here: the REST API has no such setting. A name that is not a tool at all still gets the
+ * tool this connection may not use is refused with `agent_send_disabled`, as the REST API
+ * refuses the same operation to a person's agent. A name that is not a tool at all still gets the
  * SDK's answer.
  *
  * @implements RequestHandlerInterface<CallToolResult>
@@ -61,9 +61,9 @@ final readonly class WithheldToolHandler implements RequestHandlerInterface
         $error = match (true) {
             $withheld->reason === WithheldReason::Policy && $withheld->detail === AgentSendPolicy::DISABLED => [
                 'code' => AgentSendPolicy::DISABLED,
-                'message' => "This workspace does not let agents send envelopes, so {$request->name} is not available. "
-                    .'An owner or administrator can turn on "Agents may send envelopes" in the workspace settings; '
-                    .'until then, prepare a draft and a person sends it.',
+                'message' => "This connection may not send, cancel or resend invitations, so {$request->name} is not "
+                    .'available. An owner or administrator decides whether a person\'s agents, or a service credential, '
+                    .'may send; until then, prepare a draft and a person sends it.',
             ],
             $withheld->reason === WithheldReason::MissingScope => [
                 'code' => 'insufficient_scope',

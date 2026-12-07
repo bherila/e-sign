@@ -9,7 +9,7 @@ connected to the workspace and owners and administrators see and end every one.
 | Page | `/workspaces/{workspace}/settings` |
 | Who can use it | the workspace's owners and administrators (the `update` workspace permission); anyone else is refused |
 | Code | `App\Http\Controllers\Settings\WorkspaceSettingsController`, `routes/settings.php`, `resources/js/settings.tsx` |
-| Tests | `tests/Feature/Identity/WorkspaceBrandingTest.php`, `AgentSendSettingTest.php`, `McpAccessSettingTest.php`; `tests/Feature/Integration/OAuth/ConnectedAgentsTest.php` |
+| Tests | `tests/Feature/Identity/WorkspaceBrandingTest.php`, `AgentPermissionsTest.php`, `McpAccessSettingTest.php`; `tests/Feature/Integration/OAuth/AgentPermissionsEnforcementTest.php`, `tests/Feature/Integration/OAuth/ConnectedAgentsTest.php` |
 
 ## Branding
 
@@ -17,29 +17,77 @@ How the workspace presents itself to recipients: display name, logo, the From na
 of its mail, and a support line. Presentation only; it never changes the seal or the mail's From
 address ([docs/delivery/mail.md](../delivery/mail.md)).
 
-## Agents may send envelopes
+## Agent permissions
 
-Whether an agent connected through the MCP endpoint ([docs/api/mcp-v1.md](../api/mcp-v1.md#sending))
-may do what reaches a person by email: send an envelope, cancel one, and resend an invitation.
+Whether a person's agents may connect to the workspace, and whether they may do what reaches a
+person by email: send an envelope, cancel one, and resend an invitation. These belong to each
+membership, not to the workspace, and come in two layers:
 
-- **Off** (the default, for every workspace): an agent with `envelopes:write` prepares drafts
-  from templates and a person reviews and sends them. The three tools are not offered to it, and
-  a call is refused with `agent_send_disabled`.
-- **On**: an agent whose credential holds `envelopes:write` may also send, cancel and resend.
+- **Ceilings**, set for each member by the workspace's owners and administrators on the
+  **Members** page (the **Agents** column): the most that member's agents may do. As with roles,
+  only an owner changes an owner's ceilings (`403 owner_only` for an administrator).
+- **Own choices**, set by each person for themselves on the **Connected agents** page (**My agent
+  permissions**): each can be turned down, and back up to its ceiling, never above it.
 
-It is saved as soon as it is changed (`PUT /workspaces/{workspace}/settings/agents` with
-`{"agents_may_send": true|false}`) and applies from an agent's next request. It does not change
-what an integration calling the REST API with a service credential may do: that is governed by
-the credential's scopes alone ([service-credentials.md](service-credentials.md)). Signing is never
-an agent's, whatever the setting: a recipient signs, as a person.
+What applies is the ceiling and the choice together: both on.
 
-Every change is audited:
+| | Ceiling default | Own choice default | What it allows |
+|---|---|---|---|
+| **Connect agents** | on | on | the person may approve an agent's OAuth connection to this workspace, and their agents' tokens keep working |
+| **Agents may send** | off | on | the person's agents may send, cancel and resend invitations, over MCP and REST |
+
+So by default everyone may connect an agent, and no one's agent may send until an owner or
+administrator turns their send ceiling on. A new member starts with the defaults.
+
+When **connect** stops applying, by either layer, every connection the person's agents hold in the
+workspace ends at once: every authorization code, access token and refresh token their clients
+hold for it is revoked, in the same transaction and under the lock on their membership row that
+every token issue also takes, so a token request already under way is refused too. Consent is
+refused while it is off (the workspace is shown but cannot be chosen), a code already issued
+cannot be exchanged, a refresh token cannot be used, and any token that somehow survived is
+answered `401`. Turning it back on revokes nothing and restores nothing: the person connects again
+and consents again.
+
+When **send** does not apply, the person's agents are not offered the MCP send tools
+(`send_envelope`, `cancel_envelope`, `resend_invitation`; a call is refused with
+`agent_send_disabled`), and over the REST API the matching endpoints answer
+`403 agent_send_disabled` ([docs/api/native-v1.md](../api/native-v1.md#oauth-for-a-persons-agent)).
+A caller missing `envelopes:write` is told `insufficient_scope` first. Drafts are unaffected: an
+agent prepares them and the person sends them. Signing is never an agent's, whatever the
+permission: a recipient signs, as a person.
+
+| | Endpoint | Body | Who |
+|---|---|---|---|
+| Ceilings | `PUT /workspaces/{workspace}/members/{member}/agent-permissions` | `connect_ceiling`, `send_ceiling` (either or both, booleans) | owners and administrators; anyone else is `403` |
+| Own choices | `PUT /workspaces/{workspace}/agents/permissions` | `may_connect`, `may_send` (either or both) | the person themselves; turning one on while its ceiling is off is `422 above_ceiling` |
+
+Every change is audited, once, with the values before and after:
 
 | Action | Actor | Payload |
 |---|---|---|
-| `identity.workspace_agent_send_changed` | the person who changed it | `workspace`, `from`, `to` |
+| `identity.member_agent_permissions_changed` | the person who changed it | `workspace`, `member`, `user_id`, `own` (whether the person changed their own), `from` and `to` (each `connect_ceiling`, `connect_choice`, `send_ceiling`, `send_choice`), and, when connections were ended, `agent_connections_disconnected` and `access_tokens_revoked` |
 
-Saving the value it already has records nothing.
+Saving the values already there records nothing.
+
+### Service credentials
+
+A service credential is the workspace's own integration, not a person, so it has no membership.
+Its REST access is what its scopes allow ([service-credentials.md](service-credentials.md)),
+unchanged. Whether its **MCP** send tools are offered is a flag on the credential, `mcp_may_send`,
+off for every new credential and set by owners and administrators on the **Connected agents**
+page (the **May send** box in its row, `PUT /workspaces/{workspace}/agents/credentials/{credential}/send`
+with `{"may_send": true|false}`). A rotated credential carries the flag over.
+
+| Action | Actor | Payload |
+|---|---|---|
+| `identity.service_credential_mcp_send_changed` | the person who changed it | `workspace_id`, `credential_prefix`, `label`, `from`, `to` |
+
+### From the workspace-wide setting
+
+These replace the workspace's single **Agents may send envelopes** setting. The migration keeps
+what it allowed: in a workspace where it was on, every member's send ceiling and every service
+credential's `mcp_may_send` start on; elsewhere they start off. The old `workspaces.agents_may_send`
+column is no longer read or written and is dropped in a later release.
 
 ## MCP access
 
@@ -84,7 +132,12 @@ workspace), then:
   when it was connected and when it was last used. A connection is listed while it holds a token
   that can still call or refresh; one that has lapsed is not.
 - **Service credentials with MCP access** (owners and administrators only): each usable
-  credential holding `mcp:use`, with its label, prefix, scopes, last use and expiry.
+  credential holding `mcp:use`, with its label, prefix, scopes, last use and expiry, and a **May
+  send** box: whether its MCP send tools are offered ([Agent permissions](#service-credentials)).
+- **My agent permissions**: the person's own choices, whether they may connect agents to this
+  workspace and whether their agents may send ([Agent permissions](#agent-permissions)). A choice
+  whose ceiling is off cannot be turned on and says so; turning connect off asks first, because it
+  disconnects every agent the person has connected here.
 
 | | Member (sender, auditor, …) | Owner, administrator |
 |---|---|---|
@@ -92,6 +145,8 @@ workspace), then:
 | Disconnect their own connection | yes | yes |
 | See and disconnect anyone's connection | no | yes |
 | See and revoke the MCP credentials | no | yes |
+| Set their own agent permissions, up to their ceilings | yes | yes |
+| Set whether a credential's MCP send tools are offered | no | yes |
 
 **Disconnect** revokes every authorization code, access token and refresh token that person's
 client holds for this workspace: the agent's next call is `401` and it cannot refresh. A token

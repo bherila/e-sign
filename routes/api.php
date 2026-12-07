@@ -17,8 +17,10 @@ use App\Http\Controllers\Api\V1\UnknownEndpointController;
 use App\Http\Controllers\Api\V1\WebhookEndpointController;
 use App\Http\Middleware\Api\ApiErrorBoundary;
 use App\Http\Middleware\Api\ApiIdempotency;
+use App\Http\Middleware\Api\EnsureAgentMaySend;
 use App\Http\Middleware\Api\EnsureMcpEnabled;
 use App\Http\Middleware\Api\EnsureWorkspaceMcpEnabled;
+use App\Http\Middleware\Api\RequireScopeForField;
 use Bherila\McpLaravelBridge\Http\McpHttpSecurityMiddleware;
 use BWH\Auth\Http\Middleware\ExpectOAuthResource;
 use Illuminate\Support\Facades\Route;
@@ -78,9 +80,16 @@ use Illuminate\Support\Facades\Route;
 |    bootstrap/app.php's handler because the facade owes different error bodies
 |    on its own routes and must not inherit these.
 |
-| `ApiIdempotency` sits just inside authentication, because an `Idempotency-Key`
-| is scoped to the credential that presented it. It is honoured on every mutating
-| method and ignored on GET, which is already idempotent.
+| `ApiIdempotency` sits inside authentication, because an `Idempotency-Key` is
+| scoped to the caller that presented it, and inside every scope check the route
+| names, because a replay hands back what the first call returned (a webhook
+| secret, say) and must only reach a caller that may make the call *now*: a key's
+| owner outlives a role change or a narrower grant. So it is listed after
+| `require-scope` on each group with a mutating route, and after any check of a
+| scope the body calls for (`RequireScopeForField`), never on the outer group.
+| tests/Feature/Integration/Native/IdempotencyReplayAuthorizationTest.php fails a
+| mutating route without it or with an authorization check after it. It is
+| honoured on every mutating method and ignored on GET, which is already idempotent.
 |
 | Identifiers in URLs are public ULIDs. Constraining them keeps a malformed id a
 | 404 at the router instead of a database query, and keeps autoincrement ids off
@@ -181,7 +190,11 @@ Route::prefix('v1')
             // A contract with App\Domain\Integration\Native\EnvelopeDownloadLinks::ROUTE.
             ->name('downloads.show');
 
-        Route::middleware([ExpectOAuthResource::class.':rest', 'api-caller', ApiIdempotency::class])->group(function (): void {
+        // EnsureAgentMaySend: a person's agent whose agent permissions do not let it send is
+        // refused send, cancel and resend with `403 agent_send_disabled` (issue #249). Like every
+        // authorization check it runs before ApiIdempotency (listed last on each mutating group),
+        // so a refusal is never stored or replayed.
+        Route::middleware([ExpectOAuthResource::class.':rest', 'api-caller', EnsureAgentMaySend::class])->group(function (): void {
 
             // No scope. Every credential may ask what it is; requiring a resource scope to
             // answer "which workspace is this" would leave a webhooks-only credential unable
@@ -239,16 +252,25 @@ Route::prefix('v1')
                 });
 
                 Route::middleware('require-scope:envelopes:write')->group(function (): void {
-                    Route::post('/', [EnvelopeController::class, 'store'])->name('store');
-                    Route::patch('/{envelope}', [EnvelopeController::class, 'update'])->name('update');
-                    Route::post('/{envelope}/send', [EnvelopeController::class, 'send'])->name('send');
-                    Route::post('/{envelope}/cancel', [EnvelopeController::class, 'cancel'])->name('cancel');
-                    // The sender's "Resend invitation" (InvitationResender), for one recipient, with
-                    // its rules: only the recipient being waited on, and not again inside the
-                    // cooldown since their last invitation or reminder.
-                    Route::post('/{envelope}/recipients/{recipient}/resend', [EnvelopeController::class, 'resendInvitation'])
-                        ->whereUlid('recipient')
-                        ->name('recipients.resend');
+                    // Sending against a contract writes to its history, so a body that names
+                    // one needs `contracts:write` too: checked here, before the replay, rather
+                    // than in the controller, which a replayed response never reaches.
+                    Route::middleware([RequireScopeForField::class.':contract,contracts:write', ApiIdempotency::class])
+                        ->group(function (): void {
+                            Route::post('/', [EnvelopeController::class, 'store'])->name('store');
+                            Route::patch('/{envelope}', [EnvelopeController::class, 'update'])->name('update');
+                        });
+
+                    Route::middleware(ApiIdempotency::class)->group(function (): void {
+                        Route::post('/{envelope}/send', [EnvelopeController::class, 'send'])->name('send');
+                        Route::post('/{envelope}/cancel', [EnvelopeController::class, 'cancel'])->name('cancel');
+                        // The sender's "Resend invitation" (InvitationResender), for one recipient, with
+                        // its rules: only the recipient being waited on, and not again inside the
+                        // cooldown since their last invitation or reminder.
+                        Route::post('/{envelope}/recipients/{recipient}/resend', [EnvelopeController::class, 'resendInvitation'])
+                            ->whereUlid('recipient')
+                            ->name('recipients.resend');
+                    });
                 });
             });
 
@@ -271,7 +293,7 @@ Route::prefix('v1')
                             ->name('instruments.document');
                     });
 
-                    Route::middleware('require-scope:contracts:write')->group(function (): void {
+                    Route::middleware(['require-scope:contracts:write', ApiIdempotency::class])->group(function (): void {
                         // Import: one document, a manifest of uploaded ones, and upload-first.
                         Route::post('/import', [ContractImportController::class, 'store'])->name('import');
                         Route::post('/import/manifests', [ContractImportController::class, 'manifest'])->name('import.manifests');
@@ -292,7 +314,7 @@ Route::prefix('v1')
              * an integration that reads agreements has no business redirecting a workspace's
              * event stream.
              */
-            Route::middleware('require-scope:webhooks:manage')
+            Route::middleware(['require-scope:webhooks:manage', ApiIdempotency::class])
                 ->prefix('webhooks/endpoints')
                 ->name('webhooks.endpoints.')
                 ->whereUlid('endpoint')
