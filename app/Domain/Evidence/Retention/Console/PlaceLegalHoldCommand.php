@@ -25,7 +25,9 @@ use Illuminate\Console\Command;
  * runs this against during the grace period, and refusing to find it would be the worst
  * possible time to be pedantic. Placing the hold does not by itself undo the soft delete —
  * the operator is told to clear it — but it does stop `esign:retention:purge-blobs`
- * removing the bytes in the meantime.
+ * removing the bytes in the meantime. Unless the purge has already decided to: then the hold
+ * is refused, with the time destruction began, rather than reporting a preservation it cannot
+ * deliver ({@see LegalHold}).
  */
 final class PlaceLegalHoldCommand extends Command
 {

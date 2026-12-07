@@ -90,6 +90,26 @@ final readonly class ContractRetentionAnchors implements RetentionAnchors
         );
     }
 
+    public function lockFor(int $envelopeId): void
+    {
+        $contractIds = $this->db->table('contract_instruments')
+            ->where('envelope_id', $envelopeId)
+            ->pluck('contract_id')
+            ->map(static fn (mixed $id): int => (int) $id)
+            ->unique()
+            ->sort()
+            ->values()
+            ->all();
+
+        if ($contractIds === []) {
+            return;
+        }
+
+        // In id order, the order every other writer of several contracts takes them in
+        // (InstrumentMover, ImportedRecordRetention).
+        $this->db->table('contracts')->whereIn('id', $contractIds)->orderBy('id')->lockForUpdate()->get(['id']);
+    }
+
     /**
      * The instruments naming the outer query's envelope, joined to their contracts.
      */
@@ -100,18 +120,31 @@ final readonly class ContractRetentionAnchors implements RetentionAnchors
             ->whereColumn('contract_instruments.envelope_id', 'envelopes.id');
     }
 
+    /**
+     * Inside a transaction, a locking read. Every retention path that asks inside one has taken
+     * {@see lockFor()} first, and on MySQL or MariaDB a plain read there could answer from a
+     * snapshot taken before a hold or a correction it waited for had committed; a locking read
+     * answers from the latest committed row, and taking it after the contract lock keeps the
+     * contracts-then-instruments order. Outside a transaction (a plan, a pre-check) there is no
+     * snapshot to be stale and no reason to lock.
+     */
     private function contractOf(int $envelopeId): ?stdClass
     {
-        /** @var stdClass|null $row */
-        $row = $this->db->table('contract_instruments')
+        $query = $this->db->table('contract_instruments')
             ->join('contracts', 'contracts.id', '=', 'contract_instruments.contract_id')
-            ->where('contract_instruments.envelope_id', $envelopeId)
-            ->first([
-                'contracts.public_id',
-                'contracts.ended_at',
-                'contracts.legal_hold_at',
-                'contracts.legal_hold_reason',
-            ]);
+            ->where('contract_instruments.envelope_id', $envelopeId);
+
+        if ($this->db->transactionLevel() > 0) {
+            $query->sharedLock();
+        }
+
+        /** @var stdClass|null $row */
+        $row = $query->first([
+            'contracts.public_id',
+            'contracts.ended_at',
+            'contracts.legal_hold_at',
+            'contracts.legal_hold_reason',
+        ]);
 
         return $row;
     }

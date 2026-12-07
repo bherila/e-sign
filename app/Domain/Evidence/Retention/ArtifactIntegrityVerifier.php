@@ -168,6 +168,9 @@ final readonly class ArtifactIntegrityVerifier
             ->join('workspaces', 'workspaces.id', '=', 'envelopes.workspace_id')
             ->whereNotNull('artifacts.published_at')
             ->whereNull('envelopes.deleted_at')
+            // Removed on purpose too, even if somebody has since cleared `deleted_at` by hand:
+            // the purge finishes what it decided, so these bytes are gone or going.
+            ->whereNull('envelopes.purge_decided_at')
             ->orderBy('artifacts.id')
             ->select([
                 'artifacts.public_id',

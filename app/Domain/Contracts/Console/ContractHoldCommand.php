@@ -49,18 +49,33 @@ final class ContractHoldCommand extends Command
         $actor = AuditActor::console('esign:contracts:hold '.$action);
 
         try {
-            $action === 'place'
-                ? $holds->place($contract, $reason, $actor)
-                : $holds->release($contract, $reason, $actor);
+            $placed = $action === 'place' ? $holds->place($contract, $reason, $actor) : null;
+
+            if ($placed === null) {
+                $holds->release($contract, $reason, $actor);
+            }
         } catch (RetentionRefused $refusal) {
             $this->error($refusal->getMessage());
 
             return self::FAILURE;
         }
 
-        $this->info($action === 'place'
-            ? sprintf('Contract %s is under legal hold. No retention sweep, blob purge, or privacy erasure will touch any of its instruments until the hold is released.', $contract->public_id)
-            : sprintf('The legal hold on contract %s has been released.', $contract->public_id));
+        if ($placed === null) {
+            $this->info(sprintf('The legal hold on contract %s has been released.', $contract->public_id));
+
+            return self::SUCCESS;
+        }
+
+        $this->info(sprintf(
+            'Contract %s is under legal hold. No retention sweep, blob purge, or privacy erasure will touch any of its instruments until the hold is released%s.',
+            $contract->public_id,
+            $placed->notPreserved === [] ? '' : ', except as listed below',
+        ));
+
+        // Said every time it is true, so nobody reads the line above as covering these.
+        foreach ($placed->notPreserved as $sentence) {
+            $this->warn('Not preserved: '.$sentence.'.');
+        }
 
         return self::SUCCESS;
     }
