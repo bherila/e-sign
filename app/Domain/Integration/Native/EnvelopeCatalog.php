@@ -59,19 +59,19 @@ final readonly class EnvelopeCatalog
         }
 
         if ($createdFrom !== null) {
-            $query->where('envelopes.created_at', '>=', $createdFrom);
+            $query->where('envelopes.created_at', '>=', self::atStoredPrecision($createdFrom));
         }
 
         if ($createdBefore !== null) {
-            $query->where('envelopes.created_at', '<', $createdBefore);
+            $query->where('envelopes.created_at', '<', self::atStoredPrecision($createdBefore));
         }
 
         if ($completedFrom !== null) {
-            $query->where('envelopes.completed_at', '>=', $completedFrom);
+            $query->where('envelopes.completed_at', '>=', self::atStoredPrecision($completedFrom));
         }
 
         if ($completedBefore !== null) {
-            $query->where('envelopes.completed_at', '<', $completedBefore);
+            $query->where('envelopes.completed_at', '<', self::atStoredPrecision($completedBefore));
         }
 
         $email = mb_strtolower(trim((string) $recipientEmail));
@@ -173,6 +173,18 @@ final readonly class EnvelopeCatalog
         }
 
         return $date->utc();
+    }
+
+    /**
+     * A bound at the stored columns' precision, whole seconds. A fractional bound is rounded
+     * up to the next second: for a whole-second value `v`, `v >= x` and `v < x` hold exactly
+     * when they hold for the ceiling of `x`. Binding `x` as it is would let the database's
+     * `Y-m-d H:i:s` format truncate it instead, which moves a row at that second to the wrong
+     * side of the boundary.
+     */
+    private static function atStoredPrecision(CarbonImmutable $bound): CarbonImmutable
+    {
+        return $bound->microsecond === 0 ? $bound : $bound->startOfSecond()->addSecond();
     }
 
     private static function dateTime(string $value): ?CarbonImmutable

@@ -148,6 +148,13 @@ final class AgreementListTest extends TestCase
         $this->assertSame([$late->public_id, $early->public_id], $ids('completed_from=2000-01-01'));
 
         $this->assertSame([$late->public_id], $ids('created_from=2026-11-02&completed_before=2026-12-01'));
+
+        // A fractional bound is not truncated to the stored whole second: 00:00:00 is before
+        // 00:00:00.500, so `_before` includes that row and `_from` leaves it out.
+        $this->assertSame([$late->public_id, $early->public_id], $ids('completed_before='.urlencode('2026-11-20T00:00:00.500Z')));
+        $this->assertSame([], $ids('completed_from='.urlencode('2026-11-20T00:00:00.500Z')));
+        $this->assertSame([$draft->public_id, $late->public_id, $early->public_id], $ids('created_before='.urlencode('2026-11-20T00:00:00.000001Z')));
+        $this->assertSame([], $ids('created_from='.urlencode('2026-11-20T00:00:00.000001Z')));
     }
 
     public function test_a_date_that_is_not_a_date_is_refused_by_name(): void
