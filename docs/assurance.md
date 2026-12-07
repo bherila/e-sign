@@ -221,8 +221,13 @@ Three points that are easy to get wrong and are pinned by tests:
 - **An object store's ETag is never any of these.** An ETag is a transfer checksum whose
   algorithm depends on how the object was uploaded. A test greps the whole of `app/` for the
   word and fails if it appears.
-- **The manifest is not signed**, deliberately. Signing an inventory of one's own evidence with
-  the same key adds no independent assurance. The seal that matters is inside the executed PDF.
+- **The export manifest is sealed, and that is still the service vouching for itself.**
+  `manifest.json.p7s` is a detached CMS signature over the exact manifest bytes, made at export
+  time by the active seal key. It means the export cannot be rewritten consistently after it
+  left the service without that key. It adds no independent assurance: a party who does not
+  trust the service's copy of the evidence has no more reason to trust its signature over its own
+  list of it. An export made with no usable seal key says plainly that its manifest is unsealed
+  ([finalization.md](evidence/finalization.md#the-export-manifest-is-sealed)).
 
 The recorded evidence about a *person* is deliberately narrow: an identity snapshot, the
 claimed organizational capacity, the verification method and its result, the consent version

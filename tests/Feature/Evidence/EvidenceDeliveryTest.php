@@ -10,9 +10,11 @@ use App\Domain\Evidence\Finalization\Artifacts\ArtifactKind;
 use App\Domain\Evidence\Finalization\Artifacts\ArtifactStorageKey;
 use App\Domain\Evidence\Finalization\EvidenceExporter;
 use App\Domain\Evidence\Finalization\Exceptions\FinalizationException;
+use App\Domain\Evidence\Sealing\ManifestSealer;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\FinalizationScenario;
+use Tests\Support\SealingFixtures;
 use Tests\TestCase;
 use ZipArchive;
 
@@ -104,6 +106,7 @@ class EvidenceDeliveryTest extends TestCase
                 'evidence.json',
                 'executed-agreement.pdf',
                 'manifest.json',
+                'manifest.json.p7s',
                 'reviewed-revision.pdf',
                 'seal-certificate.pem',
                 'validation-report.json',
@@ -143,6 +146,26 @@ class EvidenceDeliveryTest extends TestCase
                 'The completion report is a report, not an X.509 certificate.',
                 implode(' ', $manifest['notes']),
             );
+
+            // The manifest is sealed: a detached CMS signature over its exact bytes, by the
+            // active seal key, whose certificate is the one the manifest records.
+            $active = app(ManifestSealer::class)->identity();
+            $this->assertSame([
+                'sealed' => true,
+                'signature_file' => EvidenceExporter::MANIFEST_SIGNATURE,
+                'format' => 'CMS (PKCS #7) SignedData, detached, DER, over the exact bytes of manifest.json',
+                'seal_key_id' => SealingFixtures::KEY_ID,
+                'certificate_sha256' => $active->fingerprint,
+                'certificate_subject' => $active->subject,
+            ], $manifest['manifest_seal']);
+
+            $manifestBytes = (string) $zip->getFromName(EvidenceExporter::MANIFEST);
+            $signature = (string) $zip->getFromName(EvidenceExporter::MANIFEST_SIGNATURE);
+
+            $this->assertSame($active->fingerprint, ManifestSealer::signerFingerprint($manifestBytes, $signature));
+            $this->assertNull(ManifestSealer::signerFingerprint($manifestBytes.' ', $signature), 'The signature covers the exact bytes.');
+            $this->assertStringContainsString('not an independent witness', implode(' ', $manifest['notes']));
+            $this->assertStringNotContainsString('This manifest is not signed', implode(' ', $manifest['notes']));
 
             $zip->close();
         } finally {
