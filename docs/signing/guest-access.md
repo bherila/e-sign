@@ -522,17 +522,55 @@ full landing-plus-start-plus-refusal sequence logs nothing at all.
   same weight, which is true: the mark is not what makes the signature.
 - The typed face is a system stack. A cursive webfont would be either a third-party origin
   (forbidden) or a bundled asset pretending a keyboard produced handwriting.
-- Field boxes on the rendered document are real `<button>`s that move focus to the matching
-  input; other parties' fields are `aria-hidden` decoration, because they are not interactive
-  and announcing them twice would bury the ones that are.
 - Save state is announced with `aria-live="polite"`, so a screen reader hears that changes were
   saved without the focus moving.
-- The document canvas is `aria-hidden`: it is a raster and conveys nothing to a screen reader.
-  A signer who cannot see the rendered page needs the source PDF, which the sender provides —
-  a genuine gap this page does not close and does not pretend to.
 - Without JavaScript the page says so and says nothing has been signed. There is no useful
   no-script form of overlaying fields on a rendered PDF, and a partial one that collected a
   signature without showing the document would be worse than none.
+
+### Reading the agreement without seeing it
+
+The document canvas is `aria-hidden`: it is a raster and conveys nothing to a screen reader.
+The reading path is built beside it, on the signing page itself, from the same
+session-authenticated document stream the canvas is drawn from. No second copy is produced,
+stored or served, so there is nothing extra to authorise and nothing that could differ from the
+pages the signer is shown.
+
+Each page is a region named "Page *n* of *m*" (for a document set, the document's title and its
+own page and document numbers), holding, in this order:
+
+1. **The page's text.** PDF.js's text layer (`TextLayer`, in `pdfjs.ts`) lays the page's text
+   over the canvas as transparent spans, each placed and scaled onto the glyph the canvas drew.
+   A screen reader reads it, and anybody can select and copy it. It is laid out at the canvas's
+   CSS size and laid out again whenever the canvas is redrawn (a resize, a retried page), so it
+   stays on the glyphs at any width and any device pixel ratio; a page with a `/Rotate` is
+   turned with the canvas. The layer's stylesheet is in `resources/css/app.css`, adapted from
+   PDF.js's own.
+2. **The page's fields**, as a list in reading order: top to bottom, then left to right. Every
+   field is announced with its label, whose it is, and its current value, from the same values
+   the boxes draw: "Effective date, Example Counterparty's field: 2026-03-01". That covers what
+   the sender prefilled, what another party has saved, the date the service records at
+   signing, and what this signer has entered. The signer's own fields are real `<button>`s,
+   named the same way, that move focus to the matching labelled input below; everybody else's
+   are text. A drawn or typed signature is announced as "signature added".
+
+What remains, stated plainly:
+
+- **A page with no text has no text layer.** A scanned page, or text drawn as an image, gives
+  PDF.js nothing to extract. The page says so beneath it ("No text could be read from this
+  page…") and tells the signer to ask the sender for a copy they can read. The service does not
+  run OCR.
+- **Reading order is the order the PDF draws its text in**, as PDF.js extracts it. Tagged-PDF
+  structure (headings, lists, table cells, a declared logical order) is not used, so a
+  multi-column or unusually generated document can read out of order, and a table reads as runs
+  of text. Content the PDF marks as an artifact (running headers, page numbers) is hidden from a
+  screen reader, as in PDF.js's own viewer.
+- **Field values follow the page's text rather than sitting inside it.** A value is announced
+  with its label after the page's text, not at the point in a sentence where its box sits.
+- **The text layer is a reading aid, not a gate.** Assent waits for every page to be
+  *displayed*, as described under [Saving values](#saving-values-and-what-the-page-may-offer-to-sign);
+  a page whose text cannot be extracted is still a page the signer has been shown, so it does
+  not hold assent back.
 
 
 ## Configuration

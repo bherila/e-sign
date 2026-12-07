@@ -112,6 +112,7 @@ set of explicit settings rather than a default:
 | The library | A normal ES module import, bundled by Vite into the editor's lazy chunk. |
 | The worker | `import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'`, emitted into `public/build` as an asset and assigned to `GlobalWorkerOptions.workerSrc`. |
 | `cmaps/`, `standard_fonts/`, `wasm/`, `iccs/` | Fetched by path at runtime, one file at a time, so no import exists for a bundler to follow. The plugin in `vite.config.ts` copies them to `public/vendor/pdfjs/` on every dev start and every build, and `pdfjs.ts` points `cMapUrl`, `standardFontDataUrl`, `wasmUrl` and `iccUrl` at that path. |
+| The text layer's stylesheet | Not imported: the `.textLayer` rules the signing review needs are adapted from `pdfjs-dist/web/pdf_viewer.css` into `resources/css/app.css`, with a comment naming the source, and ship in the application's own stylesheet. |
 
 The copies are generated, not committed (`/public/vendor` is in `.gitignore`), and
 `node_modules/pdfjs-dist/LICENSE` is copied alongside them so the licence travels with the
