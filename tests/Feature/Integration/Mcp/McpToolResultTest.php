@@ -97,7 +97,12 @@ class McpToolResultTest extends TestCase
         $result = $this->mcpCall($this->credential, 'whoami');
 
         $this->assertFalse($result['isError']);
+        $limits = $result['structuredContent']['limits'] ?? null;
+        unset($result['structuredContent']['limits']);
         $this->assertSame($rest + ['agents_may_send' => false], $result['structuredContent']);
+        // The allowances this credential spends (ToolCallLimits), the whoami call itself counted.
+        $this->assertSame('credential', $limits['applies_to'] ?? null);
+        $this->assertSame(['limit' => 120, 'window_seconds' => 60, 'remaining' => 119], $limits['tool_calls'] ?? null);
     }
 
     public function test_get_envelope_is_the_envelope_with_its_values(): void

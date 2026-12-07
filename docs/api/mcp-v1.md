@@ -6,7 +6,8 @@ either with the same service credential an integration uses or as a person, thro
 of their workspaces. Every tool is one call of [the native API](native-v1.md), run in-process with
 the caller's own credential; nothing here can see or do anything that REST call cannot.
 
-Implements issues #240 (reads), #241 (writes) and #242 (per-person OAuth), parts 1 to 3 of #239.
+Implements issues #240 (reads), #241 (writes), #242 (per-person OAuth) and #243 (the Connected
+agents page, the switches, the limits and observability), the four parts of #239.
 
 | | |
 |---|---|
@@ -15,7 +16,8 @@ Implements issues #240 (reads), #241 (writes) and #242 (per-person OAuth), parts
 | Server | `app/Domain/Integration/Mcp`, `app/Http/Controllers/Api/V1/McpController.php` |
 | Libraries | [`mcp/sdk`](https://github.com/modelcontextprotocol/php-sdk) for the protocol, [`bherila/mcp-laravel-bridge`](https://github.com/bherila/mcp-laravel-bridge) for the operation registry, schemas, HTTP edge and in-process transport |
 | Configuration | `esign.mcp` in `config/esign.php`; OAuth: `bherila-auth.oauth_server` in `config/bherila-auth.php` ([docs/operations/agent-oauth.md](../operations/agent-oauth.md)) |
-| Tests | `tests/Feature/Integration/Mcp`, `tests/Feature/Integration/OAuth` |
+| Console | **Connected agents** (`/workspaces/{workspace}/agents`) and the agent settings under **Settings** ([docs/operations/workspace-settings.md](../operations/workspace-settings.md)) |
+| Tests | `tests/Feature/Integration/Mcp`, `tests/Feature/Integration/OAuth`, `tests/Feature/Identity/McpAccessSettingTest.php` |
 
 ---
 
@@ -47,9 +49,26 @@ for an agent that runs unattended.
 
 ### With OAuth, as a person
 
-Where the deployment has turned the OAuth server on (`OAUTH_SERVER_ENABLED=true`,
-[docs/operations/agent-oauth.md](../operations/agent-oauth.md)), a chat client connects with
-nothing but the URL:
+#### Setting it up (operators, once)
+
+The OAuth server is off until an operator turns it on; the full runbook, including the signing
+keys for each deployment profile, is [docs/operations/agent-oauth.md](../operations/agent-oauth.md).
+In short:
+
+1. Provision the token signing keys (`passport:keys`, or the key variables in Docker).
+2. Set `OAUTH_SERVER_ENABLED=true` and rebuild the configuration cache.
+3. Check discovery from outside: `/.well-known/oauth-authorization-server` and
+   `/.well-known/oauth-protected-resource/api/v1/mcp` both answer JSON naming `APP_URL`.
+4. Leave `ESIGN_MCP_ENABLED` on (the default), and each workspace's **MCP access** on (also the
+   default; [Switching it off](#switching-it-off)).
+
+Nothing else is registered by hand: no client id, no secret, no redirect list. Each client
+registers itself (RFC 7591) and proves possession with PKCE.
+
+#### Connecting a client (everyone)
+
+Where the deployment has turned the OAuth server on, a chat client connects with nothing but the
+URL:
 
 1. **Add the server by URL.** For example, in Claude Code:
 
@@ -85,8 +104,53 @@ What that connection may do:
   ([native-v1.md](native-v1.md#oauth-for-a-persons-agent)).
 
 Access tokens last 15 minutes and the client refreshes them by itself for up to 30 days of
-inactivity. To disconnect, remove the server from the client; an operator can also revoke every
-token at once by turning the OAuth server off.
+inactivity. To disconnect, use **Disconnect** on the workspace's **Connected agents** page
+([docs/operations/workspace-settings.md](../operations/workspace-settings.md#connected-agents)):
+the client's tokens for that workspace are revoked at once, its next call is `401`, and it cannot
+refresh. Owners and administrators can disconnect anyone's connection there. Removing the server
+from the client alone leaves its tokens to expire. An operator can also refuse every OAuth token
+at once by turning the OAuth server off.
+
+#### Client walk-throughs
+
+`<host>` is the deployment's host, as in `APP_URL`. Each needs the OAuth server on; with a
+service credential instead, see [below](#with-a-service-credential).
+
+**Claude (claude.ai and the desktop app): a custom connector.**
+
+1. Settings, Connectors, **Add custom connector**.
+2. Name it (for example `e-sign`) and set the URL to `https://<host>/api/v1/mcp`. Leave the OAuth
+   client id and secret empty: the client registers itself.
+3. **Connect.** A browser window opens on e-sign: sign in, pick the workspace, approve.
+4. In a chat, enable the connector and ask "Which e-sign workspace am I connected to?"; it runs
+   `whoami`.
+
+On a Team or Enterprise plan an owner may need to add the connector for the organization first.
+
+**Claude Code.**
+
+```sh
+claude mcp add --transport http esign https://<host>/api/v1/mcp
+```
+
+then `/mcp` in a session, choose `esign`, and **Authenticate**.
+
+**Codex (CLI).** Verified against OpenAI's Codex MCP documentation at the time of writing, not
+run against a deployment:
+
+```sh
+codex mcp add esign --url https://<host>/api/v1/mcp
+codex mcp login esign
+```
+
+`codex mcp login` opens a browser for the sign-in and consent (`--no-browser` prints the URL
+instead; paste the redirect URL back). No `--oauth-client-id` is needed: Codex registers itself.
+The same server in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.esign]
+url = "https://<host>/api/v1/mcp"
+```
 
 ### With a service credential
 
@@ -182,7 +246,8 @@ error body, unchanged:
 
 Act on `error.code`, exactly as an integration would: `not_found`, `insufficient_scope`,
 `not_completed`, `unsupported`, `validation_failed`, `invalid_cursor`, `illegal_transition`,
-`send_preconditions_failed`, `idempotency_key_reused`, `idempotency_key_in_flight`. A tool the
+`send_preconditions_failed`, `idempotency_key_reused`, `idempotency_key_in_flight`, and
+`too_many_requests` for a call over a [limit](#limits). A tool the
 credential lacks the scope for is not listed; called by name anyway, it answers
 `insufficient_scope` with `details.required_scope`, as the REST route would. A send tool the
 workspace has not allowed answers `agent_send_disabled`, the one code that exists only here.
@@ -193,7 +258,8 @@ that do not match the tool's input schema (an extra property, an id that is not 
 
 **Before MCP is reached**, the endpoint answers like the REST API: `401 invalid_credential` with
 no or a bad credential or token (with the `resource_metadata` challenge while OAuth is on), `403 insufficient_scope` (`details.required_scope: "mcp:use"`) for a
-credential without `mcp:use`, and `404 not_found` when the endpoint is switched off. A refused
+credential without `mcp:use`, and `404 not_found` when the endpoint is switched off, for the
+whole installation or for the caller's workspace ([Switching it off](#switching-it-off)). A refused
 `Origin` or `Host`, an oversized body and a batch are answered by the HTTP edge, in front of the
 REST error boundary, with a plain `{"message": ...}` or a JSON-RPC error.
 
@@ -264,10 +330,165 @@ while the workspace's **Agents may send envelopes** setting is on, and the conne
 | `esign.mcp.allowed_origins` | `ESIGN_MCP_ALLOWED_ORIGINS` | empty | Comma-separated browser origins allowed to call the endpoint. |
 | `esign.mcp.max_request_bytes` | `ESIGN_MCP_MAX_REQUEST_BYTES` | `262144` | The largest request body accepted; a larger one is `413`. |
 | `esign.mcp.max_response_bytes` | `ESIGN_MCP_MAX_RESPONSE_BYTES` | `4194304` | The largest response sent; a larger one is replaced by a JSON-RPC `-32603` error. Lists are paged, so only a very large single envelope or contract comes near it. |
+| `esign.mcp.limits.tool_calls_per_minute` | `ESIGN_MCP_TOOL_CALLS_PER_MINUTE` | `120` | `tools/call` per caller per minute ([Limits](#limits)). `0` turns the limit off. |
+| `esign.mcp.limits.send_calls_per_hour` | `ESIGN_MCP_SEND_CALLS_PER_HOUR` | `30` | Calls of the tools that email people per caller per hour. `0` turns the limit off. |
+| `esign.mcp.log_channel` | `ESIGN_MCP_LOG_CHANNEL` | empty | The log channel for the per-call line ([Observability](#observability)); empty is the default channel. |
 
 The switch defaults on because nothing is reachable without `mcp:use`, which no credential
 holds until an operator issues one. Turning it off is the way to stop every agent at once
 without revoking each credential.
+
+---
+
+## Switching it off
+
+Two switches, and both leave the REST API exactly as it was.
+
+| | Who | Where | Scope |
+|---|---|---|---|
+| `ESIGN_MCP_ENABLED=false` | an operator | the environment | every workspace of the installation |
+| **MCP access** off | a workspace's owners and administrators | Settings, Agents | that workspace |
+
+Either way the endpoint answers `404 not_found`, the body any address that does not exist on
+the API answers, to `initialize`, `tools/list` and `tools/call` alike: no tool is listed and none
+runs. The instance switch is checked before authentication, so it says nothing about any caller.
+The workspace switch is checked right after authentication, because only then is the workspace
+known, and applies to every caller of that workspace: service credentials and OAuth connections,
+whatever their scopes.
+
+**MCP access** is **on** for every workspace, existing and new, until an owner or administrator
+turns it off. It defaults on because the endpoint already needs an operator-issued credential
+holding `mcp:use`, or a person's own consent; turning it off is the workspace's way to stop all
+of its agents at once without revoking anything. Turned back on, the same credentials and
+connections work again. Each change is audited as `identity.workspace_mcp_access_changed`, with
+the value before and after and who changed it; it applies from the next request.
+
+**REST is not affected, by design.** An integration calling the REST API with a service
+credential, or a person's OAuth connection made for the REST API, carries on: those are governed
+by their scopes and the person's role. To stop one of those, revoke the credential or disconnect
+the connection on the Connected agents page.
+
+---
+
+## Limits
+
+Every `tools/call` spends an allowance; `initialize`, `tools/list` and notifications do not.
+
+| Allowance | Default | Window | Counts |
+|---|---|---|---|
+| Tool calls | 120 | a minute | every `tools/call` |
+| Send tool calls | 30 | an hour | `send_envelope`, `cancel_envelope` and `resend_invitation`, on top of the first |
+
+**Whose allowance.** A service credential has its own. An OAuth connection spends its
+**person's**, shared by every client they have connected, so a second client buys a runaway
+agent nothing; a credential's calls never spend a person's, nor the other way round. The send
+allowance is stricter because a loop of those reaches people's inboxes, not tables.
+
+**When a call is over either**, it is refused before it runs, as a tool error carrying the
+REST API's 429 body, and the HTTP response carries `Retry-After` with the same number of seconds:
+
+```json
+{"error": {"code": "too_many_requests",
+  "message": "This credential has made 120 tool calls in the last minute, the most allowed. Try again in 42 seconds.",
+  "details": {"reason": "tool_call_limit", "limit": 120, "window_seconds": 60, "retry_after_seconds": 42}}}
+```
+
+`details.reason` is `tool_call_limit` or `send_tool_call_limit`. A refused call is not counted,
+so waiting `retry_after_seconds` is always enough. Retry the same write with the same
+`idempotency_key`.
+
+**`whoami` reports them** as `limits`: whose allowance it is (`applies_to`: `credential` or
+`person`), and for each allowance its `limit`, `window_seconds` and `remaining` (both null when
+an operator has set the limit to `0`), with the send tools named.
+
+The limits are the MCP endpoint's only. The REST API keeps its own stance: no overall request
+limit, a ceiling on failed authentications, and `resend_invitation`'s cooldown, which applies
+here too.
+
+---
+
+## Observability
+
+Every `tools/call` writes one structured log line, `MCP tool call`, at `info`, to
+`esign.mcp.log_channel` (the default channel when empty):
+
+```json
+{"tool": "send_envelope", "outcome": "tool_error", "error_code": "agent_send_disabled",
+ "duration_ms": 4.2, "caller_kind": "oauth", "oauth_client_id": "…", "workspace_id": 7}
+```
+
+| Field | |
+|---|---|
+| `tool` | the tool's catalog name; `(unknown)` for a name the catalog does not have |
+| `outcome` | `ok`, `tool_error` (the REST error's code in `error_code`, including `insufficient_scope`, `agent_send_disabled` and `too_many_requests`), `protocol_error` (a JSON-RPC error, its number in `error_code`), or `exception` |
+| `duration_ms` | from the call reaching the server to its result, refusals included |
+| `caller_kind` | `service_credential` (with `credential_prefix`, the public `esk_…` prefix) or `oauth` (with `oauth_client_id`) |
+| `workspace_id` | the workspace's internal id |
+
+**Never logged:** the call's arguments, its result, error messages (which may quote the input),
+and anyone's name or email address. The line is built from identifiers only, and
+`tests/Feature/Integration/Mcp/McpObservabilityTest.php` puts a marker in every argument and in
+the person's name and email and checks that nothing logged during the call contains it. There is
+no metrics facility in this application: the line is the metric, every field a flat scalar a log
+pipeline can count and aggregate on (calls per tool, error rate per code, latency percentiles,
+calls per workspace or client).
+
+---
+
+## What agents can never do
+
+Whatever a credential's scopes, a person's role or a workspace's settings, no MCP tool can:
+
+- **Sign, accept or decline.** A recipient signs, as a person, in the signing ceremony.
+- **See or touch another workspace.** There is no workspace argument; a foreign id is
+  `not_found`.
+- **Exceed the person's role.** An OAuth connection's scopes are cut down to the role on every
+  call; an `auditor` connection only reads.
+- **Send, cancel or resend while the workspace has not allowed it** ([Sending](#sending)).
+- **Move document bytes through MCP**, or read a stored file directly: downloads are short-lived
+  signed links, uploads go to a signed URL.
+- **Manage people or access**: members, roles, credentials, OAuth connections, webhook endpoints,
+  workspace settings (including the switches and the send setting above), and template editing
+  stay in the console, done by people.
+- **Upload a new PDF for signature**: drafts start from published templates.
+- **Skip the audit trail.** Every write is recorded with `via: "mcp"`, as the credential or as the
+  person with the client.
+- **Outrun the limits**, or switch them, or the endpoint, off or on.
+
+---
+
+## Staging walk-through
+
+Before a release that changes the MCP endpoint, on staging, with a real client. Steps 1 to 7
+and 9 also run automatically in CI's end-to-end jobs, against both deployment profiles
+(`scripts/e2e/drive.py oauth`, checked by `scripts/e2e/scenario.sh`); this checklist adds the
+real clients, the console and the switches by hand.
+
+1. **Discovery.** `curl -fsS https://<host>/.well-known/oauth-protected-resource/api/v1/mcp`
+   names `https://<host>/api/v1/mcp`; an unauthenticated `POST /api/v1/mcp` is `401` with
+   `resource_metadata`.
+2. **Connect** with a Claude custom connector and with `codex mcp add` / `codex mcp login`
+   ([walk-throughs](#client-walk-throughs)) as a synthetic `sender`. The consent screen lists the
+   person's workspaces with their roles.
+3. **Read.** Ask the agent for `whoami` (workspace, role, scopes after the ceiling, `limits`),
+   then to list contracts and templates.
+4. **Prepare a draft** from a published template. It appears in Agreements as a draft, with
+   `console_url` opening it.
+5. **Sending is off.** The agent is not offered `send_envelope`; asked to send, it says it cannot.
+6. **Turn on Agents may send envelopes** (Settings, as an owner) and have the agent send the
+   draft to a synthetic recipient you control. The invitation arrives.
+7. **Audit.** The workspace's audit log shows the draft and the send as the person, with
+   `oauth_client` and `via: "mcp"`, and the setting change as the owner.
+8. **Connected agents.** As the sender, the page lists only their own connection with its scopes
+   and last use; as an owner, everyone's and the credentials holding `mcp:use`.
+9. **Disconnect** the connection there. The agent's next call fails with `401`, and it cannot
+   refresh: it asks to sign in again. The audit log shows `identity.agent_connection_disconnected`.
+10. **MCP access off** (Settings, as an owner): reconnect the agent and see every call fail with
+    `404`, while a REST call with a service credential still works. Turn it back on.
+11. **Limits.** With `ESIGN_MCP_SEND_CALLS_PER_HOUR=1` on staging, a second send is refused with
+    `too_many_requests` and `Retry-After`. Restore the setting.
+12. **Logs.** The `MCP tool call` lines for the session carry tool names, outcomes and ids, and no
+    titles, names or email addresses.
 
 ---
 
@@ -331,11 +552,11 @@ are what `tools/list` returns.
 
 **Who am I.** Scope `mcp:use`. REST operation `getPrincipal`.
 
-Describe the credential this connection uses: the one workspace it belongs to (every other tool sees that workspace and no other), its label and expiry, the scopes it holds, and `agents_may_send`, whether this connection may send envelopes, cancel them and resend invitations. When it is false, prepare drafts and a person sends them. Call it first to learn which workspace you are in and which tools your scopes allow.
+Describe the credential this connection uses: the one workspace it belongs to (every other tool sees that workspace and no other), its label and expiry, the scopes it holds, and `agents_may_send`, whether this connection may send envelopes, cancel them and resend invitations. When it is false, prepare drafts and a person sends them. `limits` says how many tool calls this connection may make and how many are left. Call it first to learn which workspace you are in and which tools your scopes allow.
 
 No arguments: send `{}`.
 
-Returns the JSON of `GET /api/v1/me` (OpenAPI `getPrincipal`), with `agents_may_send` (Whether send_envelope is offered to this connection: the workspace setting is on and the credential holds `envelopes:write`).
+Returns the JSON of `GET /api/v1/me` (OpenAPI `getPrincipal`), with `agents_may_send` (Whether send_envelope is offered to this connection: the workspace setting is on and the credential holds `envelopes:write`) and `limits` (How many tool calls this connection may make, and how many are left).
 
 ### list_envelopes
 

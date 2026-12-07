@@ -3,12 +3,19 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import AgentsPanel, { type AgentSettingsState } from './AgentsPanel';
 
 /**
- * The switch shows what the server stored: it is saved as soon as it changes, a refusal leaves
+ * Each switch shows what the server stored: it is saved as soon as it changes, a refusal leaves
  * it as it was, and the request is the body the settings route validates.
  */
 
-function state(maySend: boolean): AgentSettingsState {
-  return { agents: { maySend }, urls: { agents: '/workspaces/ws/settings/agents' } };
+function state(maySend: boolean, mcpEnabled = true): AgentSettingsState {
+  return {
+    agents: { maySend, mcpEnabled },
+    urls: {
+      agents: '/workspaces/ws/settings/agents',
+      mcpAccess: '/workspaces/ws/settings/mcp',
+      connectedAgents: '/workspaces/ws/agents',
+    },
+  };
 }
 
 function fetchMock(): jest.Mock {
@@ -23,8 +30,8 @@ function respond(status: number, body: unknown): void {
   });
 }
 
-function toggle(): HTMLElement {
-  return screen.getByRole('checkbox', { name: 'Agents may send envelopes' });
+function toggle(name = 'Agents may send envelopes'): HTMLElement {
+  return screen.getByRole('checkbox', { name });
 }
 
 beforeEach(() => {
@@ -32,10 +39,12 @@ beforeEach(() => {
 });
 
 describe('AgentsPanel', () => {
-  it('starts from the stored value', () => {
-    render(<AgentsPanel initial={state(false)} />);
+  it('starts from the stored values', () => {
+    render(<AgentsPanel initial={state(false, true)} />);
 
     expect(toggle().getAttribute('aria-checked')).toBe('false');
+    expect(toggle('MCP access').getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('link', { name: 'Connected agents' }).getAttribute('href')).toBe('/workspaces/ws/agents');
   });
 
   it('saves a change through the settings route and shows what the server stored', async () => {
@@ -51,6 +60,21 @@ describe('AgentsPanel', () => {
     expect(url).toBe('/workspaces/ws/settings/agents');
     expect(init.method).toBe('PUT');
     expect(JSON.parse(init.body as string)).toEqual({ agents_may_send: true });
+  });
+
+  it('turns MCP access off through its own route', async () => {
+    respond(200, state(false, false));
+
+    render(<AgentsPanel initial={state(false, true)} />);
+    fireEvent.click(toggle('MCP access'));
+
+    await waitFor(() => expect(toggle('MCP access').getAttribute('aria-checked')).toBe('false'));
+    expect(screen.getByRole('status').textContent).toContain('as if it did not exist');
+
+    const [url, init] = fetchMock().mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/workspaces/ws/settings/mcp');
+    expect(init.method).toBe('PUT');
+    expect(JSON.parse(init.body as string)).toEqual({ mcp_enabled: false });
   });
 
   it('keeps the stored value when the server refuses', async () => {

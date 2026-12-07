@@ -7,6 +7,7 @@ namespace App\Providers;
 use App\Domain\Integration\Firma\FirmaErrorMap;
 use App\Domain\Integration\Firma\FirmaProfile;
 use App\Domain\Integration\Mcp\McpToolCatalog;
+use App\Domain\Integration\Mcp\ToolCallLimits;
 use App\Domain\Integration\Native\ApiErrorMap;
 use App\Domain\Integration\Native\ArtifactLocator;
 use App\Domain\Integration\Native\Console\PruneIdempotencyKeysCommand;
@@ -65,6 +66,8 @@ final class IntegrationServiceProvider extends ServiceProvider
             resource_path(OpenApiDocument::PATH),
         ));
         $this->app->singleton(McpToolCatalog::class);
+        // Per request: it remembers the request's last limit refusal for the Retry-After header.
+        $this->app->scoped(ToolCallLimits::class);
 
         $this->app->singleton(McpHttpPolicy::class, static fn (): McpHttpPolicy => new McpHttpPolicy(
             allowedOrigins: static fn (): array => array_values((array) config('esign.mcp.allowed_origins', [])),

@@ -77,6 +77,7 @@ export default defineConfig({
                 'resources/js/dashboard.tsx',
                 'resources/js/members.tsx',
                 'resources/js/settings.tsx',
+                'resources/js/agents.tsx',
                 'resources/js/agreements.tsx',
                 'resources/js/agreement.tsx',
                 'resources/js/contracts.tsx',

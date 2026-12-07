@@ -181,8 +181,9 @@ final class McpToolCatalog
                     description: 'Describe the credential this connection uses: the one workspace it belongs to (every '
                         .'other tool sees that workspace and no other), its label and expiry, the scopes it holds, and '
                         .'`agents_may_send`, whether this connection may send envelopes, cancel them and resend '
-                        .'invitations. When it is false, prepare drafts and a person sends them. Call it first to learn '
-                        .'which workspace you are in and which tools your scopes allow.',
+                        .'invitations. When it is false, prepare drafts and a person sends them. `limits` says how many '
+                        .'tool calls this connection may make and how many are left. Call it first to learn which '
+                        .'workspace you are in and which tools your scopes allow.',
                     effect: Effect::Read,
                     requirement: new Requirement(scopes: [self::CONNECTION_SCOPE]),
                     rest: new RestBinding('GET', '/me', routeName: 'api.v1.me'),
@@ -198,11 +199,13 @@ final class McpToolCatalog
                                     .'may send envelopes" and this credential holds `envelopes:write`. Otherwise false, and '
                                     .'a person sends the drafts an agent prepares.',
                             ],
+                            'limits' => self::limitsSchema(),
                         ],
                     ),
                 ),
                 facts: [
                     'agents_may_send' => 'Whether send_envelope is offered to this connection: the workspace setting is on and the credential holds `envelopes:write`.',
+                    'limits' => 'How many tool calls this connection may make, and how many are left.',
                 ],
             ),
 
@@ -705,6 +708,63 @@ final class McpToolCatalog
     /**
      * Every write's retry key: an argument here, the `Idempotency-Key` header on the route.
      */
+    /**
+     * whoami's `limits` ({@see ToolCallLimits::report()}).
+     *
+     * @return array<string, mixed>
+     */
+    private static function limitsSchema(): array
+    {
+        $allowance = static fn (string $meaning, array $extra = [], array $required = []): array => [
+            'type' => 'object',
+            'description' => $meaning,
+            'properties' => [
+                'limit' => [
+                    'type' => ['integer', 'null'],
+                    'description' => 'How many calls the window allows; null when the deployment sets no limit.',
+                ],
+                'window_seconds' => [
+                    'type' => 'integer',
+                    'description' => 'The length of the window the calls are counted over, in seconds.',
+                ],
+                'remaining' => [
+                    'type' => ['integer', 'null'],
+                    'description' => 'How many are left in the current window, this call counted; null when there is no limit.',
+                ],
+                ...$extra,
+            ],
+            'required' => ['limit', 'window_seconds', 'remaining', ...$required],
+            'additionalProperties' => false,
+        ];
+
+        return [
+            'type' => 'object',
+            'description' => 'How many tool calls this connection may make. A call over a limit is refused before it runs, '
+                .'as a tool error with code `too_many_requests` and `details.retry_after_seconds`: wait that long, then '
+                .'call again. Refused calls are not counted.',
+            'properties' => [
+                'applies_to' => [
+                    'type' => 'string',
+                    'enum' => ['credential', 'person'],
+                    'description' => '`credential`: this service credential has its own allowance. `person`: the allowance '
+                        .'is the person\'s, shared by every agent they have connected.',
+                ],
+                'tool_calls' => $allowance('Every tool call, whichever tool.'),
+                'send_tool_calls' => $allowance(
+                    'The tools that email people, counted again on top of `tool_calls`.',
+                    ['tools' => [
+                        'type' => 'array',
+                        'items' => ['type' => 'string'],
+                        'description' => 'The tools this allowance counts.',
+                    ]],
+                    ['tools'],
+                ),
+            ],
+            'required' => ['applies_to', 'tool_calls', 'send_tool_calls'],
+            'additionalProperties' => false,
+        ];
+    }
+
     private static function retryable(string $note): WriteSafety
     {
         return new WriteSafety(idempotencyKey: IdempotencyKey::HeaderAndArgument, note: $note);

@@ -690,6 +690,22 @@ return [
     |
     | The byte limits bound one JSON-RPC message in and one response out.
     |
+    | `limits` (issue #243) bound `tools/call` per caller: a service
+    | credential's own allowance, or a person's, shared by every OAuth client
+    | they have connected (App\Domain\Integration\Mcp\ToolCallLimits). Every
+    | call counts against `tool_calls_per_minute`; the tools that email people
+    | (send, cancel, resend) also against `send_calls_per_hour`. A call over
+    | either is refused with the REST API's 429 body and Retry-After. 0 turns a
+    | limit off. The REST API is not limited by these.
+    |
+    | `log_channel` is where each tool call's log line goes (tool, outcome,
+    | duration, caller kind, workspace; never arguments or results); null is
+    | the default channel.
+    |
+    | Each workspace can also switch the endpoint off for its own callers
+    | ("MCP access" on its Settings page, App\Domain\Identity\Agents\
+    | McpAccessSetting); `enabled` here is the switch for the whole instance.
+    |
     */
 
     'mcp' => [
@@ -700,6 +716,11 @@ return [
         ))),
         'max_request_bytes' => (int) env('ESIGN_MCP_MAX_REQUEST_BYTES', 262_144),
         'max_response_bytes' => (int) env('ESIGN_MCP_MAX_RESPONSE_BYTES', 4_194_304),
+        'limits' => [
+            'tool_calls_per_minute' => (int) env('ESIGN_MCP_TOOL_CALLS_PER_MINUTE', 120),
+            'send_calls_per_hour' => (int) env('ESIGN_MCP_SEND_CALLS_PER_HOUR', 30),
+        ],
+        'log_channel' => env('ESIGN_MCP_LOG_CHANNEL'),
     ],
 
     /*

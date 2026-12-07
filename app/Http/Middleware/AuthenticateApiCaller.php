@@ -8,6 +8,7 @@ use App\Domain\Identity\Credentials\AuthFailureThrottle;
 use App\Domain\Identity\Credentials\CurrentPrincipal;
 use App\Domain\Identity\Models\Workspace;
 use App\Domain\Identity\Models\WorkspaceMembership;
+use App\Domain\Identity\OAuth\AgentConnections;
 use App\Domain\Identity\OAuth\AgentGrant;
 use App\Domain\Identity\OAuth\AgentScopeCeiling;
 use App\Domain\Integration\Mcp\ToolCallGrant;
@@ -67,6 +68,7 @@ class AuthenticateApiCaller
         private readonly AuthFailureThrottle $failures,
         private readonly AuthFactory $auth,
         private readonly ToolCallGrant $toolCall,
+        private readonly AgentConnections $connections,
     ) {}
 
     public function handle(Request $request, Closure $next): Response
@@ -93,6 +95,10 @@ class AuthenticateApiCaller
             if (! $grant instanceof AgentGrant) {
                 return $this->deny($request, $grant);
             }
+
+            // The Connected agents page's "last used" (throttled; the in-process call a tool
+            // makes above is the same use, not another).
+            $this->connections->recordUse($grant);
         }
 
         $request->attributes->set(self::GRANT_ATTRIBUTE, $grant);

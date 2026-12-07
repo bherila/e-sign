@@ -15,7 +15,8 @@ use Illuminate\Support\Facades\Route;
 | signed-in workspace route. Authorization is the Form Request's: the workspace
 | is resolved inside the caller's memberships and the `update` permission is
 | checked, so an owner or administrator can change how the workspace presents
-| itself, and whether agents may send its envelopes, and nobody else can.
+| itself, whether agents may reach its MCP endpoint and send its envelopes,
+| and nobody else can.
 |
 | The logo route is deliberately outside that stack: logos appear on guest
 | signing pages, are not secret, and are addressed by the digest of their
@@ -36,6 +37,8 @@ Route::middleware(['web', 'auth', 'provider-session'])
         Route::delete('/branding/logo', [WorkspaceSettingsController::class, 'destroyLogo'])->name('logo.destroy');
         // "Agents may send envelopes" (App\Domain\Identity\Agents\AgentSendSetting).
         Route::put('/agents', [WorkspaceSettingsController::class, 'updateAgents'])->name('agents.update');
+        // "MCP access", the workspace's own MCP kill switch (App\Domain\Identity\Agents\McpAccessSetting).
+        Route::put('/mcp', [WorkspaceSettingsController::class, 'updateMcpAccess'])->name('mcp.update');
     });
 
 Route::get('/branding/logos/{sha256}.{extension}', [LogoController::class, 'show'])

@@ -32,6 +32,12 @@ and the compatibility facade whether the OAuth server is on or off.
 - **One audience.** A token is issued for either the MCP endpoint (`<APP_URL>/api/v1/mcp`, the
   default for a client that does not say) or the REST API (`<APP_URL>/api/v1`) and is refused by
   the other.
+- **Listed, and ended, per workspace.** The workspace's **Connected agents** page lists each
+  connection with its scopes after the role ceiling and its last use; the person, or an owner or
+  administrator, can disconnect it there, which revokes its tokens for that workspace at once
+  (`identity.agent_connection_disconnected`; [workspace-settings.md](workspace-settings.md#connected-agents)).
+  A workspace's **MCP access** switch refuses every MCP caller of that workspace without revoking
+  anything.
 - **Audited as the person.** A write records the person as the actor and the client's id and name
   as `oauth_client`.
 - **Short-lived.** Access tokens last 15 minutes; refresh tokens 30 days and are rotated on use.
