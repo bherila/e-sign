@@ -59,7 +59,9 @@ public client and proves possession with S256 PKCE. `compat:firma-v1` is not an 
 2. **Rebuild the configuration cache** (`php artisan config:cache`, or restart the containers: the
    Docker entrypoint rebuilds it), since whether the keys are there is read with the rest of the
    configuration.
-3. **Check discovery** from outside:
+3. **Check the keys**: `php artisan esign:doctor` (and `/health/ready`) reports `oauth_signing_keys`,
+   which fails if a key cannot be read or the two halves do not belong together.
+4. **Check discovery** from outside:
 
    ```sh
    curl -fsS https://esign.example.com/.well-known/oauth-authorization-server
@@ -67,7 +69,7 @@ public client and proves possession with S256 PKCE. `compat:firma-v1` is not an 
    ```
 
    Both answer JSON naming `APP_URL`. If they name another origin, `APP_URL` is wrong.
-4. **Connect a client** as yourself ([mcp-v1.md](../api/mcp-v1.md#with-oauth-as-a-person)) and run
+5. **Connect a client** as yourself ([mcp-v1.md](../api/mcp-v1.md#with-oauth-as-a-person)) and run
    `whoami`.
 
 `APP_URL` must be the public HTTPS origin people use: the issuer, the resources and the redirect

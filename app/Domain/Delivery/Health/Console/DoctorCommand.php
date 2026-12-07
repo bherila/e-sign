@@ -16,6 +16,7 @@ use App\Domain\Delivery\Health\Probes\Doctor\ResourceLimitsProbe;
 use App\Domain\Delivery\Health\Probes\Doctor\WebPhpVersionProbe;
 use App\Domain\Delivery\Health\Probes\Doctor\WritablePathsProbe;
 use App\Domain\Delivery\Health\Probes\MailProbe;
+use App\Domain\Delivery\Health\Probes\OAuthSigningKeysProbe;
 use App\Domain\Delivery\Health\Probes\SchedulerHeartbeatProbe;
 use App\Domain\Delivery\Health\Probes\SigningMaterialProbe;
 use Illuminate\Console\Command;
@@ -41,9 +42,10 @@ use Illuminate\Contracts\Container\Container;
  *   a cache key that task refreshes. A `fail` here most often means cron is not configured, but
  *   it is inference from an effect, not a direct read of the crontab.
  *
- * Reuses four of the existing `/health/ready` probes verbatim (DatabaseProbe, MailProbe,
- * SigningMaterialProbe, SchedulerHeartbeatProbe) rather than re-implementing database
- * connectivity, mail transport, and seal material checks a second time.
+ * Reuses five of the existing `/health/ready` probes verbatim (DatabaseProbe, MailProbe,
+ * SigningMaterialProbe, OAuthSigningKeysProbe, SchedulerHeartbeatProbe) rather than
+ * re-implementing database connectivity, mail transport, seal material and OAuth key checks a
+ * second time.
  *
  * Never prints a secret: every ProbeResult message follows the same "safe to print" contract
  * documented in docs/operations/health.md, and the new probes here (PhpRuntimeProbe,
@@ -69,6 +71,7 @@ final class DoctorCommand extends Command
             $container->make(DocumentIsolationProbe::class),
             $container->make(SchedulerHeartbeatProbe::class),
             $container->make(SigningMaterialProbe::class),
+            $container->make(OAuthSigningKeysProbe::class),
             $container->make(MailProbe::class),
         ];
 
