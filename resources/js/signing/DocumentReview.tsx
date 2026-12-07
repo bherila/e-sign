@@ -6,9 +6,9 @@ import {
   parsePageGeometry,
 } from "@/components/editor/PageTransform";
 import type { LoadedPdf } from "@/components/editor/pdfjs";
-import type { FieldDefinition } from "@/schema/fieldSchema";
+import { type FieldDefinition, fieldTypeLabel } from "@/schema/fieldSchema";
 
-import type { FieldValue, SigningDocument, SigningPayload } from "./types";
+import type { FieldValue, SigningDocument, SigningParty, SigningPayload } from "./types";
 
 /**
  * The document, rendered locally, with every field drawn where it actually sits.
@@ -33,6 +33,20 @@ import type { FieldValue, SigningDocument, SigningPayload } from "./types";
  * covering values the signer was never shown would be a signature on unseen text. Fields
  * belonging to somebody else are greyed and non-interactive; the signer's own are outlined
  * and act as links to the corresponding control below.
+ *
+ * ## What a screen reader reads
+ *
+ * The canvas is a raster and is hidden from assistive technology. Each page is a region named
+ * "Page n of m" holding two things a screen reader can read, in this order:
+ *
+ * - **The page's text**, as PDF.js's text layer: transparent spans laid over the canvas at
+ *   the glyphs' positions and scaled with it, so the same text can also be selected and
+ *   copied. A page with no extractable text (a scan) says so beneath it.
+ * - **The page's fields**, as a list in reading order (top to bottom, then left to right),
+ *   each with its label, whose it is, and its current value: what the sender prefilled, what
+ *   another party saved, and what this signer has entered. The signer's own fields are the
+ *   buttons above; everybody else's are text. They are the values the boxes already draw,
+ *   read from the same props, so a screen reader and a sighted reader are shown one thing.
  *
  * The PDF is imported lazily, so a page that fails before it gets here never downloads a
  * megabyte of renderer to say so.
@@ -202,6 +216,11 @@ export function DocumentReview({
           ownFieldIds={ownFieldIds}
           onFocusField={onFocusField}
           caption={pageCaption(payload.documents, geometry.page)}
+          regionLabel={pageRegionLabel(payload.documents, geometry.page, geometries.length)}
+          describeOwner={(field) =>
+            fieldOwner(field, payload.recipient.schema_recipient_id, payload.parties)
+          }
+          serviceSuppliedFieldIds={payload.service_supplied_field_ids}
           status={pageStatus[geometry.page] ?? "rendering"}
           onStatus={reportPage}
         />
@@ -219,8 +238,58 @@ interface ReviewPageProps {
   ownFieldIds: readonly string[];
   onFocusField: (fieldId: string) => void;
   caption: string;
+  /** The page region's accessible name: "Page n of m", or the set caption, which says as much. */
+  regionLabel: string;
+  /** Whose a field is, for a field that is not this signer's to fill in. */
+  describeOwner: (field: FieldDefinition) => string;
+  serviceSuppliedFieldIds: readonly string[];
   status: PageStatus;
   onStatus: (page: number, status: PageStatus) => void;
+}
+
+/** "Page n of m" for a single document; a set's caption already names both numbers. */
+function pageRegionLabel(documents: readonly SigningDocument[], page: number, pageCount: number): string {
+  return documents.length < 2 ? `Page ${page} of ${pageCount}` : pageCaption(documents, page);
+}
+
+/**
+ * Whose a field is, for one the signer cannot edit: another party's, or one assigned to this
+ * signer that the server does not let them write (a prefilled, read-only value).
+ */
+function fieldOwner(field: FieldDefinition, self: string, parties: readonly SigningParty[]): string {
+  if (field.recipient_id === self) {
+    return "your field, not editable here";
+  }
+
+  const party = parties.find((candidate) => candidate.schema_recipient_id === field.recipient_id);
+
+  return party === undefined ? "another party's field" : `${party.name}'s field`;
+}
+
+/** The label a field is announced by: the one the sender gave it, or its type. */
+function fieldLabel(field: FieldDefinition): string {
+  return field.label ?? fieldTypeLabel(field.type);
+}
+
+/** A field's current value as words, for the text a screen reader reads beside the page. */
+function describeValue(field: FieldDefinition, value: FieldValue, serviceSupplied: boolean): string {
+  if (typeof value === "string" && value.startsWith("data:image/")) {
+    return field.type === "initials" ? "initials added" : "signature added";
+  }
+
+  if (typeof value === "string" && value !== "") {
+    return value;
+  }
+
+  if (value === true) {
+    return "ticked";
+  }
+
+  if (serviceSupplied) {
+    return "recorded by the service when signed";
+  }
+
+  return field.type === "checkbox" || field.type === "approval_checkmark" ? "not ticked" : "not filled in yet";
 }
 
 /**
@@ -248,11 +317,17 @@ function ReviewPage({
   ownFieldIds,
   onFocusField,
   caption,
+  regionLabel,
+  describeOwner,
+  serviceSuppliedFieldIds,
   status,
   onStatus,
 }: ReviewPageProps) {
   const canvas = useRef<HTMLCanvasElement | null>(null);
+  const textLayer = useRef<HTMLDivElement | null>(null);
   const [attempt, setAttempt] = useState<number>(0);
+  // Whether the page has text a screen reader can read. Unknown until the layer is laid out.
+  const [hasText, setHasText] = useState<boolean | null>(null);
 
   // Fit to width, never magnified past 1:1. A signer who wants it larger pinches — which the
   // page deliberately does not block — and a page blown up to fill a desktop monitor is
@@ -306,8 +381,47 @@ function ReviewPage({
     };
   }, [pdf, geometry.page, transform, attempt, onStatus]);
 
+  // The text layer follows the canvas: the same page, the same CSS size, laid out again on
+  // every resize and retry. It is a reading aid and never part of "displayed": a page whose
+  // text cannot be extracted still shows the signer the page, so it does not hold assent.
+  useEffect(() => {
+    const element = textLayer.current;
+
+    if (element === null || pdf === null) {
+      return;
+    }
+
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        const found =
+          pdf.renderTextLayer === undefined
+            ? false
+            : await pdf.renderTextLayer(geometry.page, element, transform.cssWidth, transform.cssHeight);
+
+        if (!cancelled) {
+          setHasText(found);
+        }
+      } catch {
+        // Superseded by a newer layout, which reports for itself; or failed, which leaves the
+        // page with no readable text, and the note below says so.
+        if (!cancelled) {
+          setHasText(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pdf, geometry.page, transform, attempt]);
+
+  // Reading order: top to bottom, then left to right, in the page's displayed orientation.
+  const ordered = [...fields].sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x);
+
   return (
-    <figure className="m-0">
+    <section aria-label={regionLabel} className="m-0">
       <div
         className="relative mx-auto bg-white shadow-sm ring-1 ring-black/10"
         style={{ width: `${transform.cssWidth}px`, height: `${transform.cssHeight}px` }}
@@ -319,43 +433,61 @@ function ReviewPage({
           style={{ width: `${transform.cssWidth}px`, height: `${transform.cssHeight}px` }}
         />
 
-        {fields.map((field) => {
-          const rect = transform.rectToScreen(field.rect);
-          const mine = ownFieldIds.includes(field.id);
-          const value = values[field.id] ?? null;
+        {/* PDF.js fills this with the page's text; React never renders children into it. */}
+        <div ref={textLayer} className="absolute inset-0" />
 
-          return mine ? (
-            <button
-              key={field.id}
-              type="button"
-              onClick={() => onFocusField(field.id)}
-              className="absolute rounded-sm border-2 border-dashed border-sky-600 bg-sky-500/10 text-left text-[10px] leading-none text-sky-900"
-              style={{
-                left: `${rect.left}px`,
-                top: `${rect.top}px`,
-                width: `${rect.width}px`,
-                height: `${rect.height}px`,
-              }}
-            >
-              <FieldMark value={value} label="Yours" />
-            </button>
-          ) : (
-            <div
-              key={field.id}
-              aria-hidden="true"
-              className="absolute rounded-sm border border-dashed border-black/25 bg-black/5 text-[10px] leading-none text-black/50"
-              style={{
-                left: `${rect.left}px`,
-                top: `${rect.top}px`,
-                width: `${rect.width}px`,
-                height: `${rect.height}px`,
-              }}
-            >
-              <FieldMark value={value} label="Another party" />
-            </div>
-          );
-        })}
+        {ordered.length === 0 ? null : (
+          <ul aria-label={`Fields on ${regionLabel}`} className="pointer-events-none absolute inset-0 m-0 list-none p-0">
+            {ordered.map((field) => {
+              const rect = transform.rectToScreen(field.rect);
+              const mine = ownFieldIds.includes(field.id);
+              const value = values[field.id] ?? null;
+              const description = describeValue(field, value, serviceSuppliedFieldIds.includes(field.id));
+
+              return (
+                <li
+                  key={field.id}
+                  className="absolute"
+                  style={{
+                    left: `${rect.left}px`,
+                    top: `${rect.top}px`,
+                    width: `${rect.width}px`,
+                    height: `${rect.height}px`,
+                  }}
+                >
+                  {mine ? (
+                    <button
+                      type="button"
+                      onClick={() => onFocusField(field.id)}
+                      className="pointer-events-auto block h-full w-full rounded-sm border-2 border-dashed border-sky-600 bg-sky-500/10 text-left text-[10px] leading-none text-sky-900"
+                    >
+                      <span className="sr-only">{`${fieldLabel(field)}, your field: ${description}. Go to it.`}</span>
+                      <span aria-hidden="true" className="block h-full w-full">
+                        <FieldMark value={value} label="Yours" />
+                      </span>
+                    </button>
+                  ) : (
+                    <div className="h-full w-full rounded-sm border border-dashed border-black/25 bg-black/5 text-[10px] leading-none text-black/50">
+                      <span className="sr-only">{`${fieldLabel(field)}, ${describeOwner(field)}: ${description}`}</span>
+                      <span aria-hidden="true" className="block h-full w-full">
+                        <FieldMark value={value} label="Another party" />
+                      </span>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </div>
+
+      {hasText === false ? (
+        <p className="text-muted-foreground mx-auto mt-2 text-center text-xs">
+          No text could be read from this page, so a screen reader cannot read it aloud and its
+          text cannot be selected. It may be a scanned image; ask the sender for a copy you can
+          read.
+        </p>
+      ) : null}
 
       {status === "failed" ? (
         <div className="text-destructive mx-auto mt-2 rounded-md border border-destructive/40 p-3 text-sm" role="alert">
@@ -371,10 +503,8 @@ function ReviewPage({
         </div>
       ) : null}
 
-      <figcaption className="text-muted-foreground mt-1 text-center text-xs tabular-nums">
-        {caption}
-      </figcaption>
-    </figure>
+      <p className="text-muted-foreground mt-1 text-center text-xs tabular-nums">{caption}</p>
+    </section>
   );
 }
 

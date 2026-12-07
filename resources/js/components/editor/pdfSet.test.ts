@@ -38,6 +38,31 @@ describe("a document set as one PDF", () => {
     await expect(set.renderPage(0, canvas, 1, 1, 1)).rejects.toThrow("not in this document set");
   });
 
+  it("lays each page's text from its own document, at that document's page number", async () => {
+    const calls: string[] = [];
+    const withText = (name: string, pageCount: number): LoadedPdf => ({
+      ...fake(name, pageCount, calls),
+      renderTextLayer: (page, _container, width, height) => {
+        calls.push(`${name}:text:${page}@${width}x${height}`);
+        return Promise.resolve(true);
+      },
+    });
+    const set = composePdfs([withText("a", 2), withText("b", 1)]);
+    const container = {} as HTMLElement;
+
+    await expect(set.renderTextLayer!(2, container, 300, 400)).resolves.toBe(true);
+    await expect(set.renderTextLayer!(3, container, 300, 400)).resolves.toBe(true);
+    await expect(set.renderTextLayer!(4, container, 300, 400)).rejects.toThrow("not in this document set");
+
+    expect(calls).toEqual(["a:text:2@300x400", "b:text:1@300x400"]);
+  });
+
+  it("reports no text for a member that cannot lay any out, rather than guessing", async () => {
+    const set = composePdfs([fake("a", 1, []), fake("b", 1, [])]);
+
+    await expect(set.renderTextLayer!(2, {} as HTMLElement, 1, 1)).resolves.toBe(false);
+  });
+
   it("is the document itself when the set has one", () => {
     const only = fake("a", 2, []);
 
