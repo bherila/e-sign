@@ -71,7 +71,7 @@ surface belongs at the edge, where the operator can see the traffic.
 |---|---|
 | `templates:read` | `GET /templates`, `GET /templates/{template}` |
 | `envelopes:read` | `GET /envelopes/{envelope}` and everything under it |
-| `envelopes:write` | `POST /envelopes`, `PATCH`, `send`, `cancel` |
+| `envelopes:write` | `POST /envelopes`, `PATCH`, `send`, `cancel`, `recipients/{recipient}/resend` |
 | `contracts:read` | `GET /contracts`, `GET /contracts/{contract}`, `GET /contracts/{contract}/history`, `GET /contracts/{contract}/instruments/{instrument}/document` |
 | `contracts:write` | `POST /contracts/{contract}/instruments/{instrument}/terms`, `POST /contracts/{contract}/notices`, `POST /contracts/{contract}/instruments/{instrument}/move`, `POST /contracts/import`, `POST /contracts/import/manifests`, `POST /contracts/import/uploads`; and, with `envelopes:write`, a `contract` on `POST /envelopes` or `PATCH /envelopes/{envelope}` |
 | `webhooks:manage` | everything under `/webhooks/endpoints` |
@@ -225,9 +225,10 @@ returned whole and still carry `meta.next_cursor: null`, so one paging loop work
 | `GET` | `/envelopes` | `envelopes:read` | Paginated, newest first. `?state=` (comma-separated), `?q=` (title or party), `?created_from=`, `?created_before=`, `?completed_from=`, `?completed_before=`, `?recipient_email=`. |
 | `POST` | `/envelopes` | `envelopes:write` | From a template version, **or** a document (`document_id`) or document set (`document_ids`) + field schema. |
 | `GET` | `/envelopes/{envelope}` | `envelopes:read` | The polling endpoint. |
-| `PATCH` | `/envelopes/{envelope}` | `envelopes:write` | Drafts only: prefills, contact corrections, and the contract it is sent against. |
+| `PATCH` | `/envelopes/{envelope}` | `envelopes:write` | Drafts only: the title, prefills, contact corrections, and the contract it is sent against. |
 | `POST` | `/envelopes/{envelope}/send` | `envelopes:write` | Issues the invitations. |
 | `POST` | `/envelopes/{envelope}/cancel` | `envelopes:write` | Withdraws it, with a reason. |
+| `POST` | `/envelopes/{envelope}/recipients/{recipient}/resend` | `envelopes:write` | A fresh invitation for the recipient being waited on; the old link stops working. |
 | `GET` | `/envelopes/{envelope}/recipients` | `envelopes:read` | In signing order. |
 | `GET` | `/envelopes/{envelope}/values` | `envelopes:read` | `?include=images` for signature bytes. |
 | `GET` | `/envelopes/{envelope}/events` | `envelopes:read` | Paginated; the pull half of the webhook feed. |
@@ -267,6 +268,14 @@ contract term that field's value becomes when an envelope sent from the version 
 template editor, or `term_roles` on the template version endpoint) and frozen when it is
 published; this API does not write templates. See
 [docs/contracts/README.md](../contracts/README.md#terms-from-signed-field-values).
+
+Each version also lists `sender_fields`: the fields only the sender can fill, as `values` on
+`POST /envelopes` or `PATCH /envelopes/{envelope}`, each with its `id`, `label`, `alias`, `type`,
+`recipient_id`, `required` and `read_only`. That is a `read_only` field (signers see it as
+written), and a field whose recipient acts only after the content is frozen: a later stage, a
+second party sharing the first stage, or anyone in parallel mode. `send` refuses a `required`
+one left empty. Signature, initials and date-signed fields are never listed. It is the rule the
+sender's compose page uses.
 
 ### Listing envelopes
 
@@ -383,6 +392,13 @@ POST /api/v1/envelopes
   fields with the `effective_date` or `termination_effective_date` role are then skipped. See
   [docs/contracts/README.md](../contracts/README.md#sending-against-a-contract).
 
+Every envelope carries `console_url`: where a person in the workspace opens it in the
+application, to review a draft and send it, or to follow it. It needs a signed-in member and
+grants nothing by itself.
+
+A draft's `title` can be changed with `PATCH /envelopes/{envelope}`; recipients see it in their
+invitation. Once the envelope is sent it is `409 illegal_transition`, like every other change.
+
 ### Sending
 
 `send` is the last cheap moment. After it, correcting material content means a new envelope
@@ -391,6 +407,24 @@ with renewed signatures, so the gate is strict — and it reports **every** prob
 
 A requested `assurance_level` this deployment cannot actually meet is one of those problems. It
 is never silently downgraded (`docs/HANDOFF.md` §9).
+
+### Resending an invitation
+
+```http
+POST /api/v1/envelopes/01J.../recipients/01J.../resend
+```
+
+The recipient's id is `recipients[].id` on the envelope. For a recipient being waited on, on a
+`sent` or `in_progress` envelope: a fresh invitation goes out and the link sent before stops
+working, exactly as **Resend invitation** in the application. `200` with the envelope.
+`409 conflict` with `details.reason` `not_open` (the envelope is not out for signature) or
+`not_waiting` (the recipient has finished, only receives a copy, or their stage has not come);
+`429 too_many_requests` with `details.reason` `too_soon` and `details.retry_after_seconds`
+inside `esign.signing.resend_cooldown_minutes` of their last invitation or reminder. A recipient
+not on this envelope is `404`.
+
+A credential's send, cancel and resend are recorded in the workspace's audit trail with the
+credential as the actor.
 
 ### Values
 
@@ -628,7 +662,9 @@ Content-Type: application/json
 
 For a notice given by letter or email rather than signed here. `kind` is `termination`,
 `non_renewal_notice` or `notice`; `effective_date` and `reason` are required; `given_date`
-defaults to today and places it in the history; the letter is optional (base64, at most 4.5 MB),
+defaults to today and places it in the history; the letter is optional, either inline (base64 in
+`document`, at most 4.5 MB) or as `document_id`, an upload from `POST /contracts/import/uploads`
+whose bytes were PUT (up to 50 MB, used once, keeping the upload's file name), never both. It is
 stored byte for byte and read back from the document endpoint. A termination's date becomes
 the `termination_effective_date` term, so `terminates_on` and the status change at once; a date
 the contract's terms make impossible is `422` and nothing is written. A non-renewal notice stops

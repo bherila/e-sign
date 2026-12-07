@@ -96,6 +96,15 @@ class EnvelopeResource extends JsonResource
             // of its own.
             'contract' => app(EnvelopeContractLinks::class)->describe($envelope),
 
+            // Where a person reviews it in the console: the agreement's page, from which a draft
+            // is edited and sent. A member's page, behind sign-in; the link grants nothing.
+            'console_url' => route('agreements.show', [
+                'workspace' => $envelope->relationLoaded('workspace')
+                    ? $envelope->workspace?->public_id
+                    : $envelope->workspace()->value('public_id'),
+                'envelope' => $envelope->public_id,
+            ]),
+
             'created_at' => $envelope->created_at?->toIso8601String(),
             'sent_at' => $envelope->sent_at?->toIso8601String(),
             'completed_at' => $envelope->completed_at?->toIso8601String(),

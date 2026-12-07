@@ -1043,6 +1043,118 @@
         }
       }
     },
+    "/envelopes/{envelope}/recipients/{recipient}/resend": {
+      "post": {
+        "tags": [
+          "Envelopes"
+        ],
+        "operationId": "resendEnvelopeInvitation",
+        "summary": "Send a recipient a fresh invitation.",
+        "description": "Requires `envelopes:write`. For a recipient being waited on, on a `sent` or `in_progress` envelope. Emails a new signing link and revokes the one sent before, so a link that was lost or forwarded stops working. Refused inside a cooldown after the last invitation or reminder to that recipient, so a retried call never mails somebody twice.",
+        "parameters": [
+          {
+            "name": "envelope",
+            "in": "path",
+            "required": true,
+            "description": "The envelope's public id (ULID).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "recipient",
+            "in": "path",
+            "required": true,
+            "description": "The recipient's public id (ULID), from `recipients[].id` on the envelope.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Replay protection. Retrying with the same key and the same request replays the first response byte for byte, with `Idempotency-Replayed: true`. The same key with a different request is `422 idempotency_key_reused`. Keys expire 24 hours after their first use.",
+            "schema": {
+              "type": "string",
+              "maxLength": 255
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The envelope, unchanged in state; the recipient's invitation was sent again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No envelope with that id in this credential's workspace, or no such recipient on it. Another tenant's id is indistinguishable from one that does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the recipient cannot be sent a new invitation. `details.reason` is `not_open` (the envelope is not out for signature) or `not_waiting` (the recipient has finished, only receives a copy, or their stage has not been reached).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`too_many_requests`, `details.reason` `too_soon`: an invitation or reminder went to this recipient within the cooldown. `details.retry_after_seconds` says when another may go.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that is unknown, revoked, or expired. `error.code` is `invalid_credential`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential is valid but was not granted the scope this endpoint requires. `error.code` is `insufficient_scope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An unexpected failure. The body carries no stack trace, no file path, and no SQL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/envelopes/{envelope}/values": {
       "get": {
         "tags": [
@@ -2300,7 +2412,7 @@
         ],
         "operationId": "requestContractImportUpload",
         "summary": "Start an upload-first import.",
-        "description": "Requires `contracts:write`. For a PDF too large to send as base64, up to 50 MB, and for every manifest line. Returns a `document_id` and a signed `upload_url`; PUT the raw bytes there, then name the `document_id` in `POST /contracts/import` or a manifest line within 24 hours. An upload is used by one import only.",
+        "description": "Requires `contracts:write`. For a PDF too large to send as base64, up to 50 MB, and for every manifest line. Returns a `document_id` and a signed `upload_url`; PUT the raw bytes there, then name the `document_id` in `POST /contracts/import`, a manifest line, or `POST /contracts/{contract}/notices` within 24 hours. An upload is used by one import only.",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -3145,7 +3257,7 @@
         ],
         "operationId": "recordContractNotice",
         "summary": "Record a notice that was given but not signed here.",
-        "description": "Requires `contracts:write`. Adds a `termination`, `non_renewal_notice` or `notice` instrument with `source: recorded`, labelled \"Recorded — not signed\", placed in the history by the day it was given. A termination's effective date is recorded as the `termination_effective_date` term, so status and `terminates_on` follow at once; a non-renewal notice stops an auto-renewing contract at the end of its current term. The optional letter is stored like an imported document. Flags are worked out again. A legal hold does not prevent recording a notice.",
+        "description": "Requires `contracts:write`. Adds a `termination`, `non_renewal_notice` or `notice` instrument with `source: recorded`, labelled \"Recorded — not signed\", placed in the history by the day it was given. A termination's effective date is recorded as the `termination_effective_date` term, so status and `terminates_on` follow at once; a non-renewal notice stops an auto-renewing contract at the end of its current term. The optional letter, inline or as an upload named by `document_id`, is stored like an imported document. Flags are worked out again. A legal hold does not prevent recording a notice.",
         "parameters": [
           {
             "name": "contract",
@@ -3189,7 +3301,7 @@
             }
           },
           "404": {
-            "description": "No contract with that id in this credential's workspace.",
+            "description": "No contract with that id in this credential's workspace. Also `not_found` for a `document_id` that names no usable upload.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3648,6 +3760,51 @@
             },
             "description": "The roles to be addressed. Each entry's `id` is the `recipients[].id` `POST /envelopes` expects."
           },
+          "sender_fields": {
+            "type": "array",
+            "description": "The fields only the sender can fill, as `values` in `POST /envelopes` or `PATCH /envelopes/{envelope}`, keyed by `id`: a `read_only` field, which signers see as written, and a field whose recipient acts only after the agreement's content is frozen (a later stage, a second party sharing the first stage, or anyone in parallel mode). Sending refuses a `required` one left empty. Signature, initials and date-signed fields are never listed: only a recipient makes those, and the service dates them.",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "type",
+                "recipient_id",
+                "required",
+                "read_only"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "alias": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "A stable name for the field, usable as its key in `values`."
+                },
+                "type": {
+                  "type": "string"
+                },
+                "recipient_id": {
+                  "type": "string",
+                  "description": "The template recipient role the field belongs to."
+                },
+                "required": {
+                  "type": "boolean"
+                },
+                "read_only": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
           "term_roles": {
             "type": "object",
             "additionalProperties": {
@@ -3800,6 +3957,12 @@
       "EnvelopePatch": {
         "type": "object",
         "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Drafts only. Renames the draft; the name recipients see in their invitation. On an envelope that has been sent, `409 illegal_transition`."
+          },
           "values": {
             "type": "object",
             "additionalProperties": true,
@@ -3984,6 +4147,11 @@
               "string",
               "null"
             ]
+          },
+          "console_url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Where a person in the workspace opens this agreement in the app, to review a draft and send it, or to follow it. Requires signing in; it grants nothing by itself."
           },
           "created_at": {
             "type": [
@@ -6151,7 +6319,14 @@
               "null"
             ],
             "contentEncoding": "base64",
-            "description": "Optional: the letter, a PDF, base64-encoded, at most 4.5 MB. Stored byte for byte and read back from `GET /contracts/{contract}/instruments/{instrument}/document`."
+            "description": "Optional: the letter, a PDF, base64-encoded, at most 4.5 MB. Stored byte for byte and read back from `GET /contracts/{contract}/instruments/{instrument}/document`. Not with `document_id`."
+          },
+          "document_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional, instead of `document`: an upload from `POST /contracts/import/uploads` whose bytes were PUT, for a letter up to 50 MB. Used once; an unknown, expired or used upload is `404`. Its file name is the upload's."
           },
           "file_name": {
             "type": [

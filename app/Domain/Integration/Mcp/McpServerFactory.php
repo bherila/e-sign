@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Domain\Integration\Mcp;
 
+use App\Domain\Identity\Agents\AgentSendSetting;
+use App\Domain\Identity\Audit\AuditChannel;
 use App\Domain\Identity\Credentials\ServiceCredential;
 use App\Http\Middleware\AuthenticateServiceCredential;
 use Bherila\McpLaravelBridge\Http\InternalAgentApiTransport;
@@ -23,7 +25,6 @@ use Mcp\Server\Handler\Request\CallToolHandler;
 use Mcp\Server\RequestContext;
 use Mcp\Server\Server;
 use Psr\Log\NullLogger;
-use stdClass;
 
 /**
  * Builds the MCP server for one authenticated request to `/api/v1/mcp`.
@@ -32,7 +33,8 @@ use stdClass;
  * of the catalog, and a call to any other tool is refused before anything runs
  * ({@see WithheldToolHandler}). Each registered tool runs its REST operation in-process with
  * the same credential ({@see RestToolCaller}), and its result is checked against its output
- * schema before it leaves ({@see ValidatedCallToolHandler}).
+ * schema before it leaves ({@see ValidatedCallToolHandler}). The send tools are offered only
+ * while the workspace lets agents send ({@see AgentSendPolicy}), read once per request.
  *
  * Stateless: no protocol session is kept, so `initialize` returns no `Mcp-Session-Id` and every
  * request stands alone. Under PHP-FPM there is nothing to keep one in between requests, and
@@ -45,21 +47,24 @@ final readonly class McpServerFactory
     public const TITLE = 'BWH eSign';
 
     private const INSTRUCTIONS = <<<'TEXT'
-Read access to one BWH eSign workspace: its envelopes (agreements out for signature, or completed), templates, and contracts.
+Access to one BWH eSign workspace: its envelopes (agreements out for signature, or completed), templates, and contracts.
 
 The credential this connection uses belongs to exactly one workspace, and every tool sees that workspace and no other. There is no workspace argument anywhere. An id that does not exist and an id from another workspace give the same `not_found`.
 
-Every tool only reads. Nothing here sends, signs, cancels, or changes anything, and signing is never something an agent does: a recipient signs, as a person, in the signing ceremony.
+What a tool may do is what the credential's scopes allow. Write tools prepare drafts from templates and record contract changes. Sending an envelope, cancelling one and resending an invitation reach people by email: those tools exist only when the workspace's owner or an administrator has turned on "Agents may send envelopes" (whoami's `agents_may_send`); otherwise prepare a draft and give the person its `console_url`, where they review and send it. Signing is never something an agent does: a recipient signs, as a person, in the signing ceremony.
+
+Every write tool takes an `idempotency_key`; send_envelope and cancel_envelope require one. Use a new key for each new action and the same key, with the same arguments, to retry one whose result you did not get: the retry returns the first result and does nothing twice. The same key with different arguments is refused with `idempotency_key_reused`.
 
 Results are the native REST API's JSON (docs/api/native-v1.md). A failed call is a tool error whose text is the REST error, `{"error": {"code", "message", "details"}}`; act on `code`. Lists come a page at a time: while `meta.next_cursor` is a string, call again with it as `cursor` and the same filters.
 
-Documents are never returned as bytes. get_envelope_download_links returns short-lived links to a completed envelope's files; give a link only to the person who asked for it.
+Documents never pass through this connection as bytes. To import an agreement or attach a notice letter, request_upload_url returns a signed URL: the PDF is PUT there directly, and its `document_id` is then named in import_agreement or record_contract_notice. get_envelope_download_links returns short-lived links to a completed envelope's files; give a link only to the person who asked for it.
 
 Humans sign electronically; the service seals the finished PDF under its own certificate. Do not describe the seal as a signer's certificate.
 TEXT;
 
     public function __construct(
         private McpToolCatalog $catalog,
+        private AgentSendSetting $agentSend,
         private Application $app,
     ) {}
 
@@ -71,17 +76,24 @@ TEXT;
             throw new LogicException('The MCP server is built only behind the service-credential middleware.');
         }
 
-        $principal = new CredentialPrincipal($credential);
+        $principal = new CredentialPrincipal($credential, $this->agentSend->allows($credential->workspace_id));
         $availability = $this->catalog->availability();
         $report = $availability->evaluate($principal);
 
-        $caller = new RestToolCaller(new InternalAgentApiTransport(
-            router: $this->app->make(Router::class),
-            exceptions: $this->app->make(ExceptionHandler::class),
-            outerRequest: $request,
-            application: $this->app,
-            apiPrefix: '/api/v1',
-        ));
+        $caller = new RestToolCaller(
+            new InternalAgentApiTransport(
+                router: $this->app->make(Router::class),
+                exceptions: $this->app->make(ExceptionHandler::class),
+                outerRequest: $request,
+                application: $this->app,
+                apiPrefix: '/api/v1',
+                allowedHeaders: [McpTool::IDEMPOTENCY_HEADER],
+            ),
+            $this->app->make(AuditChannel::class),
+            // True exactly when this connection is offered send_envelope: the setting is on and the
+            // credential holds the scope.
+            ['agents_may_send' => $report->isAvailable(McpToolCatalog::SEND_OPERATION)],
+        );
 
         $logger = new NullLogger;
         $registry = new Registry(logger: $logger);
@@ -141,19 +153,14 @@ TEXT;
     }
 
     /**
-     * The arguments as plain PHP values: the SDK keeps a nested JSON object as `stdClass`.
+     * The arguments as plain PHP values at every depth: the SDK keeps a JSON object as `stdClass`.
      *
      * @param  array<array-key, mixed>  $arguments
      * @return array<string, mixed>
      */
     private static function arguments(array $arguments): array
     {
-        $plain = [];
-
-        foreach ($arguments as $name => $value) {
-            $plain[(string) $name] = $value instanceof stdClass ? get_object_vars($value) : $value;
-        }
-
-        return $plain;
+        /** @var array<string, mixed> */
+        return json_decode(json_encode($arguments, JSON_THROW_ON_ERROR), true, flags: JSON_THROW_ON_ERROR);
     }
 }

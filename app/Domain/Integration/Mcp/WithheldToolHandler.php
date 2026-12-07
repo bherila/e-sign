@@ -21,8 +21,10 @@ use Mcp\Server\Session\SessionInterface;
  * A withheld tool is not registered, so `tools/list` never shows it. Called by name anyway, the
  * SDK would say only that no such tool exists, which is true of a misspelling and misleading
  * for a tool the credential simply lacks the scope for. This answers that case as the route
- * would: a tool error carrying `insufficient_scope` and the scope to ask an operator for. A
- * name that is not a tool at all still gets the SDK's answer.
+ * would: a tool error carrying `insufficient_scope` and the scope to ask an operator for. A send
+ * tool the workspace has not let agents use is refused with `agent_send_disabled`, which exists
+ * only here: the REST API has no such setting. A name that is not a tool at all still gets the
+ * SDK's answer.
  *
  * @implements RequestHandlerInterface<CallToolResult>
  */
@@ -56,17 +58,23 @@ final readonly class WithheldToolHandler implements RequestHandlerInterface
             return $this->inner->handle($request, $session);
         }
 
-        $scope = $withheld->reason === WithheldReason::MissingScope ? $withheld->detail : null;
-        $error = $scope !== null
-            ? [
+        $error = match (true) {
+            $withheld->reason === WithheldReason::Policy && $withheld->detail === AgentSendPolicy::DISABLED => [
+                'code' => AgentSendPolicy::DISABLED,
+                'message' => "This workspace does not let agents send envelopes, so {$request->name} is not available. "
+                    .'An owner or administrator can turn on "Agents may send envelopes" in the workspace settings; '
+                    .'until then, prepare a draft and a person sends it.',
+            ],
+            $withheld->reason === WithheldReason::MissingScope => [
                 'code' => 'insufficient_scope',
-                'message' => "This API credential is not granted '{$scope}'.",
-                'details' => ['required_scope' => $scope],
-            ]
-            : [
+                'message' => "This API credential is not granted '{$withheld->detail}'.",
+                'details' => ['required_scope' => $withheld->detail],
+            ],
+            default => [
                 'code' => 'insufficient_scope',
                 'message' => "The {$request->name} tool is not available to this API credential.",
-            ];
+            ],
+        };
 
         return new Response($request->getId(), CallToolResult::error([
             new TextContent(json_encode(['error' => $error], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)),

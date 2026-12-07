@@ -244,7 +244,8 @@ class McpToolResultTest extends TestCase
         foreach (app(McpToolCatalog::class)->tools() as $name => $tool) {
             $parameters = $tool->rest()->pathParameters;
 
-            if ($parameters === []) {
+            // The write tools' tenancy is McpWriteToolsTest's.
+            if ($parameters === [] || $tool->writes()) {
                 continue;
             }
 

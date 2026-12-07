@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Integration\Mcp;
 
+use Bherila\McpLaravelBridge\Capabilities\IdempotencyKey;
 use Bherila\McpLaravelBridge\Capabilities\Operation;
 use Bherila\McpLaravelBridge\Capabilities\RestBinding;
 use LogicException;
@@ -11,35 +12,60 @@ use LogicException;
 /**
  * One MCP tool: a declared operation of the native API, and how its result is assembled.
  *
- * Almost every tool is exactly one `GET` on `/api/v1` and returns that response unchanged. The
- * two that are not say so here, in data rather than in a handler of their own, so that what a
- * tool calls is readable in one place ({@see McpToolCatalog}) and in the generated catalog in
+ * Every tool is exactly one call on `/api/v1` and returns that response unchanged. What a tool
+ * adds is said here, in data rather than in a handler of its own, so that what a tool calls is
+ * readable in one place ({@see McpToolCatalog}) and in the generated catalog in
  * docs/api/mcp-v1.md:
  *
- *  - `$embeds` adds the `data` of further `GET`s on the same resource as properties of the
- *    result (`get_envelope` carries its field values);
- *  - `$constants` adds fixed properties the REST resource does not have (`whoami` says agents
- *    may not send, which stays false until write tools exist).
+ *  - `$embeds` (reads only) adds the `data` of further `GET`s on the same resource as
+ *    properties of the result (`get_envelope` carries its field values);
+ *  - `$facts` adds properties the REST resource does not have, worked out for this connection
+ *    when it is made ({@see RestToolCaller}): `whoami` says whether this connection may send.
  *
- * Nothing here can reach anything but `/api/v1`, and only with `GET`.
+ * A read's arguments other than its path ids are the query string; a write's are its JSON body,
+ * except `idempotency_key`, which is the `Idempotency-Key` header the REST route honours.
+ * Nothing here can reach anything but `/api/v1`.
  */
 final readonly class McpTool
 {
+    /** The argument every write takes for its retry key, sent as the REST `Idempotency-Key` header. */
+    public const IDEMPOTENCY_ARGUMENT = 'idempotency_key';
+
+    public const IDEMPOTENCY_HEADER = 'Idempotency-Key';
+
+    private const METHODS = ['GET', 'POST', 'PATCH'];
+
     /**
      * @param  list<array{property: string, operation: string, path: string, description: string}>  $embeds
-     * @param  array<string, array{value: scalar|null, schema: array<string, mixed>}>  $constants
+     * @param  array<string, string>  $facts  Property to what it says, each one known to {@see RestToolCaller}.
      */
     public function __construct(
         public Operation $operation,
         public array $embeds = [],
-        public array $constants = [],
+        public array $facts = [],
     ) {
-        if (! $operation->rest instanceof RestBinding || $operation->rest->method !== 'GET') {
-            throw new LogicException("MCP tool [{$operation->id}] must be bound to a GET on the native API.");
+        if (! $operation->rest instanceof RestBinding || ! in_array($operation->rest->method, self::METHODS, true)) {
+            throw new LogicException("MCP tool [{$operation->id}] must be bound to a GET, POST or PATCH on the native API.");
         }
 
         if ($operation->mcpName() === null) {
             throw new LogicException("Operation [{$operation->id}] has no MCP binding.");
+        }
+
+        if ($operation->rest->method === 'GET' && ! $operation->effect->readOnly()) {
+            throw new LogicException("MCP tool [{$operation->id}] changes something, so it cannot be a GET.");
+        }
+
+        if ($operation->rest->method !== 'GET' && $operation->effect->readOnly()) {
+            throw new LogicException("MCP tool [{$operation->id}] only reads, so it must be a GET.");
+        }
+
+        if ($embeds !== [] && $operation->rest->method !== 'GET') {
+            throw new LogicException("MCP tool [{$operation->id}] writes; only a read embeds further reads.");
+        }
+
+        if (! $operation->effect->readOnly() && $operation->safety->idempotencyKey !== IdempotencyKey::HeaderAndArgument) {
+            throw new LogicException("MCP write tool [{$operation->id}] must take an idempotency key as an argument and send it as the header.");
         }
     }
 
@@ -52,5 +78,16 @@ final readonly class McpTool
     {
         /** @var RestBinding */
         return $this->operation->rest;
+    }
+
+    public function writes(): bool
+    {
+        return ! $this->operation->effect->readOnly();
+    }
+
+    /** Whether the workspace's "Agents may send envelopes" setting decides if this tool is offered. */
+    public function sends(): bool
+    {
+        return in_array(McpToolCatalog::SEND_TAG, $this->operation->tags, true);
     }
 }

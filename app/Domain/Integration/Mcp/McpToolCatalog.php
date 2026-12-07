@@ -10,6 +10,7 @@ use App\Domain\Signing\Envelopes\EnvelopeState;
 use Bherila\McpLaravelBridge\Capabilities\Availability;
 use Bherila\McpLaravelBridge\Capabilities\DeploymentFlags;
 use Bherila\McpLaravelBridge\Capabilities\Effect;
+use Bherila\McpLaravelBridge\Capabilities\IdempotencyKey;
 use Bherila\McpLaravelBridge\Capabilities\McpBinding;
 use Bherila\McpLaravelBridge\Capabilities\Operation;
 use Bherila\McpLaravelBridge\Capabilities\OperationRegistry;
@@ -17,6 +18,7 @@ use Bherila\McpLaravelBridge\Capabilities\OperationToolFactory;
 use Bherila\McpLaravelBridge\Capabilities\Requirement;
 use Bherila\McpLaravelBridge\Capabilities\RestBinding;
 use Bherila\McpLaravelBridge\Capabilities\SchemaRef;
+use Bherila\McpLaravelBridge\Capabilities\WriteSafety;
 use Bherila\McpLaravelBridge\OpenApi\SchemaCatalog;
 use Bherila\McpLaravelBridge\Schema\SchemaTraversal;
 use Mcp\Schema\Tool;
@@ -35,7 +37,17 @@ use stdClass;
  * do, or reveal anything the REST call it mirrors cannot, and its tenancy is the route's:
  * the credential decides the workspace and there is no workspace argument anywhere.
  *
- * All of them are reads. Write tools arrive with #241.
+ * Reads are `GET`s. Writes prepare drafts and record contract changes; the three that reach a
+ * person by email (send, cancel, resend) carry {@see SEND_TAG} and are offered only while the
+ * workspace lets agents send ({@see AgentSendPolicy}). Every write takes an `idempotency_key`,
+ * passed to the route as its `Idempotency-Key` header. No tool carries document bytes: an
+ * agreement or a notice letter is PUT to a signed URL from request_upload_url and named by its
+ * `document_id`.
+ *
+ * `idempotentHint` is true only where repeating a call with the same arguments does nothing more
+ * even if the client left the optional key out: send_envelope and cancel_envelope require the
+ * key, update_draft sets the same state again, and import_agreement is idempotent on its source
+ * id. Every other write says false, because without a key a repeat does it again.
  */
 final class McpToolCatalog
 {
@@ -50,6 +62,14 @@ final class McpToolCatalog
      * call, and nothing but an id can ever reach the path.
      */
     private const ULID_PATTERN = '^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$';
+
+    /** The tag of a tool that reaches a person, offered only while the workspace lets agents send. */
+    public const SEND_TAG = 'send';
+
+    /** The operation whose availability whoami reports as `agents_may_send`. */
+    public const SEND_OPERATION = 'sendEnvelope';
+
+    private const IDEMPOTENCY = McpTool::IDEMPOTENCY_ARGUMENT;
 
     /** @var array<string, McpTool>|null */
     private ?array $tools = null;
@@ -93,8 +113,10 @@ final class McpToolCatalog
     }
 
     /**
-     * Who may use which tool. No deployment flag withdraws a read: the kill switch is the whole
-     * endpoint (`esign.mcp.enabled`), not a tool at a time.
+     * Who may use which tool: the scope the REST route requires, then, for a send tool, the
+     * workspace's "Agents may send envelopes" setting ({@see AgentSendPolicy}). No deployment
+     * flag withdraws a tool: the kill switch is the whole endpoint (`esign.mcp.enabled`), not a
+     * tool at a time.
      */
     public function availability(): Availability
     {
@@ -104,7 +126,7 @@ final class McpToolCatalog
             {
                 return false;
             }
-        });
+        }, new AgentSendPolicy);
     }
 
     /** The definition `tools/list` sends for a tool. */
@@ -169,9 +191,9 @@ final class McpToolCatalog
                     title: 'Who am I',
                     description: 'Describe the credential this connection uses: the one workspace it belongs to (every '
                         .'other tool sees that workspace and no other), its label and expiry, the scopes it holds, and '
-                        .'`agents_may_send`, whether this connection may send envelopes for signature. It is always false: '
-                        .'every tool here only reads. Call it first to learn which workspace you are in and which tools '
-                        .'your scopes allow.',
+                        .'`agents_may_send`, whether this connection may send envelopes, cancel them and resend '
+                        .'invitations. When it is false, prepare drafts and a person sends them. Call it first to learn '
+                        .'which workspace you are in and which tools your scopes allow.',
                     effect: Effect::Read,
                     requirement: new Requirement(scopes: [self::CONNECTION_SCOPE]),
                     rest: new RestBinding('GET', '/me', routeName: 'api.v1.me'),
@@ -182,14 +204,16 @@ final class McpToolCatalog
                         [
                             'agents_may_send' => [
                                 'type' => 'boolean',
-                                'description' => 'Whether this connection may send envelopes for signature. Always false: '
-                                    .'these tools only read, and a person sends from the workspace.',
+                                'description' => 'Whether this connection may send envelopes, cancel them and resend '
+                                    .'invitations: true when the workspace\'s owner or an administrator turned on "Agents '
+                                    .'may send envelopes" and this credential holds `envelopes:write`. Otherwise false, and '
+                                    .'a person sends the drafts an agent prepares.',
                             ],
                         ],
                     ),
                 ),
-                constants: [
-                    'agents_may_send' => ['value' => false, 'schema' => ['type' => 'boolean']],
+                facts: [
+                    'agents_may_send' => 'Whether send_envelope is offered to this connection: the workspace setting is on and the credential holds `envelopes:write`.',
                 ],
             ),
 
@@ -412,6 +436,420 @@ final class McpToolCatalog
                 input: self::input(['contract' => self::id('contract'), ...self::page()], ['contract']),
                 output: SchemaRef::responseOf('getContractHistory'),
             )),
+
+            new McpTool(new Operation(
+                id: 'createEnvelope',
+                title: 'Create a draft from a template',
+                description: 'Prepare a draft envelope from a published template version: who signs in each role, the '
+                    .'values the sender fills in, and a title. Nothing is sent and nobody is emailed. The result is the '
+                    .'draft, with `console_url`, where a person in the workspace reviews it and sends it. Get the version '
+                    .'id, its roles (`recipients[].id`) and the fields you may fill (`sender_fields`) from get_template. '
+                    .'To send the agreement against an existing contract (an amendment, renewal, termination or notice '
+                    .'of it) rather than start a new contract when it completes, give `contract`, which needs '
+                    .'`contracts:write` too.',
+                effect: Effect::LocalWrite,
+                requirement: new Requirement(scopes: [Scope::EnvelopesWrite->value]),
+                idempotent: false,
+                safety: self::retryable('A retry without the key creates a second draft.'),
+                rest: new RestBinding('POST', '/envelopes', routeName: 'api.v1.envelopes.store', successStatuses: [201]),
+                mcp: new McpBinding(name: 'create_draft_from_template'),
+                input: self::input([
+                    'template_version_id' => [
+                        'type' => 'string',
+                        'pattern' => self::ULID_PATTERN,
+                        'description' => 'A published template version\'s id, from get_template (`versions[].id`) or '
+                            .'list_templates. The draft copies that version\'s document, fields and roles.',
+                    ],
+                    'title' => self::title('Defaults to the template\'s name.'),
+                    'recipients' => $this->recipients(),
+                    'values' => self::values(),
+                    'contract' => $this->contractLink(),
+                    'expires_in_hours' => [
+                        'type' => ['integer', 'null'],
+                        'minimum' => 1,
+                        'maximum' => 87600,
+                        'description' => 'How long the envelope stays open for signing once sent, in hours. Omit for '
+                            .'seven days; null for an envelope that never expires.',
+                    ],
+                    self::IDEMPOTENCY => self::idempotencyKey(false),
+                ], ['template_version_id']),
+                output: SchemaRef::responseOf('createEnvelope'),
+            )),
+
+            new McpTool(new Operation(
+                id: 'updateEnvelope',
+                title: 'Update a draft',
+                description: 'Change a draft envelope before it is sent: its title, who signs in each role (name and '
+                    .'email), the values the sender fills in, and the contract it is sent against. Only what you pass '
+                    .'changes. An envelope that has been sent cannot be changed (`illegal_transition`); cancel it and '
+                    .'prepare a new draft instead.',
+                effect: Effect::LocalWrite,
+                requirement: new Requirement(scopes: [Scope::EnvelopesWrite->value]),
+                idempotent: true,
+                safety: self::retryable('Updating to the same input again leaves the draft as it is.'),
+                rest: new RestBinding('PATCH', '/envelopes/{envelope}', routeName: 'api.v1.envelopes.update', pathParameters: ['envelope']),
+                mcp: new McpBinding(name: 'update_draft'),
+                input: self::input([
+                    'envelope' => self::id('envelope'),
+                    'title' => self::title('The new title.'),
+                    'recipients' => $this->recipients(),
+                    'values' => self::values(),
+                    'contract' => [
+                        'oneOf' => [$this->contractLink(), ['type' => 'null']],
+                        'description' => 'An object sets or replaces the contract the draft is sent against; null clears '
+                            .'it; leave it out to keep it. Needs `contracts:write`.',
+                    ],
+                    self::IDEMPOTENCY => self::idempotencyKey(false),
+                ], ['envelope']),
+                output: SchemaRef::responseOf('updateEnvelope'),
+            )),
+
+            new McpTool(new Operation(
+                id: self::SEND_OPERATION,
+                title: 'Send an envelope',
+                description: 'Send a draft for signature: the first recipients in signing order are emailed an '
+                    .'invitation at once, and the rest as their turn comes. This reaches people and cannot be taken '
+                    .'back, only cancelled; send only what the person asked you to send. Every problem that stops it '
+                    .'(a missing email, a required value not filled) comes back at once under `details.problems`. The '
+                    .'result is the sent envelope: who it went to, in which order, and each recipient\'s state. '
+                    .'Requires `idempotency_key`: retrying with the same key returns the first result and never sends '
+                    .'twice.',
+                effect: Effect::ExternalWrite,
+                requirement: new Requirement(scopes: [Scope::EnvelopesWrite->value]),
+                safety: self::retryable('Required: an envelope is sent once whatever the retries.'),
+                rest: new RestBinding('POST', '/envelopes/{envelope}/send', routeName: 'api.v1.envelopes.send', pathParameters: ['envelope']),
+                mcp: new McpBinding(name: 'send_envelope'),
+                input: self::input([
+                    'envelope' => self::id('envelope'),
+                    self::IDEMPOTENCY => self::idempotencyKey(true),
+                ], ['envelope', self::IDEMPOTENCY]),
+                output: SchemaRef::responseOf('sendEnvelope'),
+                tags: [self::SEND_TAG],
+            )),
+
+            new McpTool(new Operation(
+                id: 'cancelEnvelope',
+                title: 'Cancel an envelope',
+                description: 'Withdraw an envelope that is a draft or out for signature. Recipients who were invited are '
+                    .'told it was cancelled, with the reason, and their signing links stop working. A completed '
+                    .'envelope cannot be cancelled (`illegal_transition`). Requires a reason and `idempotency_key`.',
+                effect: Effect::ExternalWrite,
+                requirement: new Requirement(scopes: [Scope::EnvelopesWrite->value]),
+                safety: self::retryable('Required: recipients are told once whatever the retries.'),
+                rest: new RestBinding('POST', '/envelopes/{envelope}/cancel', routeName: 'api.v1.envelopes.cancel', pathParameters: ['envelope']),
+                mcp: new McpBinding(name: 'cancel_envelope'),
+                input: self::input([
+                    'envelope' => self::id('envelope'),
+                    'reason' => [
+                        'type' => 'string',
+                        'minLength' => 1,
+                        'maxLength' => 500,
+                        'description' => 'Why it is cancelled. Recipients who were invited read it, and it is kept on the '
+                            .'envelope and in its history. At most 500 characters.',
+                    ],
+                    self::IDEMPOTENCY => self::idempotencyKey(true),
+                ], ['envelope', 'reason', self::IDEMPOTENCY]),
+                output: SchemaRef::responseOf('cancelEnvelope'),
+                tags: [self::SEND_TAG],
+            )),
+
+            new McpTool(new Operation(
+                id: 'resendEnvelopeInvitation',
+                title: 'Resend an invitation',
+                description: 'Email one recipient a fresh signing link, for an envelope out for signature whose turn it '
+                    .'is: a link that was lost or went to spam. The link sent before stops working. Refused within a '
+                    .'few minutes of the last invitation or reminder to them (`too_many_requests`, with '
+                    .'`details.retry_after_seconds`), and for a recipient who is not being waited on (`conflict`). Take '
+                    .'the recipient id from get_envelope (`recipients[].id`).',
+                effect: Effect::ExternalWrite,
+                requirement: new Requirement(scopes: [Scope::EnvelopesWrite->value]),
+                idempotent: false,
+                safety: self::retryable('A retry with the key returns the first result; without it, the cooldown refuses a second email.'),
+                rest: new RestBinding(
+                    'POST',
+                    '/envelopes/{envelope}/recipients/{recipient}/resend',
+                    routeName: 'api.v1.envelopes.recipients.resend',
+                    pathParameters: ['envelope', 'recipient'],
+                ),
+                mcp: new McpBinding(name: 'resend_invitation'),
+                input: self::input([
+                    'envelope' => self::id('envelope'),
+                    'recipient' => self::id('recipient'),
+                    self::IDEMPOTENCY => self::idempotencyKey(false),
+                ], ['envelope', 'recipient']),
+                output: SchemaRef::responseOf('resendEnvelopeInvitation'),
+                tags: [self::SEND_TAG],
+            )),
+
+            new McpTool(new Operation(
+                id: 'setContractTerms',
+                title: 'Set a contract\'s terms',
+                description: 'Record terms on one instrument of a contract (its original, an amendment, a renewal): the '
+                    .'effective date, term end, auto-renewal, renewal term, notice period, or termination date. A term '
+                    .'left out is left alone; null is a value. Earlier instruments\' terms stay in the history, and the '
+                    .'contract\'s status and dates are worked out again. A note saying why is required. Take the '
+                    .'instrument id from get_contract (`instruments[].id`).',
+                effect: Effect::LocalWrite,
+                requirement: new Requirement(scopes: [Scope::ContractsWrite->value]),
+                idempotent: false,
+                safety: self::retryable('Setting the same terms again records them again in the history.'),
+                rest: new RestBinding(
+                    'POST',
+                    '/contracts/{contract}/instruments/{instrument}/terms',
+                    routeName: 'api.v1.contracts.terms.store',
+                    pathParameters: ['contract', 'instrument'],
+                ),
+                mcp: new McpBinding(name: 'set_contract_terms'),
+                input: self::input([
+                    'contract' => self::id('contract'),
+                    'instrument' => self::id('instrument'),
+                    'terms' => $this->requestProperty('SetContractTerms', 'terms'),
+                    'note' => [
+                        'type' => 'string',
+                        'minLength' => 1,
+                        'maxLength' => 1000,
+                        'description' => 'Why, for example where in the document the term is found. Kept with every '
+                            .'entry and in the audit trail.',
+                    ],
+                    self::IDEMPOTENCY => self::idempotencyKey(false),
+                ], ['contract', 'instrument', 'terms', 'note']),
+                output: SchemaRef::responseOf('setContractTerms'),
+            )),
+
+            new McpTool(new Operation(
+                id: 'recordContractNotice',
+                title: 'Record a contract notice',
+                description: 'Record a notice that was given outside this service: a termination, a notice of '
+                    .'non-renewal, or another notice. It is added to the contract\'s history as "Recorded, not signed" '
+                    .'on the day it was given; a termination ends the contract on its effective date, and a non-renewal '
+                    .'notice stops it renewing. To keep the letter with it, upload it first with request_upload_url and '
+                    .'pass its `document_id`.',
+                effect: Effect::LocalWrite,
+                requirement: new Requirement(scopes: [Scope::ContractsWrite->value]),
+                idempotent: false,
+                safety: self::retryable('A retry without the key records a second notice.'),
+                rest: new RestBinding('POST', '/contracts/{contract}/notices', routeName: 'api.v1.contracts.notices.store', pathParameters: ['contract'], successStatuses: [201]),
+                mcp: new McpBinding(name: 'record_contract_notice'),
+                input: self::input([
+                    'contract' => self::id('contract'),
+                    'kind' => [
+                        ...$this->requestProperty('RecordContractNotice', 'kind'),
+                        'description' => '`termination` ends the contract on `effective_date`; `non_renewal_notice` stops '
+                            .'it renewing at the end of the term that date falls in; `notice` is any other notice, kept in '
+                            .'the history and changing no term.',
+                    ],
+                    'effective_date' => self::date($this->requestProperty('RecordContractNotice', 'effective_date')),
+                    'given_date' => self::date($this->requestProperty('RecordContractNotice', 'given_date')),
+                    'reason' => [...$this->requestProperty('RecordContractNotice', 'reason'), 'minLength' => 1],
+                    'document_id' => self::uploadId('The letter, a PDF uploaded through request_upload_url. Optional.'),
+                    self::IDEMPOTENCY => self::idempotencyKey(false),
+                ], ['contract', 'kind', 'effective_date', 'reason']),
+                output: SchemaRef::responseOf('recordContractNotice'),
+            )),
+
+            new McpTool(new Operation(
+                id: 'requestContractImportUpload',
+                title: 'Get an upload URL for a PDF',
+                description: 'The first step of importing an agreement or attaching a notice letter: returns a '
+                    .'`document_id` and a signed `upload_url`. The PDF\'s bytes never pass through this connection: '
+                    .'whoever holds the file PUTs it to `upload_url` (the raw bytes, `Content-Type: application/pdf`, '
+                    .'no Authorization header, exactly `file_size` bytes) before it expires. Then name the '
+                    .'`document_id` in import_agreement or record_contract_notice, once, within 24 hours.',
+                effect: Effect::Upload,
+                requirement: new Requirement(scopes: [Scope::ContractsWrite->value]),
+                idempotent: false,
+                safety: self::retryable('A retry with the key returns the same upload.'),
+                rest: new RestBinding('POST', '/contracts/import/uploads', routeName: 'api.v1.contracts.import.uploads', successStatuses: [201]),
+                mcp: new McpBinding(name: 'request_upload_url'),
+                input: self::input([
+                    'file_name' => [
+                        ...$this->requestProperty('ContractImportUploadRequest', 'file_name'),
+                        'minLength' => 1,
+                        'description' => 'The PDF\'s file name, kept with the document.',
+                    ],
+                    'file_size' => $this->requestProperty('ContractImportUploadRequest', 'file_size'),
+                    self::IDEMPOTENCY => self::idempotencyKey(false),
+                ], ['file_name', 'file_size']),
+                output: SchemaRef::responseOf('requestContractImportUpload'),
+            )),
+
+            new McpTool(new Operation(
+                id: 'importContractDocument',
+                title: 'Import a signed agreement',
+                description: 'Add an agreement executed elsewhere to the workspace\'s contracts: an original starts a '
+                    .'contract, and an amendment, renewal, termination or notice joins the contract named by '
+                    .'`contract_id` or `contract_reference`. Upload the PDF first with request_upload_url and pass its '
+                    .'`document_id`. Idempotent on `source_system` and `source_id`: importing the same source id again '
+                    .'with the same details changes nothing and says `already_imported`. Optionally record the terms '
+                    .'it sets, exactly as set_contract_terms would.',
+                effect: Effect::LocalWrite,
+                requirement: new Requirement(scopes: [Scope::ContractsWrite->value]),
+                idempotent: true,
+                safety: self::retryable('Also idempotent on (`source_system`, `source_id`).'),
+                rest: new RestBinding('POST', '/contracts/import', routeName: 'api.v1.contracts.import', successStatuses: [201, 200]),
+                mcp: new McpBinding(name: 'import_agreement'),
+                input: self::input([
+                    ...$this->requestProperties('ContractImport', [
+                        'kind', 'restates', 'executed_date', 'effective_date', 'contract_id', 'contract_reference', 'title',
+                        'counterparties',
+                    ]),
+                    'kind' => [
+                        ...$this->requestProperty('ContractImport', 'kind'),
+                        'description' => 'What the document is: `original` starts a contract (give `title`) unless the '
+                            .'contract named has no original yet; every other kind joins the contract named by '
+                            .'`contract_id` or `contract_reference`.',
+                    ],
+                    'executed_date' => self::date($this->requestProperty('ContractImport', 'executed_date')),
+                    'effective_date' => self::date($this->requestProperty('ContractImport', 'effective_date')),
+                    'contract_id' => [...self::id('contract'), 'type' => ['string', 'null']],
+                    'document_id' => self::uploadId('The agreement, a PDF uploaded through request_upload_url.'),
+                    ...$this->requestProperties('ContractImport', [
+                        'source_system', 'source_id', 'source_hash', 'source_hash_algorithm', 'terms', 'note',
+                    ]),
+                    self::IDEMPOTENCY => self::idempotencyKey(false),
+                ], ['kind', 'executed_date', 'document_id', 'source_system', 'source_id']),
+                output: SchemaRef::responseOf('importContractDocument'),
+            )),
+        ];
+    }
+
+    /**
+     * Every write's retry key: an argument here, the `Idempotency-Key` header on the route.
+     */
+    private static function retryable(string $note): WriteSafety
+    {
+        return new WriteSafety(idempotencyKey: IdempotencyKey::HeaderAndArgument, note: $note);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function idempotencyKey(bool $required): array
+    {
+        return [
+            'type' => 'string',
+            'minLength' => 1,
+            'maxLength' => 255,
+            'description' => ($required ? 'Required. ' : 'Optional; recommended. ')
+                .'A key of your choosing, new for each new action, such as a UUID. Retrying with the same key and the '
+                .'same arguments returns the first result and does nothing again; the same key with different '
+                .'arguments is `idempotency_key_reused`. A key is remembered for 24 hours.',
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function title(string $meaning): array
+    {
+        return [
+            'type' => 'string',
+            'minLength' => 1,
+            'maxLength' => 255,
+            'description' => $meaning.' Recipients see it in their invitation.',
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function values(): array
+    {
+        return [
+            'type' => 'object',
+            'additionalProperties' => true,
+            'description' => 'Values the sender fills in, keyed by field id: text as a string, a checkbox as true or '
+                .'false, a date as YYYY-MM-DD. get_template lists under `sender_fields` the fields only the sender can '
+                .'fill; sending refuses a `required` one left empty. Signatures, initials and dates signed are never the '
+                .'sender\'s to fill.',
+        ];
+    }
+
+    /**
+     * Who signs in each of the template's roles.
+     *
+     * @return array<string, mixed>
+     */
+    private function recipients(): array
+    {
+        $contact = $this->schemas->schema('RecipientContact');
+        $contact['additionalProperties'] = false;
+        $contact['properties']['id']['description'] = 'The template role\'s id, from get_template (`versions[].recipients[].id`). '
+            .'Not a person\'s id.';
+        $contact['properties']['name']['maxLength'] = 255;
+        $contact['properties']['email']['maxLength'] = 255;
+
+        return [
+            'type' => 'array',
+            'maxItems' => 50,
+            'items' => $contact,
+            'description' => 'The person in each role: one entry per role, with their name and email address. A role '
+                .'left out keeps what the template or the draft already has.',
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function contractLink(): array
+    {
+        $link = $this->schemas->schema('ContractLink');
+        $link['additionalProperties'] = false;
+        $link['properties']['id'] = [...self::id('contract'), 'type' => ['string', 'null']];
+        $link['properties']['effective_date'] = self::date($link['properties']['effective_date']);
+
+        return $link;
+    }
+
+    /**
+     * One property of a REST request body, as the OpenAPI document declares it.
+     *
+     * @return array<string, mixed>
+     */
+    private function requestProperty(string $component, string $property): array
+    {
+        $schema = $this->schemas->schema($component);
+
+        /** @var array<string, mixed> */
+        return $schema['properties'][$property];
+    }
+
+    /**
+     * @param  list<string>  $properties
+     * @return array<string, array<string, mixed>>
+     */
+    private function requestProperties(string $component, array $properties): array
+    {
+        $chosen = [];
+
+        foreach ($properties as $property) {
+            $chosen[$property] = $this->requestProperty($component, $property);
+        }
+
+        return $chosen;
+    }
+
+    /**
+     * A date property held to `YYYY-MM-DD`, which the route requires.
+     *
+     * @param  array<string, mixed>  $schema
+     * @return array<string, mixed>
+     */
+    private static function date(array $schema): array
+    {
+        return [...$schema, 'pattern' => '^\d{4}-\d{2}-\d{2}$'];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function uploadId(string $meaning): array
+    {
+        return [
+            'type' => 'string',
+            'pattern' => self::ULID_PATTERN,
+            'description' => $meaning.' The `document_id` request_upload_url returned, after the PDF was PUT to its '
+                .'`upload_url`. Used once; an unknown, expired or used upload is `not_found`.',
         ];
     }
 

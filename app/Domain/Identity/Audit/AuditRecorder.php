@@ -11,6 +11,10 @@ use Illuminate\Database\Eloquent\Model;
  *
  * Going through a recorder keeps action names and actor shapes consistent and gives the
  * Evidence module one place to hook when it takes over the wider trail.
+ *
+ * An event written while an {@see AuditChannel} is set carries it as `via` in its payload (an
+ * agent's MCP tool call is `via: mcp`). Nothing else changes: an event written any other way has
+ * exactly the payload it always had.
  */
 class AuditRecorder
 {
@@ -19,6 +23,12 @@ class AuditRecorder
      */
     public function record(AuditActor $actor, string $action, ?Model $subject = null, array $payload = []): AuditEvent
     {
+        $via = app(AuditChannel::class)->current();
+
+        if ($via !== null) {
+            $payload['via'] = $via;
+        }
+
         return AuditEvent::create([
             'actor_type' => $actor->type,
             'actor_id' => $actor->id,

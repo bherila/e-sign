@@ -27,6 +27,12 @@ class McpScopeTest extends TestCase
 
     private const CONTRACT_TOOLS = ['list_contracts', 'get_contract', 'get_contract_history'];
 
+    private const DRAFT_TOOLS = ['create_draft_from_template', 'update_draft'];
+
+    private const SEND_TOOLS = ['send_envelope', 'cancel_envelope', 'resend_invitation'];
+
+    private const CONTRACT_WRITE_TOOLS = ['set_contract_terms', 'record_contract_notice', 'request_upload_url', 'import_agreement'];
+
     private NativeApiScenario $scenario;
 
     protected function setUp(): void
@@ -67,10 +73,10 @@ class McpScopeTest extends TestCase
         }
     }
 
-    public function test_write_scopes_grant_no_read_tool(): void
+    public function test_write_scopes_grant_their_write_tools_and_no_read_tool(): void
     {
         // Nothing is implied: `envelopes:write` does not grant `envelopes:read` on REST, so it
-        // does not grant the read tools here.
+        // does not grant the read tools here. The send tools wait for the workspace setting.
         $credential = $this->scenario->credential([
             Scope::McpUse,
             Scope::EnvelopesWrite,
@@ -79,7 +85,29 @@ class McpScopeTest extends TestCase
             Scope::WebhooksManage,
         ]);
 
-        $this->assertSame(['whoami'], $this->mcpToolNames($credential));
+        $this->assertSame(['whoami', ...self::DRAFT_TOOLS, ...self::CONTRACT_WRITE_TOOLS], $this->mcpToolNames($credential));
+    }
+
+    public function test_each_write_scope_adds_exactly_its_own_tools(): void
+    {
+        $cases = [
+            [[Scope::EnvelopesWrite], false, self::DRAFT_TOOLS],
+            [[Scope::EnvelopesWrite], true, [...self::DRAFT_TOOLS, ...self::SEND_TOOLS]],
+            [[Scope::ContractsWrite], false, self::CONTRACT_WRITE_TOOLS],
+            // The setting adds nothing a credential has no scope for.
+            [[Scope::ContractsWrite], true, self::CONTRACT_WRITE_TOOLS],
+            [[Scope::TemplatesWrite], true, []],
+        ];
+
+        foreach ($cases as [$scopes, $agentsMaySend, $tools]) {
+            $this->scenario->workspace->forceFill(['agents_may_send' => $agentsMaySend])->save();
+            $credential = $this->scenario->credential([Scope::McpUse, ...$scopes]);
+
+            $this->assertSame(['whoami', ...$tools], $this->mcpToolNames($credential), implode(', ', array_map(
+                static fn (Scope $scope): string => $scope->value,
+                $scopes,
+            )).($agentsMaySend ? ', agents may send' : ''));
+        }
     }
 
     public function test_a_withheld_tool_called_by_name_is_refused_with_the_scope_it_needs(): void
@@ -125,7 +153,7 @@ class McpScopeTest extends TestCase
     {
         $credential = $this->scenario->credential([Scope::McpUse]);
 
-        $this->mcp($credential, 'tools/call', ['name' => 'send_envelope', 'arguments' => new stdClass])
+        $this->mcp($credential, 'tools/call', ['name' => 'sign_envelope', 'arguments' => new stdClass])
             ->assertOk()
             ->assertJsonPath('error.code', -32602);
     }

@@ -17,7 +17,8 @@ use App\Domain\Contracts\Terms\TermsRecorder;
  * - `given_date`: the day the notice was given — sent or received. Optional; today when left out.
  *   It places the notice in the history, as an executed date places an imported document.
  * - `reason`: why, in a sentence, for the people who read the history. Required.
- * - The document — the letter itself — is optional, and is the caller's to pass as bytes.
+ * - The document — the letter itself — is optional: the caller's bytes, or `document_id`, an
+ *   upload received through the upload-first route (ImportedDocuments::issue()), never both.
  */
 final readonly class NoticeRequest
 {
@@ -30,6 +31,7 @@ final readonly class NoticeRequest
         public string $reason,
         public ?string $documentBytes,
         public ?string $fileName,
+        public ?string $documentId = null,
     ) {}
 
     /**
@@ -68,13 +70,19 @@ final readonly class NoticeRequest
             $errors['reason'][] = 'The reason may be at most '.self::MAX_REASON_LENGTH.' characters.';
         }
 
+        $documentId = self::text($input['document_id'] ?? null);
+
+        if ($documentId !== null && $documentBytes !== null) {
+            $errors['document'][] = 'Send the letter inline in document, or name an upload by document_id: one of the two.';
+        }
+
         if ($errors !== [] || $kind === null || $effective === null || $reason === null) {
             throw new InvalidContractChange($errors);
         }
 
         $fileName = self::text($fileName);
 
-        return new self($kind, $effective, $given, $reason, $documentBytes, $fileName === null ? null : mb_substr($fileName, 0, 255));
+        return new self($kind, $effective, $given, $reason, $documentBytes, $fileName === null ? null : mb_substr($fileName, 0, 255), $documentId);
     }
 
     private static function text(mixed $value): ?string
