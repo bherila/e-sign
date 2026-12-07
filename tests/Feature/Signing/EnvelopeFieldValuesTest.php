@@ -355,4 +355,84 @@ class EnvelopeFieldValuesTest extends TestCase
         $this->assertTrue($values['agreement_effective_date']->isFrozen());
         $this->assertFalse($values['buyer_signature']->isFrozen());
     }
+
+    /**
+     * A clear is a change: a signer-specific field moves the version, and leaves the material
+     * digest alone because the field was never part of it.
+     */
+    public function test_clearing_a_signer_specific_value_advances_the_version_but_not_the_digest(): void
+    {
+        $scenario = SigningScenario::create();
+        $envelope = $scenario->sent();
+        $buyer = $scenario->recipient($envelope, 'buyer');
+        $scenario->signAs($envelope, $buyer);
+
+        $seller = $scenario->recipient($envelope->refresh(), 'seller');
+        $set = $scenario->machine()->submitValues($seller, ['seller_title' => 'Director']);
+
+        // After the freeze, and still allowed: the field is the unsigned seller's own.
+        $cleared = $scenario->machine()->submitValues($seller->refresh(), [], clear: ['seller_title']);
+
+        $this->assertSame(['seller_title'], $cleared->fieldIds);
+        $this->assertSame(['seller_title'], $cleared->clearedFieldIds);
+        $this->assertSame($set->envelopeVersion + 1, $cleared->envelopeVersion);
+        $this->assertSame($set->materialValuesSha256, $cleared->materialValuesSha256);
+        $this->assertSame(0, EnvelopeFieldValue::query()->where('schema_field_id', 'seller_title')->count());
+    }
+
+    public function test_a_clear_of_a_field_holding_nothing_is_acknowledged_without_a_transition(): void
+    {
+        $scenario = SigningScenario::create();
+        $envelope = $scenario->sent();
+        $before = $envelope->version;
+
+        $result = $scenario->machine()->submitValues($scenario->recipient($envelope, 'buyer'), [], clear: ['buyer_notes']);
+
+        $this->assertSame(['buyer_notes'], $result->fieldIds);
+        $this->assertSame([], $result->clearedFieldIds);
+        $this->assertSame($before, $result->envelopeVersion);
+        $this->assertSame(EnvelopeState::Sent, $envelope->refresh()->state);
+    }
+
+    /** The state machine refuses these by itself; the HTTP request rules are not the boundary. */
+    public function test_a_clear_is_refused_for_required_foreign_and_doubly_given_fields(): void
+    {
+        $scenario = SigningScenario::create();
+        $envelope = $scenario->sent();
+        $buyer = $scenario->recipient($envelope, 'buyer');
+        $scenario->machine()->submitValues($buyer, ['buyer_ack' => true, 'buyer_notes' => 'Note']);
+        $version = $envelope->refresh()->version;
+
+        foreach ([
+            'field_required' => [[], ['buyer_ack']],
+            'field_not_owned' => [[], ['seller_notes']],
+            'field_read_only' => [[], ['agreement_effective_date']],
+            'invalid_value' => [['buyer_notes' => 'Other'], ['buyer_notes']],
+        ] as $code => [$values, $clear]) {
+            try {
+                $scenario->machine()->submitValues($buyer->refresh(), $values, clear: $clear);
+                $this->fail('Clearing '.$clear[0].' must be refused as '.$code.'.');
+            } catch (FieldSubmissionRejected $e) {
+                $this->assertSame($code, $e->code());
+            }
+        }
+
+        $this->assertSame($version, $envelope->refresh()->version);
+        $this->assertSame('Note', EnvelopeFieldValue::query()->where('schema_field_id', 'buyer_notes')->sole()->value);
+        $this->assertTrue(EnvelopeFieldValue::query()->where('schema_field_id', 'buyer_ack')->sole()->value);
+    }
+
+    public function test_null_is_not_a_value_and_says_how_to_clear(): void
+    {
+        $scenario = SigningScenario::create();
+        $envelope = $scenario->sent();
+
+        try {
+            $scenario->machine()->submitValues($scenario->recipient($envelope, 'buyer'), ['buyer_notes' => null]);
+            $this->fail('null is the absence of a value, not one.');
+        } catch (FieldSubmissionRejected $e) {
+            $this->assertSame('invalid_value', $e->code());
+            $this->assertStringContainsString('"clear"', $e->getMessage());
+        }
+    }
 }

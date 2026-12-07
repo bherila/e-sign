@@ -23,6 +23,7 @@ namespace App\Domain\Signing\Exceptions;
  * | `field_requires_recipient` | only the owning recipient may supply this, never the sender |
  * | `field_frozen` | content is frozen and this field is not a signer-specific field of an unsigned recipient |
  * | `field_owner_signed` | the field's owner has already attested; their own fields are closed |
+ * | `field_required` | a required field cannot be cleared; it can only be given another value |
  * | `invalid_value` | the value is not of the shape the field's type accepts |
  */
 final class FieldSubmissionRejected extends SigningException
@@ -118,6 +119,22 @@ final class FieldSubmissionRejected extends SigningException
             .'their fields cannot change afterwards.',
             $fieldId,
             'field_owner_signed',
+        );
+    }
+
+    /**
+     * A clear of a required field.
+     *
+     * The acceptance would refuse an empty required field anyway; refusing the clear says so
+     * while the signer can still type something else, and keeps the stored agreement from
+     * passing through a state nobody could sign.
+     */
+    public static function required(string $fieldId): self
+    {
+        return new self(
+            'Field "'.$fieldId.'" is required, so its value cannot be cleared; enter a new value instead.',
+            $fieldId,
+            'field_required',
         );
     }
 
