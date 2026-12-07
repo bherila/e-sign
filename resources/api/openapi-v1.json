@@ -823,7 +823,7 @@
             }
           },
           "403": {
-            "description": "The credential is valid but was not granted the scope this endpoint requires. `error.code` is `insufficient_scope`.",
+            "description": "The credential is valid but was not granted the scope this endpoint requires (`error.code` is `insufficient_scope`), or it is an agent holding a person's OAuth token and that person's agent permissions in the workspace do not let their agents send, cancel or resend invitations (`error.code` is `agent_send_disabled`). A service credential is never refused `agent_send_disabled`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -936,7 +936,7 @@
             }
           },
           "403": {
-            "description": "The credential is valid but was not granted the scope this endpoint requires. `error.code` is `insufficient_scope`.",
+            "description": "The credential is valid but was not granted the scope this endpoint requires (`error.code` is `insufficient_scope`), or it is an agent holding a person's OAuth token and that person's agent permissions in the workspace do not let their agents send, cancel or resend invitations (`error.code` is `agent_send_disabled`). A service credential is never refused `agent_send_disabled`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1136,7 +1136,7 @@
             }
           },
           "403": {
-            "description": "The credential is valid but was not granted the scope this endpoint requires. `error.code` is `insufficient_scope`.",
+            "description": "The credential is valid but was not granted the scope this endpoint requires (`error.code` is `insufficient_scope`), or it is an agent holding a person's OAuth token and that person's agent permissions in the workspace do not let their agents send, cancel or resend invitations (`error.code` is `agent_send_disabled`). A service credential is never refused `agent_send_disabled`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3527,6 +3527,7 @@
                 "enum": [
                   "invalid_credential",
                   "insufficient_scope",
+                  "agent_send_disabled",
                   "not_found",
                   "method_not_allowed",
                   "illegal_transition",

@@ -278,6 +278,7 @@ final class ApiErrorMap
         return match ($code) {
             ErrorCode::InvalidCredential => 'No usable API credential was presented.',
             ErrorCode::InsufficientScope => 'This API credential is not granted the scope this endpoint requires.',
+            ErrorCode::AgentSendDisabled => 'This connection may not send, cancel or resend invitations in this workspace.',
             ErrorCode::NotFound => 'No resource with that id exists in this workspace.',
             ErrorCode::MethodNotAllowed => 'That HTTP method is not allowed on this endpoint.',
             ErrorCode::TooManyRequests => 'Too many failed authentication attempts. Try again shortly.',

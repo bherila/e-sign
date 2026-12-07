@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 
 import { type FieldDefinition, type FieldSchemaDocument, parseFieldSchema } from "@/schema/fieldSchema";
 
-import { saveValues, SigningApiError } from "./api";
+import { isStaleReview, saveValues, SigningApiError } from "./api";
 import { ConsentPanel } from "./ConsentPanel";
 import { DocumentReview } from "./DocumentReview";
 import { postSigningEvent } from "./embedEvents";
@@ -11,7 +11,7 @@ import {
   fieldEntryReducer,
   initialFieldEntryState,
   missingFieldIds,
-  pendingValues,
+  pendingSave,
   readyToSign,
 } from "./fieldEntryReducer";
 import type { SigningPayload } from "./types";
@@ -35,7 +35,20 @@ import type { SigningPayload } from "./types";
  *
  * `readyToSign` is what enforces the important half of that. The server binds an acceptance
  * to the values it holds, so signing with an unsaved edit on screen would bind somebody to a
- * document that differs from the one in front of them.
+ * document that differs from the one in front of them. Inputs stay editable during a save; an
+ * edit made to a field while its save is in flight keeps that field unsaved (the reducer's
+ * edit generations), so the acknowledgement of the older value does not enable signing.
+ *
+ * Every save quotes the review the page is displaying. If the agreement changed since the page
+ * loaded, the server refuses the save as a stale review and returns no review to adopt; the page
+ * then says so, keeps assent and saving disabled, and offers a reload, which shows the current
+ * terms and asks for a fresh review.
+ *
+ * ## The document has to be on screen
+ *
+ * Assent is also disabled until `DocumentReview` reports that every page is displayed. A
+ * document that failed to load, or a page that failed to render, is one the signer has not
+ * been shown; the review offers a retry in place.
  *
  * ## Where the authority is
  *
@@ -70,6 +83,7 @@ export function SigningPage({ payload }: SigningPageProps) {
   );
 
   const [finishingLater, setFinishingLater] = useState(false);
+  const [documentAvailable, setDocumentAvailable] = useState(false);
   const announcedStart = useRef(false);
 
   // The embedding contract (docs/signing/embedded-events.md): a no-op unless the deployment
@@ -97,18 +111,40 @@ export function SigningPage({ payload }: SigningPageProps) {
   );
 
   const save = useCallback(async (): Promise<void> => {
-    const pending = pendingValues(state);
-
-    if (Object.keys(pending).length === 0) {
+    if (state.stale || state.saving) {
       return;
     }
 
-    dispatch({ type: "save_started" });
+    // One snapshot: the values sent, the generation of each, and the review they are quoted
+    // against all describe the same moment.
+    const pending = pendingSave(state);
+
+    if (Object.keys(pending.values).length === 0) {
+      return;
+    }
+
+    dispatch({ type: "save_started", generations: pending.generations });
 
     try {
-      const result = await saveValues(payload.urls.values, payload.csrf_token, pending);
+      const result = await saveValues(
+        payload.urls.values,
+        payload.csrf_token,
+        pending.values,
+        pending.reviewed,
+      );
       dispatch({ type: "save_succeeded", fieldIds: result.field_ids, reviewed: result.reviewed });
     } catch (cause) {
+      if (isStaleReview(cause)) {
+        announce({ type: "signing.error", code: "review_stale" });
+        dispatch({
+          type: "save_stale",
+          message:
+            "This agreement was changed after you opened it, so nothing was saved and you cannot sign this version. Reload the page to read the current version. Anything you had not saved will need to be entered again.",
+        });
+
+        return;
+      }
+
       announce({ type: "signing.error", code: "save_failed" });
       dispatch({
         type: "save_failed",
@@ -142,7 +178,7 @@ export function SigningPage({ payload }: SigningPageProps) {
   // persist on every save, so there is no separate draft to keep (issue #165).
   const finishedForNow =
     finishingLater && !state.saving && state.dirty.length === 0 && state.error === null;
-  const ready = readyToSign(state, requiredFieldIds);
+  const ready = readyToSign(state, requiredFieldIds) && documentAvailable;
   // An approver approves rather than signs (issue #169). Wording only: what this person may
   // do is decided by the server.
   const approving = payload.recipient.designation === "approver";
@@ -174,6 +210,7 @@ export function SigningPage({ payload }: SigningPageProps) {
           values={state.values}
           ownFieldIds={payload.own_field_ids}
           onFocusField={focusField}
+          onAvailabilityChange={setDocumentAvailable}
         />
       </section>
 
@@ -224,17 +261,28 @@ export function SigningPage({ payload }: SigningPageProps) {
           </p>
         )}
 
-        {state.error === null ? null : (
-          <p className="text-destructive mt-4 rounded-md border border-destructive/40 p-3 text-sm" role="alert">
-            {state.error}
-          </p>
+        {state.error === null && !state.stale ? null : (
+          <div className="text-destructive mt-4 rounded-md border border-destructive/40 p-3 text-sm" role="alert">
+            <p>
+              {state.error ??
+                "This agreement changed after this page loaded. Reload to review the current version before saving or signing."}
+            </p>
+            {state.stale ? (
+              <a
+                href={payload.urls.reload}
+                className="mt-3 inline-flex min-h-11 items-center justify-center rounded-md border border-black/20 px-4 text-base font-medium text-foreground dark:border-white/20"
+              >
+                Reload and review the current version
+              </a>
+            ) : null}
+          </div>
         )}
 
         <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center">
           <button
             type="button"
             onClick={() => void save()}
-            disabled={state.saving || state.dirty.length === 0}
+            disabled={state.saving || state.stale || state.dirty.length === 0}
             className="inline-flex min-h-11 items-center justify-center rounded-md border border-black/20 px-4 text-base font-medium disabled:opacity-50 dark:border-white/20"
           >
             {state.saving ? "Saving…" : "Save what I have filled in"}
@@ -247,7 +295,7 @@ export function SigningPage({ payload }: SigningPageProps) {
                 setFinishingLater(true);
                 void save();
               }}
-              disabled={state.saving}
+              disabled={state.saving || state.stale}
               className="inline-flex min-h-11 items-center justify-center rounded-md border border-black/20 px-4 text-base font-medium disabled:opacity-50 dark:border-white/20"
             >
               Save and finish later
@@ -274,20 +322,51 @@ export function SigningPage({ payload }: SigningPageProps) {
         payload={payload}
         reviewed={state.reviewed}
         ready={ready}
-        blockedReason={blockedReason(state.dirty.length, missing.length, approving)}
+        blockedReason={blockedReason({
+          stale: state.stale,
+          documentAvailable,
+          unsaved: state.dirty.length,
+          saving: state.saving,
+          missing: missing.length,
+          approving,
+        })}
       />
     </div>
   );
 }
 
-function blockedReason(unsaved: number, missing: number, approving: boolean): string | null {
+interface BlockedReasonInput {
+  stale: boolean;
+  documentAvailable: boolean;
+  unsaved: number;
+  saving: boolean;
+  missing: number;
+  approving: boolean;
+}
+
+function blockedReason({
+  stale,
+  documentAvailable,
+  unsaved,
+  saving,
+  missing,
+  approving,
+}: BlockedReasonInput): string | null {
   const acting = approving ? "approving" : "signing";
+
+  if (stale) {
+    return `This agreement has changed. Reload the page and read the current version before ${acting}.`;
+  }
+
+  if (!documentAvailable) {
+    return `The whole agreement has to be displayed above before ${acting}.`;
+  }
 
   if (missing > 0) {
     return `Complete the ${missing} remaining required ${missing === 1 ? "field" : "fields"} above before ${acting}.`;
   }
 
-  if (unsaved > 0) {
+  if (unsaved > 0 || saving) {
     return approving
       ? "Save your changes before approving, so what you approve is what you filled in."
       : "Save your changes before signing, so what you sign is what you filled in.";

@@ -36,6 +36,7 @@ use Illuminate\Support\Carbon;
  * @property CarbonImmutable|null $expires_at
  * @property int|null $rotated_from_id
  * @property CarbonImmutable|null $revoked_at
+ * @property bool $mcp_may_send Whether its MCP send tools are offered (App\Domain\Identity\Agents\AgentPermissions).
  * @property CarbonImmutable $created_at
  * @property CarbonImmutable $updated_at
  * @property-read Workspace $workspace
@@ -66,6 +67,7 @@ class ServiceCredential extends Model
             'last_used_at' => 'immutable_datetime',
             'expires_at' => 'immutable_datetime',
             'revoked_at' => 'immutable_datetime',
+            'mcp_may_send' => 'boolean',
             'created_at' => 'immutable_datetime',
             'updated_at' => 'immutable_datetime',
         ];

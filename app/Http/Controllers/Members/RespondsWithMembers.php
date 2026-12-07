@@ -57,6 +57,9 @@ trait RespondsWithMembers
                 'role' => $membership->role->value,
                 'roleLabel' => $membership->role->label(),
                 'isYou' => $membership->user_id === $viewer->getKey(),
+                // Ceilings, which this page sets, and the member's own choices, which only they
+                // set (App\Domain\Identity\Agents\MemberAgentPermissions).
+                'agentPermissions' => $membership->agentPermissions()->toArray(),
             ], $members->members($workspace)),
             'invitations' => array_map(static fn (WorkspaceInvitation $invitation): array => [
                 'publicId' => $invitation->public_id,
@@ -71,6 +74,7 @@ trait RespondsWithMembers
                 // Templates: the page puts a member's or an invitation's public id where
                 // `placeholder` stands. The placeholder is a valid ULID so the route can build them.
                 'member' => route('members.update', ['workspace' => $workspace->public_id, 'member' => '01ARZ3NDEKTSV4RRFFQ69G5FAV']),
+                'memberAgentPermissions' => route('members.agent-permissions.update', ['workspace' => $workspace->public_id, 'member' => '01ARZ3NDEKTSV4RRFFQ69G5FAV']),
                 'invitation' => route('members.invitations.destroy', ['workspace' => $workspace->public_id, 'invitation' => '01ARZ3NDEKTSV4RRFFQ69G5FAV']),
                 'placeholder' => '01ARZ3NDEKTSV4RRFFQ69G5FAV',
             ],

@@ -85,7 +85,7 @@ final readonly class McpTool
         return ! $this->operation->effect->readOnly();
     }
 
-    /** Whether the workspace's "Agents may send envelopes" setting decides if this tool is offered. */
+    /** Whether the connection's permission to send decides if this tool is offered ({@see AgentSendPolicy}). */
     public function sends(): bool
     {
         return in_array(McpToolCatalog::SEND_TAG, $this->operation->tags, true);

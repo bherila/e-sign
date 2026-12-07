@@ -41,8 +41,10 @@ Two rules, both deliberate:
   same kind of ticket for the MCP endpoint: each tool still needs its route's scope, so a
   read-only agent looks like `--scope=mcp:use --scope=envelopes:read --scope=templates:read
   --scope=contracts:read`. An agent with `envelopes:write` prepares drafts; it also sends,
-  cancels and resends invitations only once the workspace's owner or an administrator turns on
-  **Agents may send envelopes** ([workspace-settings.md](workspace-settings.md)). The endpoint can
+  cancels and resends invitations over MCP only once an owner or administrator ticks the
+  credential's **May send** box on the Connected agents page
+  ([workspace-settings.md](workspace-settings.md#service-credentials)); a rotated credential keeps
+  it. Its REST access is what its scopes allow. The endpoint can
   be switched off for every credential at once with `ESIGN_MCP_ENABLED=false`.
 
 An unknown scope is rejected at issue time and the whole command fails; it is never silently

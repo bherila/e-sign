@@ -17,8 +17,11 @@ use Bherila\McpLaravelBridge\Capabilities\AuthenticatedPrincipal;
  * Tools are decided by scope alone, exactly as the REST route each one calls decides it: no
  * permissions and no groups. A scope string this application does not define is never held.
  *
- * It also carries the one workspace setting that decides tools beyond scope: whether agents may
- * send envelopes ({@see AgentSendPolicy}), read when the connection's request is made.
+ * It also carries the one permission that decides tools beyond scope: whether this connection
+ * may send envelopes ({@see AgentSendPolicy}), read when the connection's request is made. For a
+ * person's OAuth connection, that is their agent permissions in the workspace
+ * (App\Domain\Identity\Agents\MemberAgentPermissions); for a service credential, its own
+ * `mcp_may_send` flag, set on the Connected agents page.
  */
 final readonly class CredentialPrincipal implements AuthenticatedPrincipal
 {
@@ -27,19 +30,27 @@ final readonly class CredentialPrincipal implements AuthenticatedPrincipal
      */
     public function __construct(
         private array $scopes,
-        private bool $agentsMaySend = false,
+        private bool $maySend = false,
     ) {}
 
-    /** The request's principal, with the workspace setting read for it. */
-    public static function of(CurrentPrincipal $principal, bool $agentsMaySend): self
+    /**
+     * The request's principal: its scopes, and whether it may send, from the person's agent
+     * permissions as the API caller middleware read them, or from the service credential's flag.
+     */
+    public static function of(CurrentPrincipal $principal): self
     {
-        return new self($principal->grantedScopes(), $agentsMaySend);
+        $grant = $principal->agentGrant();
+        $maySend = $grant !== null
+            ? $grant->maySend
+            : (bool) $principal->credential()?->mcp_may_send;
+
+        return new self($principal->grantedScopes(), $maySend);
     }
 
-    /** The workspace's "Agents may send envelopes" setting, as it stood when this request began. */
-    public function agentsMaySend(): bool
+    /** Whether this connection may send, cancel and resend invitations, as it stood when this request began. */
+    public function maySend(): bool
     {
-        return $this->agentsMaySend;
+        return $this->maySend;
     }
 
     public function hasScope(string $scope): bool
