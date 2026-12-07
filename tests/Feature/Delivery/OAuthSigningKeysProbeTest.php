@@ -70,14 +70,53 @@ final class OAuthSigningKeysProbeTest extends TestCase
     public function test_a_matching_pair_in_storage_passes(): void
     {
         [$private, $public] = self::pair();
-        file_put_contents($this->keyPath.'/oauth-private.key', $private);
-        file_put_contents($this->keyPath.'/oauth-public.key', $public);
+        $this->writeKey('oauth-private.key', $private);
+        $this->writeKey('oauth-public.key', $public);
         config(['bherila-auth.oauth_server.enabled' => true]);
 
         $result = $this->probe();
 
         $this->assertSame(HealthStatus::Ok, $result->status, $result->message);
         $this->assertStringContainsString('storage/oauth-private.key', $result->message);
+
+        // Passport refuses a key file others can read, so the probe does too.
+        chmod($this->keyPath.'/oauth-private.key', 0644);
+        $result = $this->probe();
+
+        $this->assertSame(HealthStatus::Fail, $result->status);
+        $this->assertStringNotContainsString($this->keyPath, $result->message);
+    }
+
+    public function test_a_variable_holding_a_file_path_is_read_as_passport_reads_it(): void
+    {
+        [$private, $public] = self::pair();
+        $this->writeKey('elsewhere-private.key', $private);
+        $this->writeKey('elsewhere-public.key', $public);
+        config([
+            'bherila-auth.oauth_server.enabled' => true,
+            'passport.private_key' => $this->keyPath.'/elsewhere-private.key',
+            'passport.public_key' => 'file://'.$this->keyPath.'/elsewhere-public.key',
+        ]);
+
+        $result = $this->probe();
+
+        $this->assertSame(HealthStatus::Ok, $result->status, $result->message);
+        $this->assertStringNotContainsString($this->keyPath, $result->message);
+    }
+
+    public function test_a_key_shorter_than_the_token_signer_accepts_fails(): void
+    {
+        [$private, $public] = self::pair(1024);
+        config([
+            'bherila-auth.oauth_server.enabled' => true,
+            'passport.private_key' => $private,
+            'passport.public_key' => $public,
+        ]);
+
+        $result = $this->probe();
+
+        $this->assertSame(HealthStatus::Fail, $result->status);
+        $this->assertStringContainsString('RSA-1024', $result->message);
     }
 
     public function test_halves_of_two_different_pairs_fail(): void
@@ -109,8 +148,15 @@ final class OAuthSigningKeysProbeTest extends TestCase
         $result = $this->probe();
 
         $this->assertSame(HealthStatus::Fail, $result->status);
+        $this->assertStringContainsString('could not be loaded', $result->message);
+        $this->assertStringNotContainsString('not a key', $result->message);
+
+        // A public key where the private one belongs loads, but cannot sign.
+        config(['passport.private_key' => $public]);
+        $result = $this->probe();
+
+        $this->assertSame(HealthStatus::Fail, $result->status);
         $this->assertStringContainsString('not a usable private key', $result->message);
-        $this->assertStringNotContainsString('not a key', str_replace('not a usable', '', $result->message));
     }
 
     public function test_it_is_part_of_readiness(): void
@@ -130,10 +176,16 @@ final class OAuthSigningKeysProbeTest extends TestCase
         return $this->app->make(OAuthSigningKeysProbe::class)->check();
     }
 
-    /** @return array{0: string, 1: string} */
-    private static function pair(): array
+    private function writeKey(string $name, string $contents): void
     {
-        $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+        file_put_contents($this->keyPath.'/'.$name, $contents);
+        chmod($this->keyPath.'/'.$name, 0600);
+    }
+
+    /** @return array{0: string, 1: string} */
+    private static function pair(int $bits = 2048): array
+    {
+        $key = openssl_pkey_new(['private_key_bits' => $bits, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
 
         if ($key === false || ! openssl_pkey_export($key, $private)) {
             throw new RuntimeException('Could not generate a test RSA key.');

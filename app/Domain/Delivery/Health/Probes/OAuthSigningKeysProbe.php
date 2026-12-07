@@ -7,6 +7,7 @@ namespace App\Domain\Delivery\Health\Probes;
 use App\Domain\Delivery\Health\HealthProbe;
 use App\Domain\Delivery\Health\ProbeResult;
 use Laravel\Passport\Passport;
+use League\OAuth2\Server\CryptKey;
 use OpenSSLAsymmetricKey;
 use Throwable;
 
@@ -18,15 +19,20 @@ use Throwable;
  * (unreadable, unparsable, or two halves that do not belong together) would turn the server on
  * and then fail every token exchange and every request. This checks exactly what Passport loads
  * (config/passport.php: the key variables, `\n` standing for a newline, else
- * `storage/oauth-*.key`) and proves the halves match by signing a probe value with the private
- * key and verifying it with the public one, as RS256 does.
+ * `storage/oauth-*.key`), through the same CryptKey Passport builds, so a variable holding a
+ * file path is read as Passport reads it. It proves the halves match by signing a probe value
+ * with the private key and verifying it with the public one, as RS256 does, and fails a key
+ * shorter than the token signer accepts.
  *
  * Off (no keys) is fine and reported as such. Nothing here prints key material: messages name
  * where a key comes from, never what it is.
  */
 final class OAuthSigningKeysProbe implements HealthProbe
 {
-    /** Below this, RSA signatures are not worth trusting; Passport generates 4096. */
+    /**
+     * The smallest RSA key the token signer (lcobucci/jwt) accepts: below it every token
+     * exchange fails, so this is a failure rather than a warning. Passport generates 4096.
+     */
     private const MIN_BITS = 2048;
 
     public function name(): string
@@ -44,11 +50,11 @@ final class OAuthSigningKeysProbe implements HealthProbe
         [$public, $publicSource] = $this->material('public');
 
         if ($private === null) {
-            return ProbeResult::fail($this->name(), "The OAuth private key ({$privateSource}) could not be read.");
+            return ProbeResult::fail($this->name(), "The OAuth private key ({$privateSource}) could not be loaded: it is missing or unreadable, is not a PEM key, or is a file whose permissions are wider than 600/660.");
         }
 
         if ($public === null) {
-            return ProbeResult::fail($this->name(), "The OAuth public key ({$publicSource}) could not be read.");
+            return ProbeResult::fail($this->name(), "The OAuth public key ({$publicSource}) could not be loaded: it is missing or unreadable, is not a PEM key, or is a file whose permissions are wider than 600/660.");
         }
 
         $privateKey = @openssl_pkey_get_private($private);
@@ -78,14 +84,16 @@ final class OAuthSigningKeysProbe implements HealthProbe
         $bits = (int) ($details['bits'] ?? 0);
 
         if ($bits < self::MIN_BITS) {
-            return ProbeResult::warn($this->name(), "The OAuth key pair is RSA-{$bits}; generate a new pair of at least ".self::MIN_BITS.' bits.');
+            return ProbeResult::fail($this->name(), "The OAuth key pair is RSA-{$bits}, which the token signer refuses; generate a new pair of at least ".self::MIN_BITS.' bits.');
         }
 
         return ProbeResult::ok($this->name(), "Agent OAuth is on: an RSA-{$bits} key pair ({$privateSource}) signs and verifies.");
     }
 
     /**
-     * The key as Passport loads it, and where it came from.
+     * The key as Passport loads it (PassportServiceProvider::makeCryptKey), and where it came
+     * from. Null when Passport could not load it either; the reason is not passed on, since it
+     * can carry a path.
      *
      * @return array{0: string|null, 1: string}
      */
@@ -93,19 +101,16 @@ final class OAuthSigningKeysProbe implements HealthProbe
     {
         $configured = str_replace('\\n', "\n", (string) (config("passport.{$type}_key") ?? ''));
 
-        if ($configured !== '') {
-            return [$configured, 'PASSPORT_'.strtoupper($type).'_KEY'];
-        }
-
-        $path = Passport::keyPath("oauth-{$type}.key");
-        $source = 'storage/oauth-'.$type.'.key';
+        [$key, $source] = $configured !== ''
+            ? [$configured, 'PASSPORT_'.strtoupper($type).'_KEY']
+            : ['file://'.Passport::keyPath("oauth-{$type}.key"), 'storage/oauth-'.$type.'.key'];
 
         try {
-            $contents = is_readable($path) ? file_get_contents($path) : false;
+            $contents = (new CryptKey($key, null, Passport::$validateKeyPermissions))->getKeyContents();
         } catch (Throwable) {
-            $contents = false;
+            return [null, $source];
         }
 
-        return [is_string($contents) && $contents !== '' ? $contents : null, $source];
+        return [$contents !== '' ? $contents : null, $source];
     }
 }
