@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Support;
 
 use App\Domain\Signing\Sessions\IssuedInvitation;
+use App\Domain\Signing\Sessions\OtpFlowCookie;
 use App\Domain\Signing\Sessions\SigningCookie;
 use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Assert;
@@ -41,6 +42,33 @@ trait InteractsWithSigningSession
         $response->assertRedirect(GuestSigningScenario::sessionUrl($scenario->envelope));
 
         return $this->signingCookieValue($response);
+    }
+
+    /**
+     * Carry the one-time-code flow cookie a response set into every request after it.
+     *
+     * A code belongs to the browser that asked for it (`App\Domain\Signing\Sessions\OtpFlow`),
+     * and a browser sends back what it was given. The test client keeps no cookie jar, so a
+     * test that means "the same browser" says so here. Returns the response for chaining.
+     */
+    protected function keepOtpFlow(TestResponse $response): TestResponse
+    {
+        $cookie = $response->getCookie(OtpFlowCookie::NAME, false);
+
+        if ($cookie !== null) {
+            $this->withUnencryptedCookie(OtpFlowCookie::NAME, (string) $cookie->getValue());
+        }
+
+        return $response;
+    }
+
+    /** Drop every cookie this test has been carrying, so the next request is another browser. */
+    protected function inAnotherBrowser(): static
+    {
+        $this->defaultCookies = [];
+        $this->unencryptedCookies = [];
+
+        return $this;
     }
 
     /** The encrypted cookie value from a response that issued one. */
