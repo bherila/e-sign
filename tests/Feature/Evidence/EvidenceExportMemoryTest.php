@@ -14,6 +14,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\FinalizationScenario;
+use Tests\Support\UsesPrivateExportDirectory;
 use Tests\TestCase;
 use ZipArchive;
 
@@ -31,6 +32,7 @@ use ZipArchive;
 class EvidenceExportMemoryTest extends TestCase
 {
     use RefreshDatabase;
+    use UsesPrivateExportDirectory;
 
     /** Several multi-megabyte, incompressible members: the shape of an image-heavy set. */
     private const LARGE_MEMBERS = 6;
@@ -150,7 +152,7 @@ class EvidenceExportMemoryTest extends TestCase
         ]);
 
         $stagingBefore = $this->stagingDirectories();
-        $archivesBefore = glob(sys_get_temp_dir().'/esign-evidence-*') ?: [];
+        $archivesBefore = glob(ExportStaging::workingDirectory().'/esign-evidence-*') ?: [];
 
         try {
             app(EvidenceExporter::class)->bundle($envelope);
@@ -162,8 +164,33 @@ class EvidenceExportMemoryTest extends TestCase
         $this->assertSame([], array_values(array_diff($this->stagingDirectories(), $stagingBefore)));
         $this->assertSame(
             [],
-            array_values(array_diff(glob(sys_get_temp_dir().'/esign-evidence-*') ?: [], $archivesBefore)),
+            array_values(array_diff(glob(ExportStaging::workingDirectory().'/esign-evidence-*') ?: [], $archivesBefore)),
         );
+    }
+
+    public function test_an_export_stages_and_builds_its_archive_in_the_configured_working_directory(): void
+    {
+        $scenario = $this->finalized();
+        $envelope = $scenario->envelope->refresh();
+        $directory = ExportStaging::workingDirectory();
+
+        $this->assertNotSame(rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR), $directory);
+
+        $staging = ExportStaging::create();
+
+        try {
+            $this->assertSame($directory, dirname($staging->directory()));
+        } finally {
+            $staging->cleanUp();
+        }
+
+        $path = app(EvidenceExporter::class)->bundle($envelope);
+
+        try {
+            $this->assertSame($directory, dirname($path));
+        } finally {
+            @unlink($path);
+        }
     }
 
     public function test_staged_files_are_private_and_removed_on_clean_up(): void
@@ -257,6 +284,6 @@ class EvidenceExportMemoryTest extends TestCase
     /** @return list<string> */
     private function stagingDirectories(): array
     {
-        return glob(sys_get_temp_dir().'/esign-export-*', GLOB_ONLYDIR) ?: [];
+        return glob(ExportStaging::workingDirectory().'/esign-export-*', GLOB_ONLYDIR) ?: [];
     }
 }
