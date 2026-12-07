@@ -295,6 +295,10 @@ final class SendRequestTest extends TestCase
         $this->assertNull($this->page($this->auditor, $draft)->json('sendRequest'));
         $this->assertSame([], $this->listPage($this->otherSender)['approvals']);
         $this->assertSame([], $this->listPage($this->auditor)['approvals']);
+        // Nor nested in the agreement's envelope, which the page also carries.
+        $this->assertNull($this->page($this->otherSender, $draft)->json('envelope.send_request'));
+        $this->assertNull($this->page($this->auditor, $draft)->json('envelope.send_request'));
+        $this->assertSame('pending', $this->page($this->owner, $draft)->json('envelope.send_request.state'));
 
         foreach ([$this->otherSender, $this->auditor] as $person) {
             $this->approve($person, $draft, $request, $digest)->assertForbidden();
@@ -431,6 +435,29 @@ final class SendRequestTest extends TestCase
             ->assertJsonPath('error.details.reason', 'stale_digest');
         $this->assertSame(EnvelopeState::Draft, $this->envelope($draft)->state);
         $this->assertSame(SendRequestState::Invalidated, $request->refresh()->state);
+    }
+
+    public function test_a_change_to_an_inherited_setting_makes_the_request_stale(): void
+    {
+        $headers = $this->restAgent();
+        $draft = $this->draft($headers);
+        $this->ask($headers, $draft);
+        $request = SendRequest::query()->sole();
+        $panel = $this->panel($this->owner, $draft);
+        $digest = $panel['digest']['sha256'];
+
+        // The draft holds no value of its own: it meets the workspace's.
+        $this->assertNull($this->envelope($draft)->require_otp);
+        $requireOtp = (bool) $panel['digest']['settings']['require_otp'];
+
+        Workspace::query()->whereKey($this->scenario->workspace->getKey())->update(['require_otp' => ! $requireOtp]);
+
+        // What a recipient would meet changed, so what approving sends is no longer what was shown.
+        $this->agentGet('/api/v1/envelopes/'.$draft, $headers)->assertJsonPath('send_request.state', 'invalidated');
+        $this->approve($this->owner, $draft, $request, $digest)
+            ->assertStatus(409)
+            ->assertJsonPath('error.details.reason', 'stale_digest');
+        $this->assertSame(EnvelopeState::Draft, $this->envelope($draft)->state);
     }
 
     public function test_a_digest_the_draft_does_not_match_is_refused_and_the_request_stays_pending(): void

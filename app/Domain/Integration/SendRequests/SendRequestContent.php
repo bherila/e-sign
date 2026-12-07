@@ -10,6 +10,7 @@ use App\Domain\Delivery\Mail\MailContext;
 use App\Domain\Preparation\Documents\DocumentSetEntry;
 use App\Domain\Preparation\Schema\FieldDefinition;
 use App\Domain\Preparation\Schema\RecipientDesignation;
+use App\Domain\Signing\Envelopes\SignerButtons;
 use App\Domain\Signing\Models\Envelope;
 use App\Domain\Signing\Models\EnvelopeFieldValue;
 use App\Domain\Signing\Models\EnvelopeRecipient;
@@ -24,7 +25,7 @@ use Illuminate\Support\Collection;
  * field schema digest, its recipients (who, which role, in which order), every value already
  * filled in, the contract it is sent against, and the settings a recipient meets (signing mode,
  * assurance level, how long it stays open, the one-time code, the decline and save-for-later
- * buttons). A request remembers the digest of the draft as it stood when the agent asked; any edit
+ * buttons), resolved the way a recipient meets them, inherited ones included. A request remembers the digest of the draft as it stood when the agent asked; any edit
  * to any of these afterwards gives a different digest, and the request no longer describes the
  * draft, so it is invalidated rather than approved.
  *
@@ -44,6 +45,7 @@ final readonly class SendRequestContent
     public function __construct(
         private EnvelopeContractLinks $links,
         private OtpRequirement $otp,
+        private SignerButtons $buttons,
     ) {}
 
     /** The digest of the draft as it stands in the database now. */
@@ -147,6 +149,8 @@ final readonly class SendRequestContent
                 'signing_mode' => $envelope->signing_mode->value,
                 'expires_in_hours' => $envelope->expiration_hours,
                 'require_otp' => $this->otp->for($envelope),
+                'allow_decline' => $this->buttons->allowDecline($envelope),
+                'show_save_for_later' => $this->buttons->showSaveForLater($envelope),
             ],
         ];
     }
@@ -191,9 +195,12 @@ final readonly class SendRequestContent
                 'signing_mode' => $envelope->signing_mode->value,
                 'assurance_level' => $envelope->assurance_level->value,
                 'expiration_hours' => $envelope->expiration_hours,
-                'require_otp' => $envelope->require_otp,
-                'allow_decline' => $envelope->allow_decline,
-                'show_save_for_later' => $envelope->show_save_for_later,
+                // As a recipient meets them, not as the envelope's columns hold them: a column
+                // left null inherits from the workspace or the deployment, and a change there
+                // changes what approving sends just as an edit to the draft does.
+                'require_otp' => $this->otp->for($envelope),
+                'allow_decline' => $this->buttons->allowDecline($envelope),
+                'show_save_for_later' => $this->buttons->showSaveForLater($envelope),
             ],
         ];
     }

@@ -273,7 +273,7 @@ class AgreementController extends Controller
 
         return [
             'workspace' => ['publicId' => $workspace->public_id, 'name' => $workspace->name],
-            'envelope' => EnvelopeResource::make($envelope)->resolve($request),
+            'envelope' => EnvelopeResource::make($envelope)->forConsoleViewer($request->currentUser(), $workspace)->resolve($request),
             'settings' => [
                 'signingMode' => $envelope->signing_mode->value,
                 'expiresAt' => $envelope->expires_at?->toIso8601String(),

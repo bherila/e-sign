@@ -103,7 +103,7 @@ class AgreementComposeController extends Controller
             'page' => $this->page($workspace, $request) + [
                 'mode' => 'edit',
                 'draft' => [
-                    'envelope' => EnvelopeResource::make($envelope)->resolve($request),
+                    'envelope' => EnvelopeResource::make($envelope)->forConsoleViewer($request->currentUser(), $workspace)->resolve($request),
                     'fieldSchema' => $envelope->fieldSchema()->toArray(),
                     'values' => $this->senderValues($envelope),
                     'updateUrl' => route('agreements.update', ['workspace' => $workspace->public_id, 'envelope' => $envelope->public_id]),
@@ -187,7 +187,8 @@ class AgreementComposeController extends Controller
      */
     private function afterSave(Request $request, Envelope $envelope, bool $send, int $status): JsonResponse
     {
-        $ids = ['workspace' => $envelope->workspace()->firstOrFail()->public_id, 'envelope' => $envelope->public_id];
+        $workspace = $envelope->workspace()->firstOrFail();
+        $ids = ['workspace' => $workspace->public_id, 'envelope' => $envelope->public_id];
 
         if ($send) {
             try {
@@ -210,7 +211,7 @@ class AgreementComposeController extends Controller
         }
 
         return response()->json([
-            'envelope' => EnvelopeResource::make($envelope)->resolve($request),
+            'envelope' => EnvelopeResource::make($envelope)->forConsoleViewer($request->user(), $workspace)->resolve($request),
             'url' => route('agreements.show', $ids),
         ], $status);
     }
