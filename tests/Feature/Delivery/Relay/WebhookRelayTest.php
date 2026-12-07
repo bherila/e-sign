@@ -48,12 +48,21 @@ class WebhookRelayTest extends TestCase
     /** @var list<int> Statuses the receiver answers with, in order; 200 once they run out. */
     private array $answers = [];
 
+    /** Runs once, inside the next request, before the receiver answers it. */
+    private ?\Closure $duringRequest = null;
+
     protected function setUp(): void
     {
         parent::setUp();
 
         Queue::fake();
         Http::fake(function () {
+            if ($this->duringRequest !== null) {
+                $hook = $this->duringRequest;
+                $this->duringRequest = null;
+                $hook();
+            }
+
             $status = array_shift($this->answers) ?? 200;
 
             return Http::response($status === 200 ? '{"ok":true}' : '', $status);
@@ -209,6 +218,34 @@ class WebhookRelayTest extends TestCase
         $this->drain();
 
         $this->assertDeliveredOnce($event, $endpoint);
+        $this->assertNothingStranded();
+    }
+
+    public function test_a_stalled_worker_that_fails_after_being_replaced_leaves_the_replacements_outcome(): void
+    {
+        $workspace = Workspace::factory()->create();
+        $endpoint = WebhookEndpoint::factory()->for($workspace)->create();
+
+        $event = $this->record($workspace);
+        $this->drain(DispatchOutboxEvent::class);
+        [$stalled] = $this->takeQueued(DeliverWebhook::class);
+
+        // Worker A sends and stalls past its lease before the answer arrives. Meanwhile the
+        // relay dispatches worker B, which delivers (200). Then A's answer comes back: 503.
+        $this->answers = [200, 503];
+        $this->duringRequest = function (): void {
+            $this->travel(10)->minutes();
+            $this->relay();
+            $this->drain(DeliverWebhook::class);
+        };
+
+        $this->app->call([$stalled, 'handle']);
+
+        $delivery = WebhookDelivery::query()->sole();
+        $this->assertSame(DeliveryState::Succeeded, $delivery->state);
+        $this->assertSame(200, $delivery->response_status);
+        $this->assertSame(0, $endpoint->refresh()->consecutive_failures);
+        Http::assertSentCount(2);
         $this->assertNothingStranded();
     }
 
