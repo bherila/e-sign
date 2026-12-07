@@ -281,7 +281,7 @@ advanced or qualified claim.
 - `EvidenceExporter::bundle()` writes a ZIP containing the original upload, the reviewed
   revision, the executed PDF, the evidence JSON, the completion report, the seal certificate
   chain, the validation report, and a `manifest.json` listing every file with its SHA-256 and
-  what that digest covers.
+  what that digest covers, and `manifest.json.p7s`, the manifest's signature (below).
 - The bundled `seal-certificate.pem` is the certificate the executed PDF was sealed under,
   resolved by the artifact's recorded `seal_key_id` through `SealCertificateDirectory` and
   included only when it hashes to the recorded `seal_certificate_sha256` — never the active
@@ -291,11 +291,54 @@ advanced or qualified claim.
   `seal-certificate-unavailable.txt` naming the key id, fingerprint and reason, the manifest
   records `seal_certificate_included: false` and repeats the reason in `notes`.
 
-The manifest is **not** signed, on purpose: signing an inventory of its own evidence with the
-same key adds no independent assurance. The seal that matters is inside the executed PDF.
-
 Neither has a route. The HTTP surfaces own their own authorization and call these once a policy
 has run.
+
+### The export manifest is sealed
+
+Without a signature, anyone holding the ZIP could edit a member, re-list its digest in
+`manifest.json`, and the export would still agree with itself. So `manifest.json.p7s` is a
+detached CMS (PKCS #7) `SignedData`, DER, over the exact bytes of `manifest.json` as they sit in
+the archive (`ManifestSealer`). The signature carries the signing certificate and any configured
+chain. It cannot be listed in the manifest it signs, so it is the one member `files` does not
+name.
+
+- **Which key.** The seal key active **at export time**, read through the same `SealMaterial`
+  gate and `esign.seal` configuration the PDF sealer uses, not the key that sealed the executed
+  PDF. An export is written now, and after a rotation the retired key's private half may be
+  gone (only its certificate is kept, for verification). The manifest therefore names two keys:
+  `seal_key_id` / `seal_certificate_sha256` for the PDF seal, as the artifact recorded them,
+  and `manifest_seal.seal_key_id` / `manifest_seal.certificate_sha256` /
+  `manifest_seal.certificate_subject` for the manifest signature. The signature covers both.
+- **How.** `openssl_cms_sign()` with `OPENSSL_CMS_DETACHED | OPENSSL_CMS_BINARY`, from the same
+  PEM key and certificate the PDF seal uses. No second key exists. tc-lib-pdf, which builds the
+  PDF seal, signs a PDF byte range and cannot sign arbitrary bytes. The message digest is
+  OpenSSL's default (SHA-256), whatever `ESIGN_SEAL_DIGEST_ALGORITHM` says. The private key is
+  passed to OpenSSL in memory and never written to disk. The signature is read back and verified
+  against the configured certificate before the export is finished.
+- **With no usable seal key.** This covers a development or test deployment with no seal
+  configured, and a production key that has expired or no longer matches its certificate. The
+  PDF seal refuses that material and never skips silently. The export cannot refuse the same
+  way, because it is how parties get intact evidence back, so it is still written and says what
+  happened: `manifest_seal` is `{"sealed": false, "reason": ...}`, one entry in `notes` starts
+  "This manifest is NOT sealed" and gives the reason, and there is no `.p7s`. The reason is the seal material's
+  own refusal and never names a filesystem path. Once a key *is* usable, failing to sign fails
+  the export: a manifest that already names its signer is never shipped without the signature.
+
+What it establishes, and what it does not: the manifest, and through its digests every file it
+lists, has not changed since export unless someone with the service seal key changed it. It is
+still **the service vouching for itself**. The same service wrote the evidence, the manifest and
+the signature, and could have written and signed a different, equally consistent set. A sealed
+manifest is not an independent witness, and a party who does not trust the service's copy of
+the evidence has no more reason to trust its signature over its own list of it.
+
+### Copy recipients stay in the export, on purpose
+
+`field_schema.canonical_json` in `evidence.json` carries every recipient as prepared, copy
+recipients included, with their names and email addresses. This is deliberate. The export goes
+to the sender and the parties, who already see who was copied. And every acceptance binds
+`field_schema_sha256`, which is SHA-256 over exactly that canonical JSON, so removing or masking
+the copy recipients would mean the field-schema digest could no longer be recomputed from the ZIP.
 
 ## Verifying an export offline
 
@@ -308,19 +351,48 @@ php scripts/verify-evidence.php evidence-export.zip          # or the directory 
 php scripts/verify-evidence.php evidence-export.zip --json   # machine-readable, with each recomputed digest
 ```
 
-The script is plain PHP (the `zip` extension for an archive; none for a directory), loads no
-Composer autoloader, and boots no application. It reproduces the application's canonical encoding
+The script is plain PHP (the `zip` extension for an archive, none for a directory, and the
+`openssl` extension for the manifest signature), loads no Composer autoloader, and boots no
+application. It reproduces the application's canonical encoding
 (`CanonicalValue`: `json_encode` with `JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE`), and
 `OfflineEvidenceVerifierTest` runs it as a separate process against bundles the real exporter wrote
-and holds it to the digests the application computed. Each check prints `PASS`, `FAIL`, or
-`NOT-RECOMPUTABLE` with its reason; the exit code is 0 when nothing failed, 1 for unreadable
-input, 2 when any check failed.
+and holds it to the digests the application computed. Each check prints `PASS`, `FAIL`,
+`NOT-RECOMPUTABLE` or `NOT-SEALED` with its reason; the exit code is 0 when nothing failed, 1 for
+unreadable input, 2 when any check failed.
+
+### The manifest seal check
+
+`manifest-seal` checks the detached signature in `manifest.json.p7s` over the bytes of
+`manifest.json` exactly as found in the export, then checks that the certificate that signed it
+has the SHA-256 the manifest records in `manifest_seal.certificate_sha256`. The same check can be
+made with stock OpenSSL:
+
+```bash
+openssl cms -verify -binary -inform DER -in manifest.json.p7s -content manifest.json -noverify \
+  -signer signer.pem -out /dev/null
+openssl x509 -in signer.pem -noout -fingerprint -sha256   # compare with manifest_seal.certificate_sha256 (colons aside)
+```
+
+| Result | When |
+|---|---|
+| `PASS` | the signature verifies and its signer is the recorded certificate |
+| `FAIL` | the signature does not verify (the manifest was edited, including to re-list an edited member), or it was made by a different certificate, or the manifest says it is sealed and the `.p7s` is missing, or a `.p7s` sits beside a manifest that does not record a seal |
+| `NOT-SEALED` | no `.p7s` and the manifest says it is unsealed (with the reason it gives), or the export predates manifest sealing. Not a failure, and not reassurance: nothing then detects a consistent rewrite |
+| `NOT-RECOMPUTABLE` | the PHP running the script has no `openssl` extension |
+
+What it does **not** establish: trust in the signing certificate. Like the rest of the script, it
+does not build a path to any root, and it does not validate the PDF seal either. The chain the
+service configured is inside the `.p7s` for a relying party who wants to judge it against their
+own anchors. A `NOT-SEALED` result is also what an export looks like after someone deletes the
+`.p7s` and edits `manifest_seal` to match, so a reader who received an export from a deployment
+that seals should expect `PASS`.
 
 ### What it recomputes
 
 | Check | From |
 |---|---|
-| `file:<name>` | each member's SHA-256 and size against `manifest.json`; a member the manifest does not list fails |
+| `file:<name>` | each member's SHA-256 and size against `manifest.json`; a member the manifest does not list fails (except `manifest.json.p7s`, which the next check accounts for) |
+| `manifest-seal` | the detached CMS signature in `manifest.json.p7s` over the manifest's bytes, and its signer against `manifest_seal.certificate_sha256` ([above](#the-manifest-seal-check)) |
 | `artifact:<kind>` | each published artifact digest in `evidence.json` against the file in the export |
 | `seal-certificate` | the DER SHA-256 of the bundled leaf certificate against `seal.certificate_sha256` (and the manifest agrees) |
 | `document_sha256` | `reviewed-revision.pdf`; for a set, each `document-<n>-reviewed-revision.pdf` and then the `esign.document_set.v1` digest over them |
@@ -335,7 +407,8 @@ input, 2 when any check failed.
 What v2 adds to the file is chosen to be non-secret. `field_schema.canonical_json` is the form the
 sender prepared, and because the digest is over all of it, it carries the recipients as prepared —
 names, email addresses and roles, copy recipients included — beside the field definitions; the
-attestation chain already names every party who accepted. `material_values.canonical_json` is the
+attestation chain already names every party who accepted (why copy recipients stay is
+[above](#copy-recipients-stay-in-the-export-on-purpose)). `material_values.canonical_json` is the
 shared agreement content (text, ticked boxes, the agreement date), all of which is drawn on the
 executed PDF. Session references and client evidence appear only as SHA-256 digests.
 
@@ -376,10 +449,12 @@ spans the change links normally: the first v2 acceptance's `prev` is the last v1
 
 ### What a clean run does and does not mean
 
-It means the export is internally consistent and has not been altered since it was written by
-anything that did not also recompute every digest in it. It does **not** make the attestation
-chain an independent witness: the service wrote the chain, the evidence and the manifest, and it
-could have written a different, equally consistent set. The same limitation is in every evidence
+It means the export is internally consistent. With `manifest-seal` passing, it also means the
+export has not been altered since it was signed by anyone without the service seal key; without
+it (`NOT-SEALED`), only that nothing altered it without also recomputing every digest in it. It
+does **not** make the attestation chain an independent witness: the service wrote the chain, the
+evidence and the manifest, signed the manifest with its own key, and could have written and signed
+a different, equally consistent set. The same limitation is in every evidence
 file. Off-host checkpoints and signer copies are what would make it one.
 
 It also does not validate the seal. Validate `executed-agreement.pdf` with a PDF signature
@@ -389,7 +464,9 @@ validator (the `scripts/validate-seal.sh` approach, with the relying party's own
 
 The executed PDF is sealed before `evidence.json` is written, and `evidence.json` names the
 executed PDF by digest, so the evidence points at the seal but the seal does not point back at the
-evidence — and the export manifest, written at export time, is bound to nothing. The completion
+evidence. The export manifest is signed at export time, which binds the evidence file's bytes to
+the manifest, but that signature is made later and by whatever key is active then, so it does
+not bind the evidence into the PDF seal either. The completion
 page sealed into the agreement prints the document, schema and material digests and every
 attestation SHA-256, so a reader can compare them with the export by eye; the verifier reports
 `seal-binding` as `NOT-RECOMPUTABLE` with that note. Binding them cryptographically is follow-up

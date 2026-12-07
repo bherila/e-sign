@@ -10,6 +10,8 @@ use App\Domain\Evidence\Finalization\Artifacts\ArtifactStore;
 use App\Domain\Evidence\Finalization\Exceptions\FinalizationException;
 use App\Domain\Evidence\Sealing\Exceptions\SealingException;
 use App\Domain\Evidence\Sealing\Exceptions\SealKeyUnknownException;
+use App\Domain\Evidence\Sealing\ManifestSealer;
+use App\Domain\Evidence\Sealing\SealCertificate;
 use App\Domain\Evidence\Sealing\SealCertificateDirectory;
 use App\Domain\Preparation\Documents\DocumentBlobStore;
 use App\Domain\Preparation\Documents\Models\DocumentRevision;
@@ -30,13 +32,31 @@ use ZipArchive;
  * export is useful at all: a zip of seven files with no statement of which digest belongs to
  * which object is a pile of bytes, not evidence.
  *
- * ## Deliberate limits
+ * ## The manifest is sealed
  *
- * The manifest is **not** signed. docs/HANDOFF.md allows for "a separately signed export
- * manifest" as a possibility, and signing one with the same seal key would add no independent
- * assurance — a party who does not trust the application's copy of the evidence has no reason
- * to trust the application's signature over its own list of it. The executed PDF inside the
- * archive carries the seal that matters, and the manifest says so.
+ * `manifest.json.p7s` is a detached CMS signature by the service seal over the exact bytes of
+ * `manifest.json` ({@see ManifestSealer}). Without it anyone holding the archive could edit a
+ * member and re-list its digest, and the manifest would agree. With it, that rewrite needs the
+ * seal key.
+ *
+ * The key is the one active **at export time**, not the one that sealed the executed PDF: an
+ * export is written now, and after a rotation the retired key's private half may be gone. The
+ * manifest names both — `seal_key_id`/`seal_certificate_sha256` for the PDF seal, and
+ * `manifest_seal.seal_key_id`/`manifest_seal.certificate_sha256` for the manifest signature —
+ * and the signature covers those names too. The signature file cannot be listed in the manifest
+ * it signs, so it is the one member `files` does not name.
+ *
+ * It is still the service vouching for itself. A party who does not trust the service's copy of
+ * the evidence has no more reason to trust its signature over its own list of it; what the seal
+ * adds is that the export cannot be altered after it left the service without the key.
+ *
+ * When no usable seal key is configured at export time (a development or test deployment, or a
+ * production key that has expired), the export is still written — it is how parties get their
+ * evidence back, and the evidence is intact — but it says so: `manifest_seal.sealed` is false,
+ * `manifest_seal.reason` and `notes` say why, and there is no `.p7s`. That mirrors the PDF seal,
+ * which refuses the same material for the same typed reasons and never skips silently. Once a
+ * key *is* usable, a failure to sign is the export's failure: a manifest that already names its
+ * signer is never shipped without the signature.
  *
  * ## Which certificate is bundled
  *
@@ -67,7 +87,10 @@ final readonly class EvidenceExporter
 {
     public const MANIFEST = 'manifest.json';
 
-    public const MANIFEST_VERSION = 1;
+    public const MANIFEST_VERSION = 2;
+
+    /** The detached CMS signature over the exact bytes of {@see self::MANIFEST}. */
+    public const MANIFEST_SIGNATURE = 'manifest.json.p7s';
 
     /** The file an export carries in place of the certificate when it cannot be bundled. */
     public const CERTIFICATE_UNAVAILABLE = 'seal-certificate-unavailable.txt';
@@ -76,6 +99,7 @@ final readonly class EvidenceExporter
         private ArtifactStore $store,
         private DocumentBlobStore $documents,
         private SealCertificateDirectory $certificates,
+        private ManifestSealer $manifestSealer,
     ) {}
 
     /**
@@ -244,30 +268,65 @@ final readonly class EvidenceExporter
                 ];
             }
 
-            $zip->addFromString(self::MANIFEST, CanonicalValue::encode([
+            $signer = $this->manifestSigner();
+            $signingCertificate = $signer['certificate'];
+
+            $manifest = CanonicalValue::encode([
                 'manifest_version' => self::MANIFEST_VERSION,
-                'encoding' => 'esign.export-manifest.v1',
+                'encoding' => 'esign.export-manifest.v2',
                 'envelope' => $envelope->public_id,
                 'title' => $envelope->title,
                 'exported_at' => CarbonImmutable::now()->utc()->toIso8601ZuluString(),
                 'assurance_level_reached' => $executed?->assurance_level_reached?->value,
+                // The key that sealed the executed PDF, as the artifact recorded it.
                 'seal_key_id' => $executed?->seal_key_id ?? '',
                 'seal_certificate_sha256' => $executed?->seal_certificate_sha256 ?? '',
                 'seal_certificate_included' => $certificateNotice === null,
+                // The key that signs this manifest: the one active at export time.
+                'manifest_seal' => $signingCertificate === null
+                    ? ['sealed' => false, 'reason' => $signer['reason']]
+                    : [
+                        'sealed' => true,
+                        'signature_file' => self::MANIFEST_SIGNATURE,
+                        'format' => 'CMS (PKCS #7) SignedData, detached, DER, over the exact bytes of '.self::MANIFEST,
+                        'seal_key_id' => $signingCertificate->keyId,
+                        'certificate_sha256' => $signingCertificate->fingerprint,
+                        'certificate_subject' => $signingCertificate->subject,
+                    ],
                 'files' => $entries,
                 'notes' => [
                     ...($certificateNotice === null ? [] : [$certificateNotice]),
                     'Every digest above is SHA-256 over the complete bytes of the named file, computed '
                         .'outside that file.',
-                    'This manifest is not signed. The seal that matters is the one inside '
-                        .$this->memberName(ArtifactKind::ExecutedPdf).'; a signature by the same service '
-                        .'over its own inventory would add no independent assurance.',
+                    $signingCertificate === null
+                        ? 'This manifest is NOT sealed: '.$signer['reason'].' Nothing in this export detects a '
+                            .'consistent rewrite of this manifest and the files it lists. The seal inside '
+                            .$this->memberName(ArtifactKind::ExecutedPdf).' is unaffected.'
+                        : self::MANIFEST_SIGNATURE.' is a detached CMS signature over the exact bytes of this '
+                            .'manifest, made at export time by the service seal key named in manifest_seal. That key '
+                            .'can differ from the one that sealed '.$this->memberName(ArtifactKind::ExecutedPdf)
+                            .' (seal_key_id above) when the seal has been rotated since. The signing certificate and '
+                            .'any chain are inside the signature. It shows that this manifest, and through its '
+                            .'digests every file it lists, has not changed since export by anyone without the seal '
+                            .'key. It is the service vouching for its own inventory, not an independent witness.',
                     'The completion report is a report, not an X.509 certificate.',
                     'scripts/verify-evidence.php in the e-sign source tree recomputes, from this archive alone, '
-                        .'every digest whose inputs it carries and names the ones that need records only the service '
-                        .'holds. A clean result shows the files are consistent; it is not an independent witness.',
+                        .'every digest whose inputs it carries, checks the manifest signature, and names the digests '
+                        .'that need records only the service holds. A clean result shows the files are consistent; '
+                        .'it is not an independent witness.',
                 ],
-            ]));
+            ]);
+
+            $zip->addFromString(self::MANIFEST, $manifest);
+
+            if ($signingCertificate !== null) {
+                // Signed once the bytes are final, over exactly the bytes the archive holds. A
+                // failure here fails the export: the manifest already names its signer.
+                $zip->addFromString(
+                    self::MANIFEST_SIGNATURE,
+                    $this->manifestSealer->sign($manifest, $signingCertificate->fingerprint),
+                );
+            }
         } catch (Throwable $exception) {
             // Nothing pending is written: the archive is abandoned, not finished.
             $zip->unchangeAll();
@@ -291,6 +350,29 @@ final readonly class EvidenceExporter
         }
 
         return $path;
+    }
+
+    /**
+     * The seal certificate the manifest will be signed under, or why it will not be signed.
+     *
+     * Every {@see SealingException} the seal material can raise (none configured, unreadable,
+     * expired, a key that does not match its certificate) is the refusal the PDF seal would
+     * make for the same material. Here it becomes a plain statement in the export rather than
+     * a missing file. The messages never name a filesystem path.
+     *
+     * @return array{certificate: SealCertificate, reason: null}|array{certificate: null, reason: string}
+     */
+    private function manifestSigner(): array
+    {
+        try {
+            return ['certificate' => $this->manifestSealer->identity(), 'reason' => null];
+        } catch (SealingException $exception) {
+            return [
+                'certificate' => null,
+                'reason' => 'no usable service seal key was configured on this deployment when it was exported ('
+                    .rtrim($exception->getMessage(), '.').').',
+            ];
+        }
     }
 
     /**
