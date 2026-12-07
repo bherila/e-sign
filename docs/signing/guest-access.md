@@ -37,7 +37,8 @@ mail                GET /sign/{envelope}/{token}            landing page. reads 
                     consumes the invitation, writes a signing_sessions row,
                     sets the esign_signing cookie, 303 ▶
                               │
-                              ▼
+                              ▼        GET /sign/{envelope}/{token} again, spent, from the
+                                       browser holding the session it started: 303 ▶ here
                     GET  /sign/{envelope}/session           the document, the fields, the consent
                     GET  /sign/{envelope}/session/document  the review revision's bytes
                     POST /sign/{envelope}/session/values    saves values. signs nothing.
@@ -69,7 +70,8 @@ challenge, and the outbox are byte-identical afterwards. A separate test pins th
 route names, so adding a fifth forces somebody to come back here.
 
 The one thing a GET does change is a live session's `expires_at`, which slides on each
-authorized request. That is a deliberate exception and is called out in the test: it changes
+authorized request to the session pages. (The landing GET that sends a spent link back to its
+session, below, does not slide it.) That is a deliberate exception and is called out in the test: it changes
 when a browser tab stops working and nothing about the agreement. The alternative — a fixed
 window — logs out the person reading a forty-page contract carefully, who is the last person
 this product should interrupt.
@@ -140,10 +142,58 @@ screenshots and support tickets, and holding it proves nothing.
 | Landing page or Continue, token does not resolve (unknown, spent, revoked, expired) | no |
 | Landing page or Continue, token resolves but the recipient cannot act now | yes |
 | Rate limited on Continue before the token was looked up | no |
+| Landing page, token spent, and the browser holds the live session it started | no page: a 303 to that session |
 
 The pages themselves are the same wording either way; only the title line, and the `<title>`
 element that would otherwise repeat it, differ. `tests/Feature/Signing/RefusalDisclosureTest.php`
 checks the HTML and the view data for each case.
+
+
+### Coming back through the mail link
+
+Continue spends the invitation, so a signer who closes the tab and clicks the link in their mail
+again presents a consumed token. When the browser they click it in is the one that pressed
+Continue, `SigningLandingController::show()` sends them back to their session with a `303` to
+`signing.session.show` instead of refusing. All of these must hold, or the outcome is the same
+refusal as before, on the same page:
+
+- the invitation is **consumed** and nothing else: not revoked, and not past its own
+  `expires_at` (`InvitationIssuer::findSpent()`). A revoked link was withdrawn by somebody,
+  and an expired one has outlived what the sender granted; neither leads anywhere, live
+  session or not;
+- the request carries the `esign_signing` cookie, and it names a session that has not ended or
+  expired (`SigningSessionManager::resumableFrom()`);
+- that session covers the invitation's envelope **and** its recipient, and
+  `signing_sessions.invitation_id` is this invitation. A session started from a newer link, or
+  through the compatibility resolver, is not reached through an older link.
+
+No cookie, an ended or expired session, another envelope's session, another recipient's, or one
+from another link: each gets the refusal page, byte-identical to an unknown token's, with no
+title. The redirect itself names nothing either.
+
+It adds no access. The session page is opened by that cookie alone; the redirect only saves the
+signer from knowing its address. It is a read: nothing is consumed, no session is started, the
+session's `expires_at` and `last_seen_at` are **not** slid (that happens only on the session
+pages), no cookie is set, no mail is sent, and nothing is audited. A mail scanner holds no
+signing cookie and gets the refusal. `tests/Feature/Signing/GuestLinkResumeTest.php` covers
+each case, and `HarmlessGetTest` fetches the spent link with its session twice.
+
+**Not built: mailbox re-verification from a spent link.** The review that asked for the
+resume also suggested offering a spent link with no matching session a way to verify the
+mailbox again and carry on. The two flows that exist today do not fit that page without
+saying more than it does now:
+
+- the sender's resend (`InvitationIssuer::reissue()`), which is what the refusal page already
+  tells the signer to ask for;
+- the compatibility resolver at `/signing/{recipient}`, which does verify the mailbox, but is
+  addressed by the recipient's public id. Linking to it from the refusal page would put that
+  id on the page and make a spent token's refusal differ from an unknown token's, which is the
+  oracle the uniform page exists to avoid.
+
+A safe version needs its own flow: a POST from the refusal page that, whatever the token was,
+answers with the same neutral page and mails a code only when the token is a spent, unrevoked,
+unexpired invitation of an active recipient, bound to the asking browser like the session-start
+code. That is follow-up work, not part of this change.
 
 
 ## Mailbox codes

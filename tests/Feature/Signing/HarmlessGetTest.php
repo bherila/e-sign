@@ -84,6 +84,9 @@ class HarmlessGetTest extends TestCase
 
         $urls = [
             $landing,
+            // The spent link, followed from the browser holding the session it started:
+            // a redirect back into that session, and nothing else.
+            GuestSigningScenario::landingUrl($sessionIssued),
             GuestSigningScenario::sessionUrl($scenario->envelope),
             GuestSigningScenario::sessionUrl($scenario->envelope, '/document'),
             GuestSigningScenario::sessionUrl($scenario->envelope, '/document/1'),
