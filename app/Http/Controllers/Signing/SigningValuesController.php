@@ -20,6 +20,11 @@ use Illuminate\Http\JsonResponse;
 /**
  * POST /sign/{envelope}/session/values — the signer saves what they have filled in.
  *
+ * A save carries `values` (field id => value) and may carry `clear` (field ids whose saved
+ * value is removed, for a box the signer emptied). `field_ids` in the response lists both, so
+ * the page can mark each acknowledged; a clear of a required field is refused with
+ * `422 field_required`.
+ *
  * Nothing here signs anything. It writes field values, and the response hands back the two
  * numbers the acceptance will have to quote: the envelope's new version and the material
  * digest as it now stands. That is exactly what `ValueSubmissionResult` exists to return,
@@ -79,7 +84,12 @@ class SigningValuesController extends Controller
         }
 
         try {
-            $result = $this->machine->submitValues($context->recipient, $values, reviewed: $request->reviewed());
+            $result = $this->machine->submitValues(
+                $context->recipient,
+                $values,
+                reviewed: $request->reviewed(),
+                clear: $request->clear(),
+            );
         } catch (StaleReview $stale) {
             // The page is showing terms the envelope no longer holds. Nothing was written, and
             // no review is returned: handing back the current digest is exactly what would let

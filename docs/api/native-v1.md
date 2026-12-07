@@ -207,6 +207,7 @@ human reading a log, and `details` appears only when there is something structur
 | `too_many_requests` | 429 | Too many **failed** authentications from this client address in the last minute; `Retry-After` says how long |
 | `unsupported` | 501 | Declared here and not implemented in this build — never a successful no-op |
 | `document_unavailable` | 503 | A document could not be read because of a failure on the service side — for example while resolving anchors at send. Nothing about the request needs to change, nothing changed, and `details.retryable` is `true` |
+| `identity_provider_unavailable` | 503 | OAuth (agent) callers only, while provider identity enforcement is on: the identity provider could not confirm the person is still active. Nothing ran and the token is not revoked; `details.retryable` is `true` and `Retry-After` says when to try again ([provider-identity.md](../operations/provider-identity.md)) |
 | `internal_error` | 500 | Something unanticipated; the detail is in the server's log, not in your body |
 
 A `409` is never retried into success by the same request. A `422` usually is, after you fix

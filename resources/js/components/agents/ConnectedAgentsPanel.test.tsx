@@ -1,7 +1,11 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import type { AgentPermissions } from './agentPermissions';
-import ConnectedAgentsPanel, { type AgentConnectionRow, type ConnectedAgentsState } from './ConnectedAgentsPanel';
+import ConnectedAgentsPanel, {
+  type AgentConnectionRow,
+  type ConnectedAgentsState,
+  DOWNLOAD_LINK_NOTE,
+} from './ConnectedAgentsPanel';
 
 /**
  * The page offers what the viewer may do and shows what the server answered: a disconnect or a
@@ -15,8 +19,7 @@ function connection(isYou = false): AgentConnectionRow {
     client: { id: 'client-1', name: 'Synthetic chat client' },
     person: { name: 'Example Sender', isYou },
     role: 'Sender',
-    resource: 'mcp',
-    scopes: ['mcp:use', 'envelopes:read'],
+    grants: [{ resource: 'mcp', scopes: ['mcp:use', 'envelopes:read'], scopesRecorded: true }],
     createdAt: '2026-06-15T12:00:00+00:00',
     lastUsedAt: null,
     disconnectUrl: '/workspaces/ws/agents/connections/conn-1',
@@ -76,11 +79,50 @@ describe('ConnectedAgentsPanel', () => {
     render(<ConnectedAgentsPanel initial={state()} />);
 
     expect(screen.getByText('Synthetic chat client')).toBeTruthy();
-    expect(screen.getByText('MCP endpoint', { selector: 'td' })).toBeTruthy();
+    expect(screen.getByText('MCP endpoint', { selector: 'li > span' })).toBeTruthy();
     expect(screen.getByText('Reporting agent')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Revoke Reporting agent' })).toBeTruthy();
     expect(screen.getByRole('link', { name: 'MCP access is in Settings' })).toBeTruthy();
     expect(screen.getByRole('link', { name: 'members page' }).getAttribute('href')).toBe('/workspaces/ws/members');
+  });
+
+  it('shows every grant a connection still holds, not only the latest', () => {
+    render(
+      <ConnectedAgentsPanel
+        initial={state({
+          connections: [
+            {
+              ...connection(),
+              grants: [
+                { resource: 'mcp', scopes: ['envelopes:read', 'mcp:use'], scopesRecorded: true },
+                { resource: 'rest', scopes: ['envelopes:read', 'envelopes:write'], scopesRecorded: false },
+              ],
+            },
+          ],
+        })}
+      />,
+    );
+
+    expect(screen.getByText('MCP endpoint', { selector: 'li > span' })).toBeTruthy();
+    expect(screen.getByText('REST API', { selector: 'li > span' })).toBeTruthy();
+    expect(screen.getByText('envelopes:write')).toBeTruthy();
+    expect(screen.getAllByText('Not recorded: shown as the most this API allows their role.')).toHaveLength(1);
+  });
+
+  it('says before a disconnect that download links already given outlive it', () => {
+    const confirm = jest.fn(() => false);
+    window.confirm = confirm;
+
+    render(<ConnectedAgentsPanel initial={state()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Disconnect Synthetic chat client for Example Sender' }));
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    const message = String((confirm.mock.calls[0] as unknown[])[0]);
+    expect(message).toContain('ends at once');
+    expect(message).toContain(DOWNLOAD_LINK_NOTE);
+    expect(message).toMatch(/download links/i);
+    expect(message).toContain('up to 15 minutes');
+    expect(fetchMock()).not.toHaveBeenCalled();
   });
 
   it('offers a member only their own connections and no credentials', () => {

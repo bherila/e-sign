@@ -273,7 +273,18 @@ final readonly class EnvelopeStateMachine
      * carries into its acceptance: answering a stale page with them would let it adopt a
      * review of text it never displayed. The guest signing page always passes it.
      *
+     * `$clear` lists fields whose stored value is removed: the explicit form of "I emptied this
+     * box", because `null` is not a value ({@see FieldValueValidator}). A clear is held to every
+     * rule a value is — the field is the recipient's own, writable, not frozen, and the review
+     * is current — and to one more: a required field cannot be cleared, because the box would
+     * be empty and the acceptance would refuse it; saying so here is saying it where the signer
+     * can still do something about it. Removing a value is a change like writing one, so it
+     * advances the version and, for a material field, the digest (which omits absent fields,
+     * so a cleared field and a never-filled one hash alike). Clearing a field that holds
+     * nothing changes nothing and does not advance the version.
+     *
      * @param  array<string, mixed>  $values  Schema field id => value.
+     * @param  list<string>  $clear  Schema field ids whose stored value is removed.
      *
      * @throws IllegalTransition|RecipientNotEligible|FieldSubmissionRejected|StaleEnvelope|StaleReview
      */
@@ -282,13 +293,14 @@ final readonly class EnvelopeStateMachine
         array $values,
         ?int $expectedEnvelopeVersion = null,
         ?ReviewedContent $reviewed = null,
+        array $clear = [],
     ): ValueSubmissionResult {
         $envelope = $recipient->envelope()->firstOrFail();
 
         return $this->withLockedEnvelope(
             $envelope,
             $expectedEnvelopeVersion,
-            function (Envelope $locked) use ($recipient, $values, $reviewed): ValueSubmissionResult {
+            function (Envelope $locked) use ($recipient, $values, $reviewed, $clear): ValueSubmissionResult {
                 $this->assertLegal('submit_values', $locked);
                 $lockedRecipient = $this->lockRecipient($recipient);
 
@@ -316,12 +328,36 @@ final readonly class EnvelopeStateMachine
                     $written[] = $field->id;
                 }
 
-                // A submission that wrote something advances the envelope: the version bump
+                $acknowledged = $written;
+                $removed = [];
+
+                foreach (array_values(array_unique(array_map('strval', $clear))) as $fieldId) {
+                    if (array_key_exists($fieldId, $values)) {
+                        throw FieldSubmissionRejected::invalidValue(
+                            $fieldId,
+                            'a field cannot be given a value and cleared in the same submission.',
+                        );
+                    }
+
+                    $field = $this->assertRecipientMaySubmit($locked, $lockedRecipient, $fieldId);
+
+                    if ($field->required) {
+                        throw FieldSubmissionRejected::required($fieldId);
+                    }
+
+                    if ($this->removeValue($locked, $field)) {
+                        $removed[] = $field->id;
+                    }
+
+                    $acknowledged[] = $field->id;
+                }
+
+                // A submission that changed something advances the envelope: the version bump
                 // is what makes an earlier review stale, and `sent` stops being accurate the
-                // moment somebody acts. A submission that wrote nothing is not a transition,
-                // and bumping the version for it would invalidate everybody else's review
-                // for no reason.
-                if ($written !== []) {
+                // moment somebody acts. A submission that changed nothing (including a clear
+                // of a field that held nothing) is not a transition, and bumping the version
+                // for it would invalidate everybody else's review for no reason.
+                if ($written !== [] || $removed !== []) {
                     $changes = [];
 
                     if ($locked->state === EnvelopeState::Sent) {
@@ -335,9 +371,10 @@ final readonly class EnvelopeStateMachine
 
                 return new ValueSubmissionResult(
                     $locked,
-                    $written,
+                    $acknowledged,
                     MaterialValues::forEnvelope($locked),
                     $locked->version,
+                    $removed,
                 );
             },
         );
@@ -1704,6 +1741,21 @@ final readonly class EnvelopeStateMachine
                 'set_by' => $source->value,
             ],
         );
+    }
+
+    /**
+     * Remove a field's stored value. Whether there was one to remove.
+     *
+     * The row goes rather than being overwritten with `null`: the material digest and the
+     * required-field check both treat an absent field as "not filled in", and a row holding
+     * nothing would be a second spelling of that fact for every reader to get right.
+     */
+    private function removeValue(Envelope $locked, FieldDefinition $field): bool
+    {
+        return EnvelopeFieldValue::query()
+            ->where('envelope_id', $locked->getKey())
+            ->where('schema_field_id', $field->id)
+            ->delete() > 0;
     }
 
     /**

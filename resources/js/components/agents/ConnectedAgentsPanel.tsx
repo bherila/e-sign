@@ -10,13 +10,23 @@ import { RequestError, requestJson } from '@/lib/requestJson';
 
 import type { AgentPermissions } from './agentPermissions';
 
+/**
+ * What a connection may do now on one protected resource: the scopes every live token it holds
+ * there carries, cut down to its person's role. `scopesRecorded` is false when a token's scopes
+ * are no longer stored, and the scopes shown are then the most that resource allows.
+ */
+export interface AgentGrantRow {
+  resource: string | null;
+  scopes: string[];
+  scopesRecorded: boolean;
+}
+
 export interface AgentConnectionRow {
   id: string;
   client: { id: string; name: string };
   person: { name: string; isYou: boolean };
   role: string | null;
-  resource: string | null;
-  scopes: string[];
+  grants: AgentGrantRow[];
   createdAt: string;
   lastUsedAt: string | null;
   disconnectUrl: string | null;
@@ -69,6 +79,13 @@ function resourceLabel(resource: string | null): string {
   }
 }
 
+/**
+ * Said before every disconnect and revoke: removing a credential ends its API access at once, but
+ * a download link it was already given is a capability of its own, valid until it expires.
+ */
+export const DOWNLOAD_LINK_NOTE =
+  'Download links it was already given are not ended: each keeps working until it expires, up to 15 minutes after it was issued.';
+
 function Scopes({ scopes }: { scopes: string[] }) {
   if (scopes.length === 0) {
     return <span className='text-muted-foreground text-sm'>None</span>;
@@ -99,6 +116,23 @@ interface MyPermissionProps {
  * as far as the ceiling an owner or administrator set. Above a ceiling that is off there is
  * nothing to choose, so the box is off and says why.
  */
+/** Each protected resource a connection's live tokens reach, with what it may do there. */
+function Grants({ grants }: { grants: AgentGrantRow[] }) {
+  return (
+    <ul className='flex flex-col gap-2'>
+      {grants.map((grant) => (
+        <li key={grant.resource ?? ''} className='flex flex-col gap-1'>
+          <span className='text-sm'>{resourceLabel(grant.resource)}</span>
+          <Scopes scopes={grant.scopes} />
+          {grant.scopesRecorded ? null : (
+            <span className='text-muted-foreground text-xs'>Not recorded: shown as the most this API allows their role.</span>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function MyPermission({ label, hint, ceiling, choice, disabled, onChange }: MyPermissionProps) {
   const hintId = useId();
 
@@ -160,7 +194,7 @@ export default function ConnectedAgentsPanel({ initial }: ConnectedAgentsPanelPr
 
     if (
       !window.confirm(
-        `Disconnect ${whose} ${connection.client.name} from ${state.workspace.name}? It stops working at its next request; connecting it again needs consent again.`,
+        `Disconnect ${whose} ${connection.client.name} from ${state.workspace.name}? Its access to the API and the MCP endpoint ends at once, and it cannot renew it; connecting it again needs consent again. ${DOWNLOAD_LINK_NOTE}`,
       )
     ) {
       return;
@@ -172,7 +206,7 @@ export default function ConnectedAgentsPanel({ initial }: ConnectedAgentsPanelPr
   function revoke(credential: AgentCredentialRow): void {
     if (
       !window.confirm(
-        `Revoke the credential "${credential.label}" (${credential.prefix})? It stops working everywhere at once, the REST API included, and cannot be restored; an operator issues a new one.`,
+        `Revoke the credential "${credential.label}" (${credential.prefix})? It stops working everywhere at once, the REST API included, and cannot be restored; an operator issues a new one. ${DOWNLOAD_LINK_NOTE}`,
       )
     ) {
       return;
@@ -297,8 +331,8 @@ export default function ConnectedAgentsPanel({ initial }: ConnectedAgentsPanelPr
           {state.viewer.managesAgents ? 'OAuth connections' : 'Your connections'}
         </h2>
         <p className='text-muted-foreground text-sm mb-3'>
-          Each connection acts as its person, and never does more than their role here allows: the scopes shown are
-          what it may do now.
+          Each connection acts as its person, and never does more than their role here allows. Its access is every
+          grant it still holds, for each API it reaches: the scopes shown are what it may do now, whichever it last used.
         </p>
         {state.connections.length === 0 ? (
           <p className='text-muted-foreground text-sm'>
@@ -312,8 +346,7 @@ export default function ConnectedAgentsPanel({ initial }: ConnectedAgentsPanelPr
               <TableRow>
                 <TableHead>Agent</TableHead>
                 <TableHead>Person</TableHead>
-                <TableHead>Reaches</TableHead>
-                <TableHead>Scopes</TableHead>
+                <TableHead>Access now</TableHead>
                 <TableHead>Connected</TableHead>
                 <TableHead>Last used</TableHead>
                 <TableHead>
@@ -331,9 +364,8 @@ export default function ConnectedAgentsPanel({ initial }: ConnectedAgentsPanelPr
                       <span className='text-muted-foreground block text-xs'>{connection.role}</span>
                     ) : null}
                   </TableCell>
-                  <TableCell>{resourceLabel(connection.resource)}</TableCell>
                   <TableCell>
-                    <Scopes scopes={connection.scopes} />
+                    <Grants grants={connection.grants} />
                   </TableCell>
                   <TableCell>{formatWhen(connection.createdAt)}</TableCell>
                   <TableCell>{formatWhen(connection.lastUsedAt)}</TableCell>

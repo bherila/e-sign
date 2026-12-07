@@ -22,6 +22,11 @@ use App\Domain\Signing\Exceptions\FieldSubmissionRejected;
  *
  * Empty strings are refused rather than stored. A field with an empty value is a field that
  * was not completed, and storing one would let a required-field check pass on nothing.
+ *
+ * `null` is refused for the same reason, and with a pointer: it is not a value but the absence
+ * of one. Removing a value a recipient saved earlier is its own operation, the `clear` list of
+ * a values submission (`EnvelopeStateMachine::submitValues()`), which deletes the stored value
+ * under the same rules that govern writing one.
  */
 final class FieldValueValidator
 {
@@ -38,6 +43,13 @@ final class FieldValueValidator
      */
     public static function normalize(FieldDefinition $field, mixed $value): mixed
     {
+        if ($value === null) {
+            throw FieldSubmissionRejected::invalidValue(
+                $field->id,
+                'null is not a value; to remove a saved value, list the field under "clear" instead.',
+            );
+        }
+
         return match ($field->type) {
             FieldType::Checkbox, FieldType::ApprovalCheckmark => self::boolean($field, $value),
             FieldType::AgreementDate, FieldType::SigningDate, FieldType::ApprovalDate => self::date($field, $value),
@@ -99,7 +111,7 @@ final class FieldValueValidator
         if ($value === '') {
             throw FieldSubmissionRejected::invalidValue(
                 $field->id,
-                'an empty value is not a completed field; omit the field instead.',
+                'an empty value is not a completed field; to remove a saved value, list the field under "clear" instead.',
             );
         }
 

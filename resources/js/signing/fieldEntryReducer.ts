@@ -199,30 +199,54 @@ export function readyToSign(
 }
 
 /**
- * The subset of values to send: the signer's own, and only the ones that changed.
+ * Whether an edited value is sent as a clear rather than as a value.
+ *
+ * `null` (an emptied box, a cleared signature pad) and a string of nothing but spaces are not
+ * values: the server refuses `null` and would trim the spaces to nothing. Both mean "this box
+ * is empty", which the save says with `clear`. An unticked checkbox is different — `false` is
+ * stored as the answer it is.
+ */
+function isCleared(value: FieldValue): boolean {
+  return value === null || (typeof value === "string" && value.trim() === "");
+}
+
+/**
+ * The values to send: the signer's own, only the ones that changed, and only those that hold
+ * something. Emptied fields go in `pendingClears` instead.
  *
  * Sending everything they own would rewrite untouched fields on every save, bumping the
  * envelope version and invalidating other parties' reviews for no reason.
  */
-export function pendingValues(state: FieldEntryState): Record<string, FieldValue> {
-  const pending: Record<string, FieldValue> = {};
+export function pendingValues(state: FieldEntryState): Record<string, Exclude<FieldValue, null>> {
+  const pending: Record<string, Exclude<FieldValue, null>> = {};
 
   for (const fieldId of state.dirty) {
-    pending[fieldId] = state.values[fieldId] ?? null;
+    const value = state.values[fieldId] ?? null;
+
+    if (value !== null && !isCleared(value)) {
+      pending[fieldId] = value;
+    }
   }
 
   return pending;
 }
 
+/** The changed fields the signer emptied, in the order they were first edited. */
+export function pendingClears(state: FieldEntryState): string[] {
+  return state.dirty.filter((fieldId) => isCleared(state.values[fieldId] ?? null));
+}
+
 /**
- * Everything one save sends, captured from one state: the changed values, the generation of
- * each, and the review the page is displaying.
+ * Everything one save sends, captured from one state: the changed values, the fields emptied,
+ * the generation of each, and the review the page is displaying.
  *
  * Taken together so the generations recorded by `save_started` describe exactly the values in
  * the request, and the review is the one the request quotes back to the server.
  */
 export interface PendingSave {
-  values: Record<string, FieldValue>;
+  values: Record<string, Exclude<FieldValue, null>>;
+  /** Fields whose saved value is removed. Acknowledged, and marked saved, like a value. */
+  clear: string[];
   generations: Record<string, number>;
   reviewed: ReviewedState;
 }
@@ -234,5 +258,5 @@ export function pendingSave(state: FieldEntryState): PendingSave {
     generations[fieldId] = state.generations[fieldId] ?? 0;
   }
 
-  return { values: pendingValues(state), generations, reviewed: state.reviewed };
+  return { values: pendingValues(state), clear: pendingClears(state), generations, reviewed: state.reviewed };
 }

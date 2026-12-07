@@ -24,6 +24,7 @@ use App\Domain\Signing\Exceptions\InvalidEnvelopeSnapshot;
 use App\Domain\Signing\Exceptions\SendPreconditionsFailed;
 use App\Domain\Signing\Exceptions\SigningException;
 use App\Domain\Signing\Exceptions\StaleEnvelope;
+use BWH\Auth\OAuth\Session\ProviderStatusUnavailable;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Routing\Exceptions\InvalidSignatureException;
@@ -145,6 +146,15 @@ final class ApiErrorMap
             $exception instanceof DocumentReadUnavailable => ApiException::of(
                 ErrorCode::DocumentUnavailable,
                 $exception->publicMessage(),
+                ['retryable' => true],
+            ),
+
+            // The identity provider could not vouch for an OAuth token's person. Fail closed, and
+            // say it is retryable: the package's own rendering of this is a 503 with Retry-After,
+            // and a 500 would put a provider outage in the bucket clients never retry.
+            $exception instanceof ProviderStatusUnavailable => ApiException::of(
+                ErrorCode::IdentityProviderUnavailable,
+                'Sign-in verification is temporarily unavailable. Please retry.',
                 ['retryable' => true],
             ),
 

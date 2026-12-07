@@ -35,9 +35,12 @@ and the compatibility facade whether the OAuth server is on or off.
   default for a client that does not say) or the REST API (`<APP_URL>/api/v1`) and is refused by
   the other.
 - **Listed, and ended, per workspace.** The workspace's **Connected agents** page lists each
-  connection with its scopes after the role ceiling and its last use; the person, or an owner or
-  administrator, can disconnect it there, which revokes its tokens for that workspace at once
-  (`identity.agent_connection_disconnected`; [workspace-settings.md](workspace-settings.md#connected-agents)).
+  connection with its last use and, for each resource its live access and refresh tokens reach,
+  the scopes they carry after the role ceiling: every grant the client still holds, not only the
+  latest one issued. The person, or an owner or administrator, can disconnect it there, which
+  revokes its tokens for that workspace at once (`identity.agent_connection_disconnected`;
+  [workspace-settings.md](workspace-settings.md#connected-agents)). Download links already given
+  to the agent stay valid until they expire, up to 15 minutes.
   A workspace's **MCP access** switch refuses every MCP caller of that workspace without revoking
   anything.
 - **Only while the person may connect agents.** Owners and administrators set, for each member,
@@ -51,6 +54,12 @@ and the compatibility facade whether the OAuth server is on or off.
   `identity.member_agent_permissions_changed` as `agent_connections_disconnected` and
   `access_tokens_revoked`). While send is off their agents cannot send, cancel or resend over
   MCP or REST (`agent_send_disabled`).
+- **Ended by the identity provider, under provider identity enforcement.** In SSO mode with
+  enforcement on, every code and token is stamped at consent with the person's provider subject,
+  credential generation and recovery epoch, and a disable, deletion, credential reset, restore or
+  grant removal at the provider ends the connection: reads within at most 60 seconds, writes and
+  refreshes at once. An unreachable provider fails closed with a retryable `503`
+  ([provider-identity.md](provider-identity.md#agent-oauth-tokens)).
 - **Audited as the person.** A write records the person as the actor and the client's id and name
   as `oauth_client`.
 - **Short-lived.** Access tokens last 15 minutes; refresh tokens 30 days and are rotated on use.
