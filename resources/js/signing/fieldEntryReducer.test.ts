@@ -216,6 +216,7 @@ describe("saving", () => {
 
     expect(pendingSave(current)).toEqual({
       values: { buyer_notes: "b", buyer_ack: true },
+      clear: [],
       generations: { buyer_notes: 2, buyer_ack: 1 },
       reviewed: REVIEWED,
     });
@@ -362,7 +363,7 @@ describe("pendingValues", () => {
     expect(pendingValues(state())).toEqual({});
   });
 
-  it("sends a cleared field as null", () => {
+  it("sends a cleared field as a clear, never as a null value", () => {
     let current = state();
     current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_notes", value: "Note" });
     current = startSave(current);
@@ -373,6 +374,63 @@ describe("pendingValues", () => {
     });
     current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_notes", value: null });
 
-    expect(pendingValues(current)).toEqual({ buyer_notes: null });
+    // The server refuses `null` as a value: a value is something somebody supplied. Removing
+    // one is its own operation, so the request says which it is.
+    expect(pendingValues(current)).toEqual({});
+    expect(pendingSave(current)).toEqual({
+      values: {},
+      clear: ["buyer_notes"],
+      generations: { buyer_notes: 2 },
+      reviewed: NEXT_REVIEWED,
+    });
+  });
+
+  it("sends a box holding only spaces as a clear", () => {
+    let current = state();
+    current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_notes", value: "   " });
+
+    // `hasValue` already says this is nothing, and the server would trim it to nothing.
+    expect(pendingSave(current).values).toEqual({});
+    expect(pendingSave(current).clear).toEqual(["buyer_notes"]);
+  });
+
+  it("keeps an unticked checkbox a value, not a clear", () => {
+    let current = state();
+    current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_ack", value: true });
+    current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_ack", value: false });
+
+    expect(pendingSave(current).values).toEqual({ buyer_ack: false });
+    expect(pendingSave(current).clear).toEqual([]);
+  });
+
+  it("marks a clear saved once the server confirms it, like any other edit", () => {
+    let current = state({ values: { buyer_ack: null, buyer_notes: "Note", seller_title: "Director" } });
+    current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_notes", value: null });
+    current = startSave(current);
+    current = fieldEntryReducer(current, {
+      type: "save_succeeded",
+      fieldIds: ["buyer_notes"],
+      reviewed: NEXT_REVIEWED,
+    });
+
+    expect(current.dirty).toEqual([]);
+    expect(current.values.buyer_notes).toBeNull();
+    expect(current.reviewed).toEqual(NEXT_REVIEWED);
+  });
+
+  it("keeps a clear unsaved when the field was typed into again while it was in flight", () => {
+    let current = state({ values: { buyer_ack: null, buyer_notes: "Note", seller_title: "Director" } });
+    current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_notes", value: null });
+    current = startSave(current);
+    current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_notes", value: "New" });
+    current = fieldEntryReducer(current, {
+      type: "save_succeeded",
+      fieldIds: ["buyer_notes"],
+      reviewed: NEXT_REVIEWED,
+    });
+
+    expect(current.dirty).toEqual(["buyer_notes"]);
+    expect(pendingSave(current).values).toEqual({ buyer_notes: "New" });
+    expect(pendingSave(current).clear).toEqual([]);
   });
 });

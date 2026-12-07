@@ -191,6 +191,111 @@ describe("saving while editing", () => {
   });
 });
 
+describe("clearing a saved optional value", () => {
+  /** The fixture, with the effective date handed to the buyer as an optional field. */
+  function schemaWithOptionalBuyerDate(): typeof fixtureJson {
+    return {
+      ...fixtureJson,
+      fields: fixtureJson.fields.map((field) =>
+        field.id === "agreement_effective_date"
+          ? { ...field, recipient_id: "buyer", required: false, read_only: false }
+          : field,
+      ),
+    };
+  }
+
+  function optionalPayload(values: SigningPayload["values"], reviewed: ReviewedState): SigningPayload {
+    return payload({
+      field_schema: schemaWithOptionalBuyerDate(),
+      own_field_ids: [...payload().own_field_ids, "agreement_effective_date"],
+      values,
+      reviewed,
+    });
+  }
+
+  it("sends a clear for an emptied text and date field, and the reloaded page shows them empty", async () => {
+    pdfThatRenders();
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(200, { field_ids: ["buyer_company", "agreement_effective_date"], reviewed: REVIEWED_B }),
+    );
+
+    const { unmount } = render(
+      <SigningPage
+        payload={optionalPayload(
+          { ...payload().values, buyer_company: "Example Co", agreement_effective_date: "2026-03-01" },
+          REVIEWED_A,
+        )}
+      />,
+    );
+    await documentDisplayed();
+
+    fireEvent.change(screen.getByLabelText(/Your organisation/), { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText(/^Effective date/), { target: { value: "" } });
+    expect(screen.getByText("2 unsaved changes.")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Save what I have filled in" }));
+
+    await waitFor(() => expect(screen.getByText("Everything you have filled in is saved.")).toBeInTheDocument());
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body as string)).toEqual({
+      values: {},
+      clear: ["buyer_company", "agreement_effective_date"],
+      reviewed_material_sha256: REVIEWED_A.material_values_sha256,
+      reviewed_envelope_version: REVIEWED_A.envelope_version,
+    });
+    // The acceptance quotes the review the clear returned.
+    expect(hiddenReview()).toEqual(REVIEWED_B);
+
+    // The reload: the server no longer holds either value.
+    unmount();
+    const { buyer_company: _company, agreement_effective_date: _date, ...rest } = {
+      ...payload().values,
+      buyer_company: "Example Co",
+      agreement_effective_date: "2026-03-01",
+    };
+    render(<SigningPage payload={optionalPayload(rest, REVIEWED_B)} />);
+    await documentDisplayed();
+
+    expect(screen.getByLabelText(/Your organisation/)).toHaveValue("");
+    expect(screen.getByLabelText(/^Effective date/)).toHaveValue("");
+    expect(screen.getByText("Everything you have filled in is saved.")).toBeInTheDocument();
+    expect(hiddenReview()).toEqual(REVIEWED_B);
+  });
+
+  it("shows the server's refusal when a required field is cleared, and keeps the clear unsaved", async () => {
+    pdfThatRenders();
+    const message = 'Field "buyer_company" is required, so its value cannot be cleared; enter a new value instead.';
+    fetchMock.mockResolvedValueOnce(jsonResponse(422, { error: "field_required", message }));
+
+    render(
+      <SigningPage
+        payload={payload({
+          field_schema: {
+            ...fixtureJson,
+            fields: fixtureJson.fields.map((field) =>
+              field.id === "buyer_company" ? { ...field, required: true } : field,
+            ),
+          },
+          values: { ...payload().values, buyer_company: "Example Co" },
+        })}
+      />,
+    );
+    await documentDisplayed();
+
+    fireEvent.change(screen.getByLabelText(/Your organisation/), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save what I have filled in" }));
+
+    await waitFor(() => expect(screen.getByText(message)).toBeInTheDocument());
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body as string)).toMatchObject({
+      values: {},
+      clear: ["buyer_company"],
+    });
+    expect(screen.getByText("1 unsaved change.")).toBeInTheDocument();
+    expect(hiddenReview()).toEqual(REVIEWED_A);
+    tickConsent();
+    expect(signButton()).toBeDisabled();
+  });
+});
+
 describe("a save refused because the agreement changed", () => {
   it("sends the displayed review, adopts nothing, and holds assent until the page is reloaded", async () => {
     pdfThatRenders();

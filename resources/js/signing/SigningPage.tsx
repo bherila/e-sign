@@ -119,7 +119,7 @@ export function SigningPage({ payload }: SigningPageProps) {
     // against all describe the same moment.
     const pending = pendingSave(state);
 
-    if (Object.keys(pending.values).length === 0) {
+    if (Object.keys(pending.values).length === 0 && pending.clear.length === 0) {
       return;
     }
 
@@ -131,6 +131,7 @@ export function SigningPage({ payload }: SigningPageProps) {
         payload.csrf_token,
         pending.values,
         pending.reviewed,
+        pending.clear,
       );
       dispatch({ type: "save_succeeded", fieldIds: result.field_ids, reviewed: result.reviewed });
     } catch (cause) {

@@ -18,12 +18,17 @@ use App\Domain\Signing\Models\Envelope;
 final readonly class ValueSubmissionResult
 {
     /**
-     * @param  list<string>  $fieldIds  The schema field ids written, in the order given.
+     * @param  list<string>  $fieldIds  The schema field ids the submission accounted for: those
+     *                                  written, in the order given, then those cleared —
+     *                                  including a clear of a field that held nothing, which
+     *                                  is acknowledged although it changed nothing.
+     * @param  list<string>  $clearedFieldIds  The schema field ids whose stored value was removed.
      */
     public function __construct(
         public Envelope $envelope,
         public array $fieldIds,
         public string $materialValuesSha256,
         public int $envelopeVersion,
+        public array $clearedFieldIds = [],
     ) {}
 }
