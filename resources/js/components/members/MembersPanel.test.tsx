@@ -11,6 +11,15 @@ import MembersPanel from './MembersPanel';
 
 const PLACEHOLDER = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
 
+const DEFAULT_AGENTS = {
+  connectCeiling: true,
+  connectChoice: true,
+  sendCeiling: false,
+  sendChoice: true,
+  mayConnect: true,
+  maySend: false,
+};
+
 function state(overrides: Partial<MembersState> = {}): MembersState {
   return {
     workspace: { publicId: '01J00000000000000000000001', name: 'Synthetic Workspace' },
@@ -22,9 +31,9 @@ function state(overrides: Partial<MembersState> = {}): MembersState {
       { value: 'auditor', label: 'Auditor', grantable: true },
     ],
     members: [
-      { publicId: '01J000000000000000000000A1', name: 'Example Owner', email: 'owner@example.test', role: 'owner', roleLabel: 'Owner', isYou: false },
-      { publicId: '01J000000000000000000000A2', name: 'Example Admin', email: 'admin@example.test', role: 'admin', roleLabel: 'Administrator', isYou: true },
-      { publicId: '01J000000000000000000000A3', name: 'Example Sender', email: null, role: 'sender', roleLabel: 'Sender', isYou: false },
+      { publicId: '01J000000000000000000000A1', name: 'Example Owner', email: 'owner@example.test', role: 'owner', roleLabel: 'Owner', isYou: false, agentPermissions: DEFAULT_AGENTS },
+      { publicId: '01J000000000000000000000A2', name: 'Example Admin', email: 'admin@example.test', role: 'admin', roleLabel: 'Administrator', isYou: true, agentPermissions: DEFAULT_AGENTS },
+      { publicId: '01J000000000000000000000A3', name: 'Example Sender', email: null, role: 'sender', roleLabel: 'Sender', isYou: false, agentPermissions: DEFAULT_AGENTS },
     ],
     invitations: [],
     urls: {
@@ -32,6 +41,7 @@ function state(overrides: Partial<MembersState> = {}): MembersState {
       dashboard: '/dashboard',
       invitations: '/workspaces/ws/invitations',
       member: `/workspaces/ws/members/${PLACEHOLDER}`,
+      memberAgentPermissions: `/workspaces/ws/members/${PLACEHOLDER}/agent-permissions`,
       invitation: `/workspaces/ws/invitations/${PLACEHOLDER}`,
       placeholder: PLACEHOLDER,
     },
@@ -149,5 +159,43 @@ describe('MembersPanel', () => {
     );
     expect(screen.queryAllByRole('combobox')).toHaveLength(0);
     expect(screen.queryByRole('button', { name: 'Create invitation link' })).toBeNull();
+  });
+
+  it('sets a member’s agent ceilings through their agent-permissions URL', async () => {
+    const after = state();
+    after.members = after.members.map((member) =>
+      member.name === 'Example Sender'
+        ? { ...member, agentPermissions: { ...DEFAULT_AGENTS, sendCeiling: true, maySend: true } }
+        : member,
+    );
+    respond(200, after);
+
+    render(<MembersPanel initial={state()} />);
+    const box = (): HTMLElement => screen.getByRole('checkbox', { name: 'Agents may send for Example Sender' });
+    expect(box().getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(box());
+
+    await waitFor(() => expect(box().getAttribute('aria-checked')).toBe('true'));
+    const [url, init] = fetchMock().mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/workspaces/ws/members/01J000000000000000000000A3/agent-permissions');
+    expect(init.method).toBe('PUT');
+    expect(JSON.parse(init.body as string)).toEqual({ send_ceiling: true });
+  });
+
+  it('asks before stopping a member connecting agents, and says when they narrowed it themselves', () => {
+    window.confirm = jest.fn(() => false);
+    const narrowed = state();
+    narrowed.members = narrowed.members.map((member) =>
+      member.name === 'Example Owner'
+        ? { ...member, agentPermissions: { ...DEFAULT_AGENTS, sendCeiling: true, sendChoice: false } }
+        : member,
+    );
+
+    render(<MembersPanel initial={narrowed} />);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Example Sender may connect agents' }));
+
+    expect(window.confirm).toHaveBeenCalled();
+    expect(fetchMock()).not.toHaveBeenCalled();
+    expect(screen.getByText('They turned sending off for themselves.')).toBeTruthy();
   });
 });
