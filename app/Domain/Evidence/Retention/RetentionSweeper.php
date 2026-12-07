@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\Evidence\Retention;
 
 use App\Domain\Evidence\Contracts\RetentionAnchors;
+use App\Domain\Evidence\Retention\Exceptions\RetentionRefused;
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditRecorder;
 use App\Domain\Preparation\Documents\DocumentBlobStore;
@@ -38,7 +39,10 @@ use stdClass;
  *     object that is not there, which is a document lost. This order can leave an object no
  *     row points at, which is a re-run away from tidy.
  *  5. **Every deletion re-checks its own predicates at the moment it runs.** The plan is
- *     printed to a human first, and a hold can arrive in between.
+ *     printed to a human first, and a hold can arrive in between. "The moment it runs" means
+ *     inside the deleting transaction, under the envelope's row lock and then its contracts'
+ *     (docs/operations/retention.md, "How retention and preservation are serialized"): a
+ *     check made before the transaction opens is a check a send or a hold can commit behind.
  *
  * ## The three passes
  *
@@ -413,50 +417,107 @@ final readonly class RetentionSweeper
         $deleted = 0;
 
         foreach ($plan->abandonedEnvelopes as $planned) {
+            // A cheap first look, outside any transaction, so a draft that has plainly moved on
+            // costs no lock. It decides nothing: the same questions are asked again under the
+            // lock below, because a send can commit between this read and the delete.
             $envelope = Envelope::query()->whereKey($planned['id'])->first();
 
             if ($envelope === null) {
                 continue;
             }
 
-            if ($this->legalHold->isHeld($envelope)) {
-                $skipped[] = sprintf(
-                    'draft %s: a legal hold was placed after the plan was made',
-                    $planned['public_id'],
-                );
+            $refusal = $this->abandonedDraftRefusal($envelope, $planned['public_id']);
+
+            if ($refusal !== null) {
+                $skipped[] = $refusal;
 
                 continue;
             }
 
-            if ($envelope->state !== EnvelopeState::Draft || $envelope->sent_at !== null) {
-                $skipped[] = sprintf(
-                    'draft %s: it left the draft state after the plan was made',
-                    $planned['public_id'],
-                );
+            try {
+                $this->db->transaction(function () use ($planned): void {
+                    $id = $planned['id'];
+
+                    // The envelope's row lock is the one send() takes, so from here a send has
+                    // either committed, and is seen, or waits and then finds no envelope.
+                    $locked = Envelope::query()->whereKey($id)->lockForUpdate()->first();
+
+                    if ($locked === null) {
+                        throw new RetentionRefused(sprintf('draft %s: it was deleted by somebody else', $planned['public_id']));
+                    }
+
+                    $this->anchors->lockFor($id);
+
+                    $refusal = $this->abandonedDraftRefusal($locked, $planned['public_id']);
+
+                    if ($refusal !== null) {
+                        throw new RetentionRefused($refusal);
+                    }
+
+                    // Values first, then the rows they point at. Invitations, sessions, OTP
+                    // challenges, and attestations cannot exist for a never-sent draft; they are
+                    // deleted anyway so that one surprising row cannot abort the whole sweep
+                    // with a foreign-key error two tables later.
+                    $this->db->table('envelope_field_values')->where('envelope_id', $id)->delete();
+                    $this->db->table('signing_otp_challenges')->where('envelope_id', $id)->delete();
+                    $this->db->table('signing_sessions')->where('envelope_id', $id)->delete();
+                    $this->db->table('recipient_invitations')->where('envelope_id', $id)->delete();
+                    $this->db->table('envelope_recipients')->where('envelope_id', $id)->delete();
+                    $this->db->table('envelope_documents')->where('envelope_id', $id)->delete();
+
+                    // The draft's own predicates once more, in the statement that deletes it,
+                    // so the guard holds where the lock compiles to nothing. Anything changed
+                    // since the locked read — a send bumps the version — leaves no row, and the
+                    // exception rolls every delete above back with it.
+                    $gone = $this->db->table('envelopes')
+                        ->where('id', $id)
+                        ->where('version', $locked->version)
+                        ->where('state', EnvelopeState::Draft->value)
+                        ->whereNull('sent_at')
+                        ->whereNull('deleted_at')
+                        ->whereNull('legal_hold_at')
+                        ->delete();
+
+                    if ($gone !== 1) {
+                        throw new RetentionRefused(sprintf(
+                            'draft %s: it changed while it was being deleted, so nothing was',
+                            $planned['public_id'],
+                        ));
+                    }
+                });
+            } catch (RetentionRefused $refusal) {
+                $skipped[] = $refusal->getMessage();
 
                 continue;
             }
-
-            $this->db->transaction(function () use ($planned): void {
-                $id = $planned['id'];
-
-                // Values first, then the rows they point at. Invitations, sessions, OTP
-                // challenges, and attestations cannot exist for a never-sent draft; they are
-                // deleted anyway so that one surprising row cannot abort the whole sweep
-                // with a foreign-key error two tables later.
-                $this->db->table('envelope_field_values')->where('envelope_id', $id)->delete();
-                $this->db->table('signing_otp_challenges')->where('envelope_id', $id)->delete();
-                $this->db->table('signing_sessions')->where('envelope_id', $id)->delete();
-                $this->db->table('recipient_invitations')->where('envelope_id', $id)->delete();
-                $this->db->table('envelope_recipients')->where('envelope_id', $id)->delete();
-                $this->db->table('envelope_documents')->where('envelope_id', $id)->delete();
-                $this->db->table('envelopes')->where('id', $id)->delete();
-            });
 
             $deleted++;
         }
 
         return $deleted;
+    }
+
+    /** Why this envelope is no longer an abandoned draft, or null while it still is one. */
+    private function abandonedDraftRefusal(Envelope $envelope, string $publicId): ?string
+    {
+        if ($this->legalHold->isHeld($envelope)) {
+            return sprintf('draft %s: a legal hold was placed after the plan was made', $publicId);
+        }
+
+        if ($envelope->state !== EnvelopeState::Draft || $envelope->sent_at !== null || $envelope->deleted_at !== null) {
+            return sprintf('draft %s: it left the draft state after the plan was made', $publicId);
+        }
+
+        // A draft cannot have either. If one does, something is wrong in a way that deleting
+        // the row would destroy the evidence of.
+        $evidence = $this->db->table('recipient_attestations')->where('envelope_id', $envelope->getKey())->exists()
+            || $this->db->table('artifacts')->where('envelope_id', $envelope->getKey())->exists();
+
+        if ($evidence) {
+            return sprintf('draft %s: it carries an attestation or an artifact', $publicId);
+        }
+
+        return null;
     }
 
     /**
@@ -556,43 +617,42 @@ final readonly class RetentionSweeper
         $deleted = 0;
 
         foreach ($plan->executedEnvelopes as $planned) {
-            $envelope = Envelope::query()->whereKey($planned['id'])->first();
-
-            if ($envelope === null) {
-                continue;
-            }
-
-            if ($this->legalHold->isHeld($envelope)) {
-                $skipped[] = sprintf(
-                    'executed envelope %s: a legal hold was placed after the plan was made',
-                    $planned['public_id'],
-                );
-
-                continue;
-            }
-
-            if ($envelope->state !== EnvelopeState::Completed) {
-                $skipped[] = sprintf(
-                    'executed envelope %s: it is no longer completed',
-                    $planned['public_id'],
-                );
-
-                continue;
-            }
-
-            // A contract can start naming the envelope, or have its end moved, between the
-            // plan and this row.
-            $retainedBecause = $this->anchors->retentionReason((int) $envelope->getKey(), $cutoff);
-
-            if ($retainedBecause !== null) {
-                $skipped[] = sprintf('executed envelope %s: %s', $planned['public_id'], $retainedBecause);
-
-                continue;
-            }
-
             // The audit event and the soft delete commit together. Either the trail says an
-            // agreement was scheduled for destruction and it was, or neither happened.
-            $this->db->transaction(function () use ($envelope, $planned, $actor): void {
+            // agreement was scheduled for destruction and it was, or neither happened. The
+            // re-checks run inside the same transaction, under the envelope's lock and then its
+            // contracts', so a hold or a correction cannot commit between them and the delete.
+            // True when it was deleted, false when it is gone already, otherwise why it is kept.
+            $outcome = $this->db->transaction(function () use ($planned, $actor, $cutoff): bool|string {
+                $envelope = Envelope::query()->whereKey($planned['id'])->lockForUpdate()->first();
+
+                if ($envelope === null) {
+                    return false;
+                }
+
+                $this->anchors->lockFor((int) $envelope->getKey());
+
+                if ($this->legalHold->isHeld($envelope)) {
+                    return sprintf(
+                        'executed envelope %s: a legal hold was placed after the plan was made',
+                        $planned['public_id'],
+                    );
+                }
+
+                if ($envelope->state !== EnvelopeState::Completed) {
+                    return sprintf(
+                        'executed envelope %s: it is no longer completed',
+                        $planned['public_id'],
+                    );
+                }
+
+                // A contract can start naming the envelope, or have its end moved, between the
+                // plan and this row.
+                $retainedBecause = $this->anchors->retentionReason((int) $envelope->getKey(), $cutoff);
+
+                if ($retainedBecause !== null) {
+                    return sprintf('executed envelope %s: %s', $planned['public_id'], $retainedBecause);
+                }
+
                 $this->audit->record($actor, self::EXECUTED_DELETED, $envelope, [
                     'envelope' => $planned['public_id'],
                     'workspace_id' => $planned['workspace_id'],
@@ -607,9 +667,15 @@ final readonly class RetentionSweeper
                 ]);
 
                 $envelope->delete();
+
+                return true;
             });
 
-            $deleted++;
+            if (is_string($outcome)) {
+                $skipped[] = $outcome;
+            } elseif ($outcome) {
+                $deleted++;
+            }
         }
 
         return $deleted;
