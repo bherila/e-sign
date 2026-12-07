@@ -104,7 +104,7 @@ refused with `403`, as the MCP specification requires of an HTTP server. The lis
 default, so only non-browser clients (which send no `Origin`) are served. The `Host` must be the
 one in `APP_URL`.
 
-**Limits.** A request body over `esign.mcp.max_request_bytes` (256 KiB) is refused with `413`.
+**Limits.** A request body over `esign.mcp.max_request_bytes` (256 KiB) is refused with `413`, before anything reads it: the check runs ahead of the framework's global middleware, which would otherwise decode and walk a JSON body first, and it measures the body itself when no `Content-Length` was sent.
 Every response is `Cache-Control: no-store, private`.
 
 ---

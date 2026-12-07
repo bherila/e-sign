@@ -8,6 +8,7 @@ use App\Domain\Identity\Credentials\Console\RevokeServiceCredentialCommand;
 use App\Domain\Identity\Credentials\Console\RotateServiceCredentialCommand;
 use App\Domain\Integration\Native\ErrorCode;
 use App\Domain\Preparation\Drafting\Console\DraftingEnginesCommand;
+use App\Http\Middleware\Api\McpRequestSizeLimit;
 use App\Http\Middleware\AuthenticateServiceCredential;
 use App\Http\Middleware\Compat\FirmaRequestSizeLimit;
 use App\Http\Middleware\RequireScope;
@@ -93,8 +94,9 @@ return Application::configure(basePath: dirname(__DIR__))
         // that surface's path inside the middleware. It has to run ahead of the framework's
         // default global stack: TrimStrings and ConvertEmptyStringsToNull decode and walk a
         // JSON body before any route middleware runs, which is the work the ceiling exists
-        // to refuse.
-        $middleware->prepend([SecurityHeaders::class, FirmaRequestSizeLimit::class]);
+        // to refuse. McpRequestSizeLimit is the same ceiling for the MCP endpoint
+        // (`esign.mcp.max_request_bytes`), for the same reason.
+        $middleware->prepend([SecurityHeaders::class, FirmaRequestSizeLimit::class, McpRequestSizeLimit::class]);
 
         // A draft's source and its values are text whose edges matter: four leading spaces
         // open a Markdown code block, and a value's leading spaces and line breaks are kept on

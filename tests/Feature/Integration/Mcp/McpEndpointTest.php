@@ -7,6 +7,10 @@ namespace Tests\Feature\Integration\Mcp;
 use App\Domain\Identity\Credentials\Scope;
 use App\Domain\Integration\Mcp\McpServerFactory;
 use App\Domain\Integration\Mcp\McpToolCatalog;
+use App\Http\Middleware\Api\McpRequestSizeLimit;
+use Illuminate\Contracts\Http\Kernel;
+use Illuminate\Foundation\Http\Middleware\ConvertEmptyStringsToNull;
+use Illuminate\Foundation\Http\Middleware\TrimStrings;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\Support\InteractsWithMcp;
 use Tests\Support\NativeApiScenario;
@@ -212,5 +216,41 @@ class McpEndpointTest extends TestCase
 
         $this->assertStringContainsString('no-store', (string) $response->headers->get('Cache-Control'));
         $this->assertStringContainsString('private', (string) $response->headers->get('Cache-Control'));
+    }
+
+    public function test_an_oversized_body_is_refused_before_anything_decodes_it(): void
+    {
+        config(['esign.mcp.max_request_bytes' => 1024]);
+        $body = json_encode(['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list', 'params' => ['pad' => str_repeat('a', 2048)]]);
+
+        // No credential at all: the ceiling answers before authentication, the Host and Origin
+        // checks, and the framework's global middleware that would decode the JSON.
+        foreach ([['CONTENT_LENGTH' => (string) strlen($body)], []] as $declared) {
+            $response = $this->call('POST', self::MCP_PATH, [], [], [], $declared + [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_ACCEPT' => 'application/json, text/event-stream',
+            ], $body);
+
+            $response->assertStatus(413)->assertExactJson(['message' => 'MCP request exceeds the configured limit.']);
+            $this->assertStringContainsString('no-store', (string) $response->headers->get('Cache-Control'));
+        }
+
+        // Ahead of the defaults that read and walk a JSON body.
+        $global = app(Kernel::class)->getGlobalMiddleware();
+        $this->assertLessThan(array_search(TrimStrings::class, $global, true), array_search(McpRequestSizeLimit::class, $global, true));
+        $this->assertLessThan(array_search(ConvertEmptyStringsToNull::class, $global, true), array_search(McpRequestSizeLimit::class, $global, true));
+    }
+
+    public function test_the_ceiling_leaves_a_switched_off_endpoint_and_other_routes_alone(): void
+    {
+        config(['esign.mcp.max_request_bytes' => 16]);
+        $credential = $this->scenario->credential([Scope::McpUse]);
+
+        config(['esign.mcp.enabled' => false]);
+        $this->postJson(self::MCP_PATH, ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list'], NativeApiScenario::headers($credential))
+            ->assertNotFound();
+
+        config(['esign.mcp.enabled' => true]);
+        $this->getJson('/api/v1/me', NativeApiScenario::headers($credential))->assertOk();
     }
 }
