@@ -227,7 +227,9 @@ while the workspace does not let agents send.
 | `OPTIONS` | The CORS preflight, answered for an allow-listed `Origin` only |
 
 **Stateless.** `initialize` returns no `Mcp-Session-Id` and none is required: every request
-stands alone, authenticated by its own `Authorization` header. Send `Mcp-Protocol-Version` after
+stands alone, authenticated by its own `Authorization` header. A service credential is taken in
+either form the REST API takes it, `Bearer esk_...` or the raw `esk_...`
+([native-v1.md](native-v1.md)); prefer `Bearer`. Send `Mcp-Protocol-Version` after
 `initialize`, as the specification asks.
 
 **Origin.** A request with a browser `Origin` that is not in `ESIGN_MCP_ALLOWED_ORIGINS` is

@@ -68,6 +68,30 @@ class McpEndpointTest extends TestCase
         $this->assertSame($result['structuredContent'], json_decode($result['content'][0]['text'], true));
     }
 
+    /**
+     * The REST API takes a service credential as `Authorization: <secret>` as well as
+     * `Authorization: Bearer <secret>`, so the endpoint must too: the session namespace comes from
+     * the credential that authenticated, not from how the header spelled it.
+     */
+    public function test_the_raw_authorization_form_works_through_initialize_list_and_call(): void
+    {
+        $credential = $this->scenario->credential([Scope::McpUse, Scope::EnvelopesRead]);
+
+        foreach ([$credential->secret, 'Bearer '.$credential->secret] as $authorization) {
+            $this->mcpInitialize($authorization)->assertOk();
+
+            $this->assertSame(
+                ['whoami', 'list_envelopes', 'get_envelope', 'get_envelope_events', 'get_envelope_download_links'],
+                $this->mcpToolNames($authorization),
+            );
+
+            $result = $this->mcpCall($authorization, 'whoami');
+
+            $this->assertFalse($result['isError']);
+            $this->assertSame($this->scenario->workspace->public_id, $result['structuredContent']['workspace']['id']);
+        }
+    }
+
     public function test_a_notification_is_accepted_without_a_body(): void
     {
         $credential = $this->scenario->credential([Scope::McpUse]);
