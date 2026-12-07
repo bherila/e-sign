@@ -953,6 +953,16 @@ return [
             // Verification attempts accepted from one client address per hour,
             // independent of which challenge they are aimed at.
             'verify_per_ip_per_hour' => (int) env('ESIGN_SIGNING_OTP_VERIFY_PER_IP_PER_HOUR', 30),
+
+            // "Send me a code" on a refused invitation link (re-verifying the
+            // mailbox from a spent link, docs/signing/guest-access.md). Presses
+            // per client address per hour, counted for every token alike; codes
+            // per recipient per hour; and the shortest gap between two codes to
+            // one recipient. Over any of them the page is the same and nothing
+            // is mailed.
+            'reverify_per_ip_per_hour' => (int) env('ESIGN_SIGNING_OTP_REVERIFY_PER_IP_PER_HOUR', 20),
+            'reverify_per_recipient_per_hour' => (int) env('ESIGN_SIGNING_OTP_REVERIFY_PER_RECIPIENT_PER_HOUR', 3),
+            'reverify_cooldown_seconds' => (int) env('ESIGN_SIGNING_OTP_REVERIFY_COOLDOWN_SECONDS', 60),
         ],
 
         // Attempts to exchange an invitation for a session, per client address

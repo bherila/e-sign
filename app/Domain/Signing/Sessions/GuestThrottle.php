@@ -42,14 +42,28 @@ final class GuestThrottle
      */
     public function hit(string $limiter, string $key, int $maxPerHour): void
     {
+        $this->hitWithin($limiter, $key, $maxPerHour, self::WINDOW_SECONDS);
+    }
+
+    /**
+     * The same, over a window other than an hour.
+     *
+     * For a cooldown — one attempt per short window — rather than a budget: the spent-link
+     * flow allows one code per recipient per minute on top of its hourly ceilings, so two
+     * clicks of "Send me a code" do not mail two codes.
+     *
+     * @throws GuestRateLimited
+     */
+    public function hitWithin(string $limiter, string $key, int $max, int $windowSeconds): void
+    {
         $cacheKey = self::PREFIX.$limiter.':'.$key;
-        $max = max(1, $maxPerHour);
+        $max = max(1, $max);
 
         if ($this->limiter->tooManyAttempts($cacheKey, $max)) {
             throw new GuestRateLimited($limiter, $this->limiter->availableIn($cacheKey));
         }
 
-        $this->limiter->hit($cacheKey, self::WINDOW_SECONDS);
+        $this->limiter->hit($cacheKey, max(1, $windowSeconds));
     }
 
     /** Forget a limiter's count. Used after a success that proves the client is legitimate. */

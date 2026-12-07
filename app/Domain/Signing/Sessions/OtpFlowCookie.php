@@ -17,7 +17,8 @@ use Symfony\Component\HttpFoundation\Cookie;
  * rather than assumed ({@see OtpFlow}).
  *
  * Same attributes as `esign_signing` ({@see SigningCookie}) except the path, which follows the
- * flow: `/sign` for the landing page's code, `/signing` for the compatibility resolver's. A
+ * flow: `/sign` for the landing page's code and a spent link's, `/signing` for the compatibility
+ * resolver's. A
  * browser that holds both sends each only to the surface it belongs to. A session cookie,
  * because the server-side challenge expires on its own clock and the cookie has no reason to
  * outlive the browser.
@@ -62,7 +63,7 @@ final class OtpFlowCookie
     public static function pathFor(OtpPurpose $purpose): string
     {
         return match ($purpose) {
-            OtpPurpose::SessionStart => SigningCookie::PATH,
+            OtpPurpose::SessionStart, OtpPurpose::SpentLinkReverify => SigningCookie::PATH,
             OtpPurpose::LegacyResolve => '/signing',
         };
     }

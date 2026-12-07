@@ -109,7 +109,7 @@ class GuestCredentialsTest extends TestCase
     public function test_the_access_vocabulary_is_the_one_the_column_holds(): void
     {
         $this->assertSame(['link', 'link+otp'], SigningVerification::values());
-        $this->assertSame(['session_start', 'legacy_resolve'], OtpPurpose::values());
+        $this->assertSame(['session_start', 'legacy_resolve', 'spent_link_reverify'], OtpPurpose::values());
     }
 
     public function test_each_access_method_maps_to_exactly_one_evidence_class(): void
