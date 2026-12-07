@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import AgreementDetail, { type AgreementPayload } from './AgreementDetail';
+import { type SendRequestInfo } from './SendRequestPanel';
 
 function recipient(overrides: Record<string, unknown>) {
   return {
@@ -236,5 +237,162 @@ describe('AgreementDetail', () => {
     expect(inDialog).toHaveTextContent(message);
     expect(within(screen.getByRole('dialog')).getByTestId('correction-error')).toBe(inDialog);
     expect(screen.getByRole('button', { name: 'Save correction' })).toBeInTheDocument();
+  });
+});
+
+function pendingRequest(overrides: Partial<SendRequestInfo> = {}): SendRequestInfo {
+  return {
+    id: 'R1',
+    state: 'pending',
+    requestedBy: "Dana Buyer's agent (Synthetic agent)",
+    requestedVia: 'mcp',
+    requestedAt: '2026-11-01T00:00:00Z',
+    expiresAt: '2026-11-08T00:00:00Z',
+    settledAt: null,
+    settledBy: null,
+    declineReason: null,
+    invalidatedReason: null,
+    canApprove: true,
+    canDecline: true,
+    digest: {
+      sha256: 'b'.repeat(64),
+      title: 'Synthetic NDA',
+      documents: [{ position: 1, title: 'Synthetic NDA', pageCount: 3, viewUrl: '/doc/preview' }],
+      recipients: [
+        {
+          id: 'r1',
+          schema_recipient_id: 'buyer',
+          name: 'Dana Buyer',
+          email: 'dana@buyer.example.test',
+          designation: 'signer',
+          order_index: 1,
+          fields: [
+            { id: 'f1', label: 'Effective date', type: 'date', page: 1, required: true, read_only: false, value: '2026-12-01' },
+            { id: 'f2', label: 'Signature', type: 'signature', page: 3, required: true, read_only: false, value: null },
+          ],
+        },
+        {
+          id: 'r2',
+          schema_recipient_id: 'seller',
+          name: 'Sam Seller',
+          email: 'sam@seller.example.test',
+          designation: 'approver',
+          order_index: 2,
+          fields: [],
+        },
+      ],
+      invitations: [
+        { designation: 'signer', subject: 'Synthetic Workspace sent you Synthetic NDA to sign', message: 'A personal link.' },
+      ],
+      settings: { signing_mode: 'sequential', expires_in_hours: 168, require_otp: false },
+    },
+    urls: { approve: '/w/agreements/E/send-requests/R1/approve', decline: '/w/agreements/E/send-requests/R1/decline' },
+    ...overrides,
+  };
+}
+
+function draftWith(request: SendRequestInfo | null): AgreementPayload {
+  return payload({
+    envelope: { ...payload().envelope, state: 'draft', sent_at: null },
+    actions: { send: false, cancel: true, edit: false },
+    sendRequest: request,
+  });
+}
+
+function respond(...bodies: [number, unknown][]) {
+  const fetch = jest.fn();
+
+  for (const [status, body] of bodies) {
+    fetch.mockImplementationOnce(async () => ({ ok: status < 400, status, text: async () => JSON.stringify(body) }));
+  }
+
+  globalThis.fetch = fetch as unknown as typeof globalThis.fetch;
+
+  return fetch;
+}
+
+describe('AgreementDetail send requests', () => {
+  it('shows exactly what approving sends', () => {
+    render(<AgreementDetail initial={draftWith(pendingRequest())} />);
+
+    const panel = screen.getByTestId('send-request');
+    expect(panel).toHaveTextContent('Approval requested');
+    expect(panel).toHaveTextContent("Dana Buyer's agent (Synthetic agent) asked to send this agreement");
+    expect(panel).toHaveTextContent('Nothing has been sent.');
+    expect(panel).toHaveTextContent('Synthetic NDA · 3 pages');
+    expect(within(panel).getByRole('link', { name: 'Preview' })).toHaveAttribute('href', '/doc/preview');
+    const recipients = within(panel).getByTestId('send-request-recipients');
+    expect(recipients).toHaveTextContent('Dana Buyer');
+    expect(recipients).toHaveTextContent('Signer · step 1');
+    expect(recipients).toHaveTextContent('Approver · step 2');
+    expect(recipients).toHaveTextContent('Effective date (date, page 1, required): 2026-12-01');
+    expect(panel).toHaveTextContent('Subject: Synthetic Workspace sent you Synthetic NDA to sign');
+    // The plain Send is not offered beside it.
+    expect(screen.queryByRole('button', { name: 'Send for signature' })).not.toBeInTheDocument();
+  });
+
+  it('approves with the digest the page was rendered from', async () => {
+    const fetch = respond([
+      200,
+      payload({ sendRequest: pendingRequest({ state: 'approved', settledBy: 'Example Owner', digest: null, canApprove: false, canDecline: false }) }),
+    ]);
+
+    render(<AgreementDetail initial={draftWith(pendingRequest())} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Approve and send' }));
+
+    await waitFor(() => expect(screen.getByText('Approved. The agreement was sent as you; invitations are on their way.')).toBeInTheDocument());
+    const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('/w/agreements/E/send-requests/R1/approve');
+    expect(JSON.parse(init.body as string)).toEqual({ digest: 'b'.repeat(64) });
+    expect(screen.getByTestId('send-request')).toHaveTextContent('Approved by Example Owner. The agreement was sent.');
+  });
+
+  it('refuses a stale page with the server\'s words and shows the draft as it is now', async () => {
+    const message = 'The draft has changed since this request was shown to you. Nothing was sent; open the agreement again to see it as it is now.';
+    const fetch = respond(
+      [409, { error: { code: 'conflict', message, details: { reason: 'stale_digest', state: 'invalidated' } } }],
+      [200, draftWith(pendingRequest({ state: 'invalidated', invalidatedReason: 'draft_changed', digest: null, canApprove: false, canDecline: false }))],
+    );
+
+    render(<AgreementDetail initial={draftWith(pendingRequest())} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Approve and send' }));
+
+    await waitFor(() => expect(screen.getByText(message)).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByTestId('send-request')).toHaveTextContent('The draft was changed after the agent asked, so the request no longer stands.'),
+    );
+    expect((fetch.mock.calls[1] as unknown[])[0]).toBe('/w/agreements/E');
+    expect(screen.queryByRole('button', { name: 'Approve and send' })).not.toBeInTheDocument();
+  });
+
+  it('declines with a reason for the agent', async () => {
+    const fetch = respond([
+      200,
+      draftWith(pendingRequest({ state: 'declined', settledBy: 'Example Owner', declineReason: 'Wait for the new price', digest: null })),
+    ]);
+
+    render(<AgreementDetail initial={draftWith(pendingRequest())} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }));
+    fireEvent.change(screen.getByLabelText('Reason for the agent (optional)'), { target: { value: '  Wait for the new price ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Decline request' }));
+
+    await waitFor(() => expect(screen.getByText('Declined. The agent can read your reason.')).toBeInTheDocument());
+    const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('/w/agreements/E/send-requests/R1/decline');
+    expect(JSON.parse(init.body as string)).toEqual({ reason: 'Wait for the new price' });
+    expect(screen.getByTestId('send-request')).toHaveTextContent('Declined by Example Owner. Reason given: Wait for the new price');
+  });
+
+  it('lets someone who may not send decline but not approve', () => {
+    render(<AgreementDetail initial={draftWith(pendingRequest({ canApprove: false }))} />);
+
+    expect(screen.queryByRole('button', { name: 'Approve and send' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Decline' })).toBeInTheDocument();
+  });
+
+  it('shows nothing when there is no request', () => {
+    render(<AgreementDetail initial={draftWith(null)} />);
+
+    expect(screen.queryByTestId('send-request')).not.toBeInTheDocument();
   });
 });

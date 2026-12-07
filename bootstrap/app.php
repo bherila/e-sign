@@ -7,6 +7,7 @@ use App\Domain\Identity\Credentials\Console\ListServiceCredentialsCommand;
 use App\Domain\Identity\Credentials\Console\RevokeServiceCredentialCommand;
 use App\Domain\Identity\Credentials\Console\RotateServiceCredentialCommand;
 use App\Domain\Integration\Native\ErrorCode;
+use App\Domain\Integration\SendRequests\Console\SettleSendRequestsCommand;
 use App\Domain\Preparation\Drafting\Console\DraftingEnginesCommand;
 use App\Http\Middleware\Api\McpRequestSizeLimit;
 use App\Http\Middleware\AuthenticateApiCaller;
@@ -61,6 +62,7 @@ return Application::configure(basePath: dirname(__DIR__))
         RevokeServiceCredentialCommand::class,
         ListServiceCredentialsCommand::class,
         DraftingEnginesCommand::class,
+        SettleSendRequestsCommand::class,
     ])
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->authenticateSessions();

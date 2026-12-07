@@ -57,7 +57,7 @@ Access to one BWH eSign workspace: its envelopes (agreements out for signature, 
 
 This connection belongs to exactly one workspace, and every tool sees that workspace and no other: a service credential's own workspace, or, for a connection a person authorized with OAuth, the workspace they chose when they approved it. There is no workspace argument anywhere. An id that does not exist and an id from another workspace give the same `not_found`.
 
-What a tool may do is what the connection's scopes allow; for a person's connection, only as far as their role in the workspace also allows. Write tools prepare drafts from templates and record contract changes. Sending an envelope, cancelling one and resending an invitation reach people by email: those tools exist only when this connection may send (whoami's `agents_may_send`): for a connection a person authorized, when an owner or administrator allows that person's agents to send and the person has not turned it off; for a service credential, when an owner or administrator allows that credential to. Otherwise prepare a draft and give the person its `console_url`, where they review and send it. Signing is never something an agent does: a recipient signs, as a person, in the signing ceremony.
+What a tool may do is what the connection's scopes allow; for a person's connection, only as far as their role in the workspace also allows. Write tools prepare drafts from templates and record contract changes. Sending an envelope, cancelling one and resending an invitation reach people by email. This connection sends, cancels and resends only when it may send (whoami's `agents_may_send`): for a connection a person authorized, when an owner or administrator allows that person's agents to send and the person has not turned it off; for a service credential, when an owner or administrator allows that credential to. Otherwise cancel_envelope and resend_invitation are not offered, and send_envelope asks instead of sending (whoami's `agents_may_request_send`): it records a send request on the draft and answers `approval: pending` with the draft's `console_url`. A person approves the request in the app, and the envelope is sent as them, exactly as the draft stood when you asked, or declines it. Do not edit the draft while you wait: any edit cancels the request. Read `send_request.state` with get_envelope. Signing is never something an agent does: a recipient signs, as a person, in the signing ceremony.
 
 Every write tool takes an `idempotency_key`; send_envelope and cancel_envelope require one. Use a new key for each new action and the same key, with the same arguments, to retry one whose result you did not get: the retry returns the first result and does nothing twice. The same key with different arguments is refused with `idempotency_key_reused`.
 
@@ -85,6 +85,7 @@ TEXT;
         $availability = $this->catalog->availability();
         $caller = CredentialPrincipal::of($principal);
         $report = $availability->evaluate($caller);
+        $mayWrite = $report->isAvailable(McpToolCatalog::SEND_OPERATION);
 
         $transport = new InternalAgentApiTransport(
             router: $this->app->make(Router::class),
@@ -108,9 +109,10 @@ TEXT;
             $transport,
             $this->app->make(AuditChannel::class),
             [
-                // True exactly when this connection is offered send_envelope: it may send and it
-                // holds the scope.
-                'agents_may_send' => $report->isAvailable(McpToolCatalog::SEND_OPERATION),
+                // True exactly when this connection sends: it may send and it holds the scope. A
+                // connection that holds the scope and may not send asks instead (issue #252).
+                'agents_may_send' => $mayWrite && $caller->maySend(),
+                'agents_may_request_send' => $mayWrite && ! $caller->maySend(),
                 // Read when whoami runs, so `remaining` counts the whoami call itself.
                 'limits' => fn (): array => $limits->report($who, $this->catalog),
             ],

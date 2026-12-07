@@ -32,8 +32,9 @@ agents page, the switches, the limits and observability), the four parts of #239
   and every result is checked against it before it is sent.
 - **A person decides what reaches people.** An agent can prepare drafts and record contract
   changes with the scopes for them. Sending, cancelling and resending an invitation email people,
-  so those tools are offered only when an owner or administrator allows it for that person or
-  credential ([Sending](#sending)).
+  so an agent does them only when an owner or administrator allows it for that person or
+  credential; otherwise `send_envelope` asks a person to approve the send, and cancelling and
+  resending are not offered ([Sending](#sending)).
 - **Nobody signs but a person.** No tool signs or accepts anything: a recipient signs, as a
   person, in the signing ceremony.
 - **Retries do nothing twice.** Every write takes an `idempotency_key` ([Writing](#writing)).
@@ -104,7 +105,8 @@ What that connection may do:
   the workspace cannot be chosen on the consent screen, and turning it off ends every connection
   your agents hold there.
 - **Sending waits for an owner or administrator**, who decides whether your agents may send; you
-  can turn it off for yourself: see [Sending](#sending).
+  can turn it off for yourself. Until then your agent asks, and you (or an owner or
+  administrator) approve or decline each send in the app: see [Sending](#sending).
 - **Its writes are yours.** The audit trail names you as the actor, with the client's id and name
   (`oauth_client`) and `via: "mcp"`.
 - **Only this endpoint.** The token is issued for `/api/v1/mcp` and is refused by the REST API; a
@@ -259,8 +261,9 @@ Act on `error.code`, exactly as an integration would: `not_found`, `insufficient
 `too_many_requests` for a call over a [limit](#limits). A tool the
 credential lacks the scope for is not listed; called by name anyway, it answers
 `insufficient_scope` with `details.required_scope`, as the REST route would. A send tool this
-connection may not use answers `agent_send_disabled` ([Sending](#sending)); over REST, a person's
-connection gets the same code from the same three operations.
+connection may not use (`cancel_envelope`, `resend_invitation`) answers `agent_send_disabled`
+([Sending](#sending)); over REST, a person's connection gets the same code from the same two
+operations.
 
 **A request that is not a valid call** is a JSON-RPC error: an unknown tool name, or arguments
 that do not match the tool's input schema (an extra property, an id that is not a ULID) are
@@ -309,8 +312,10 @@ Rows written by REST calls are unchanged.
 
 ## Sending
 
-`send_envelope`, `cancel_envelope` and `resend_invitation` email people. They are offered only
-while this connection may send and it holds `envelopes:write`. Whether it may send
+`send_envelope`, `cancel_envelope` and `resend_invitation` email people. This connection sends,
+cancels and resends only while it may send and it holds `envelopes:write`; while it holds the
+scope and may not send, `send_envelope` asks a person to approve the send instead
+([Asking to send](#asking-to-send)). Whether it may send
 ([agent permissions](../operations/workspace-settings.md#agent-permissions)):
 
 - **A person's OAuth connection**: when an owner or administrator has allowed that person's
@@ -321,18 +326,47 @@ while this connection may send and it holds `envelopes:write`. Whether it may se
   (its **May send** box on the Connected agents page). It is off for every new credential.
 - Each change is audited, with the values before and after and who changed it
   (`identity.member_agent_permissions_changed`, `identity.service_credential_mcp_send_changed`).
-- While it may not, the three tools are not in `tools/list` and a call by name is refused with
-  `agent_send_disabled`. Drafts, and every other write, are unaffected: an agent prepares the
-  draft and a person sends it from `console_url`.
-- `whoami` reports `agents_may_send`: true exactly when `send_envelope` is offered to this
-  connection.
+- While it may not, `cancel_envelope` and `resend_invitation` are not in `tools/list` and a call
+  by name is refused with `agent_send_disabled`. `send_envelope` stays listed and asks. Drafts,
+  and every other write, are unaffected.
+- `whoami` reports `agents_may_send`: true exactly when this connection sends, cancels and
+  resends; and `agents_may_request_send`: true exactly when it holds `envelopes:write` and may not
+  send, so `send_envelope` asks. At most one of them is true.
 - It is read on every request; a client sees a change on its next call. There is no
   `notifications/tools/list_changed`, because the server keeps no session to send it on.
-- A person's permission governs their agents everywhere: over the REST API the same three
-  operations answer `403 agent_send_disabled` for their OAuth connection
+- A person's permission governs their agents everywhere: over the REST API, cancel and resend
+  answer `403 agent_send_disabled` for their OAuth connection, and send asks exactly as here
   ([native-v1.md](native-v1.md#oauth-for-a-persons-agent)). A service credential's flag governs
   MCP only: calling the REST API it sends as its scopes allow, as it always has, because that is
   an integration a person wrote and configured.
+
+### Asking to send
+
+A connection that may not send calls `send_envelope` as usual. Nothing is sent: a **send
+request** is recorded on the draft, and the result is the draft with `approval: "pending"`, its
+`send_request` and its `console_url`
+([workspace-settings.md](../operations/workspace-settings.md#send-requests)).
+
+- **Who is told.** The person the agent acts for and the workspace's owners and administrators
+  (for a service credential, the owners and administrators): one email each, and the request on
+  the agreement's page and in the agreements list.
+- **Who decides.** Any of them may decline, with an optional reason. Those who may send
+  envelopes in the workspace may approve; the envelope is then sent as the person who approved,
+  through the ordinary send, exactly as the draft stood when the agent asked.
+- **What is approved is what was asked.** The request pins a digest of the draft (title,
+  documents, recipients and their order and roles, values already filled in, contract, settings).
+  Any edit to the draft cancels the request (`invalidated`, `draft_changed`); ask again after
+  editing. A person sending or discarding the draft also settles it (`envelope_sent`,
+  `envelope_closed`).
+- **Expiry.** A request nobody decides lapses after `esign.agents.send_request_ttl_hours` (seven
+  days by default).
+- **Following it.** `get_envelope` returns `send_request` with `state` one of `pending`,
+  `approved`, `declined` (with `decline_reason`), `expired` or `invalidated` (with
+  `invalidated_reason`). A request past its time, or whose draft changed, reads as settled at
+  once.
+- **Asking again.** While a request is pending, `send_envelope` returns it rather than making a
+  second; the same `idempotency_key` replays the first result. After it is settled, asking again
+  makes a new one.
 
 `resend_invitation` keeps the console's limits: only a recipient being waited on, and not within
 `esign.signing.resend_cooldown_minutes` of their last invitation or reminder.
@@ -462,7 +496,7 @@ Whatever a credential's scopes, a person's role or a workspace's settings, no MC
 - **Exceed the person's role.** An OAuth connection's scopes are cut down to the role on every
   call; an `auditor` connection only reads.
 - **Send, cancel or resend unless an owner or administrator has allowed it** for that person or
-  credential ([Sending](#sending)).
+  credential ([Sending](#sending)). Without it, an agent can only ask, and a person sends.
 - **Move document bytes through MCP**, or read a stored file directly: downloads are short-lived
   signed links, uploads go to a signed URL.
 - **Manage people or access**: members, roles, credentials, OAuth connections, webhook endpoints,
@@ -492,7 +526,10 @@ real clients, the console and the switches by hand.
    then to list contracts and templates.
 4. **Prepare a draft** from a published template. It appears in Agreements as a draft, with
    `console_url` opening it.
-5. **Sending is off.** The agent is not offered `send_envelope`; asked to send, it says it cannot.
+5. **Sending is off.** Asked to send, the agent asks instead: `send_envelope` answers
+   `approval: pending`. The sender and the owner are emailed; the agreement shows the request
+   with what would be sent. Decline it with a reason and see the agent read the reason; ask
+   again and approve it, and the invitation arrives.
 6. **Let the sender's agents send** (Members, as an owner: the sender's **Agents may send** box)
    and have the agent send the draft to a synthetic recipient you control. The invitation
    arrives.
@@ -573,11 +610,11 @@ are what `tools/list` returns.
 
 **Who am I.** Scope `mcp:use`. REST operation `getPrincipal`.
 
-Describe the credential this connection uses: the one workspace it belongs to (every other tool sees that workspace and no other), its label and expiry, the scopes it holds, and `agents_may_send`, whether this connection may send envelopes, cancel them and resend invitations. When it is false, prepare drafts and a person sends them. `limits` says how many tool calls this connection may make and how many are left. Call it first to learn which workspace you are in and which tools your scopes allow.
+Describe the credential this connection uses: the one workspace it belongs to (every other tool sees that workspace and no other), its label and expiry, the scopes it holds, `agents_may_send`, whether this connection may send envelopes, cancel them and resend invitations, and `agents_may_request_send`, whether send_envelope instead asks a person to approve the send. `limits` says how many tool calls this connection may make and how many are left. Call it first to learn which workspace you are in and which tools your scopes allow.
 
 No arguments: send `{}`.
 
-Returns the JSON of `GET /api/v1/me` (OpenAPI `getPrincipal`), with `agents_may_send` (Whether send_envelope is offered to this connection: it may send and it holds `envelopes:write`) and `limits` (How many tool calls this connection may make, and how many are left).
+Returns the JSON of `GET /api/v1/me` (OpenAPI `getPrincipal`), with `agents_may_send` (Whether this connection sends, cancels and resends: it may send and it holds `envelopes:write`) and `agents_may_request_send` (Whether send_envelope asks a person to approve the send: it holds `envelopes:write` and may not send) and `limits` (How many tool calls this connection may make, and how many are left).
 
 ### list_envelopes
 
@@ -748,9 +785,9 @@ Returns the JSON of `PATCH /api/v1/envelopes/{envelope}` (OpenAPI `updateEnvelop
 
 **Send an envelope.** Scope `envelopes:write`. REST operation `sendEnvelope`.
 
-Send a draft for signature: the first recipients in signing order are emailed an invitation at once, and the rest as their turn comes. This reaches people and cannot be taken back, only cancelled; send only what the person asked you to send. Every problem that stops it (a missing email, a required value not filled) comes back at once under `details.problems`. The result is the sent envelope: who it went to, in which order, and each recipient's state. Requires `idempotency_key`: retrying with the same key returns the first result and never sends twice.
+Send a draft for signature: the first recipients in signing order are emailed an invitation at once, and the rest as their turn comes. This reaches people and cannot be taken back, only cancelled; send only what the person asked you to send. Every problem that stops it (a missing email, a required value not filled) comes back at once under `details.problems`. The result is the sent envelope: who it went to, in which order, and each recipient's state. When this connection may not send (whoami's `agents_may_request_send`), nothing is sent: the call asks a person to approve the send, and the result is the draft with `approval: pending`, its `send_request` and its `console_url`. A person approves it in the app (the envelope is then sent as them, exactly as the draft stood when you asked) or declines it, with a reason you can read; any edit to the draft first cancels the request. Follow `send_request.state` with get_envelope: `pending`, `approved`, `declined`, `expired` or `invalidated`. Asking again while a request is pending returns that request. Requires `idempotency_key`: retrying with the same key returns the first result and never sends or asks twice.
 
-Write: destructive; reaches people outside the workspace; retried safely with the same `idempotency_key`. **Send**: offered only while this connection may send (see "Sending"); otherwise not listed, and a call is refused with `agent_send_disabled`.
+Write: destructive; reaches people outside the workspace; retried safely with the same `idempotency_key`. **Send**: sends while this connection may send; otherwise it asks a person to approve the send and answers `approval: pending` (see "Sending").
 
 | Argument | Type | Required | Meaning |
 |---|---|---|---|

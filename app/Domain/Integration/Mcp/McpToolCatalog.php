@@ -39,7 +39,8 @@ use stdClass;
  * Reads are `GET`s. Writes prepare drafts and record contract changes; the three that reach a
  * person by email (send, cancel, resend) carry {@see SEND_TAG} and are offered only while the
  * connection may send ({@see AgentSendPolicy}); their REST routes refuse a person's agent the same
- * way ({@see self::sendOperations()}). Every write takes an `idempotency_key`,
+ * way ({@see self::sendOperations()}). Send alone also carries {@see REQUEST_TAG}: a connection that
+ * may not send still calls it, and it asks a person to approve the send instead (issue #252). Every write takes an `idempotency_key`,
  * passed to the route as its `Idempotency-Key` header. No tool carries document bytes: an
  * agreement or a notice letter is PUT to a signed URL from request_upload_url and named by its
  * `document_id`.
@@ -66,7 +67,14 @@ final class McpToolCatalog
     /** The tag of a tool that reaches a person, offered only while the connection may send. */
     public const SEND_TAG = 'send';
 
-    /** The operation whose availability whoami reports as `agents_may_send`. */
+    /**
+     * The tag of the one send tool a connection that may not send can still call: it asks to
+     * send instead, and a person approves or declines (issue #252, App\Domain\Integration\
+     * SendRequests\SendRequests). Cancel and resend stay all-or-nothing.
+     */
+    public const REQUEST_TAG = 'send_request';
+
+    /** The send operation: offered to every connection holding its scope, sending or asking. */
     public const SEND_OPERATION = 'sendEnvelope';
 
     private const IDEMPOTENCY = McpTool::IDEMPOTENCY_ARGUMENT;
@@ -194,11 +202,11 @@ final class McpToolCatalog
                     id: 'getPrincipal',
                     title: 'Who am I',
                     description: 'Describe the credential this connection uses: the one workspace it belongs to (every '
-                        .'other tool sees that workspace and no other), its label and expiry, the scopes it holds, and '
+                        .'other tool sees that workspace and no other), its label and expiry, the scopes it holds, '
                         .'`agents_may_send`, whether this connection may send envelopes, cancel them and resend '
-                        .'invitations. When it is false, prepare drafts and a person sends them. `limits` says how many '
-                        .'tool calls this connection may make and how many are left. Call it first to learn which '
-                        .'workspace you are in and which tools your scopes allow.',
+                        .'invitations, and `agents_may_request_send`, whether send_envelope instead asks a person to '
+                        .'approve the send. `limits` says how many tool calls this connection may make and how many are '
+                        .'left. Call it first to learn which workspace you are in and which tools your scopes allow.',
                     effect: Effect::Read,
                     requirement: new Requirement(scopes: [self::CONNECTION_SCOPE]),
                     rest: new RestBinding('GET', '/me', routeName: 'api.v1.me'),
@@ -212,15 +220,25 @@ final class McpToolCatalog
                                 'description' => 'Whether this connection may send envelopes, cancel them and resend '
                                     .'invitations: true when it may send (for a person\'s connection, their agent '
                                     .'permissions in the workspace allow it; for a service credential, an owner or '
-                                    .'administrator allowed it) and it holds `envelopes:write`. Otherwise false, and a '
-                                    .'person sends the drafts an agent prepares.',
+                                    .'administrator allowed it) and it holds `envelopes:write`. Otherwise false: a '
+                                    .'person sends the drafts an agent prepares, or approves the send it asks for '
+                                    .'(`agents_may_request_send`).',
+                            ],
+                            'agents_may_request_send' => [
+                                'type' => 'boolean',
+                                'description' => 'Whether send_envelope asks rather than sends: true when this connection '
+                                    .'holds `envelopes:write` but may not send. Calling send_envelope then records a send '
+                                    .'request on the draft and answers `approval: pending`; a person approves it (and the '
+                                    .'envelope is sent as them) or declines it in the app. Follow it with get_envelope\'s '
+                                    .'`send_request`. Cancelling and resending stay unavailable.',
                             ],
                             'limits' => self::limitsSchema(),
                         ],
                     ),
                 ),
                 facts: [
-                    'agents_may_send' => 'Whether send_envelope is offered to this connection: it may send and it holds `envelopes:write`.',
+                    'agents_may_send' => 'Whether this connection sends, cancels and resends: it may send and it holds `envelopes:write`.',
+                    'agents_may_request_send' => 'Whether send_envelope asks a person to approve the send: it holds `envelopes:write` and may not send.',
                     'limits' => 'How many tool calls this connection may make, and how many are left.',
                 ],
             ),
@@ -520,8 +538,14 @@ final class McpToolCatalog
                     .'back, only cancelled; send only what the person asked you to send. Every problem that stops it '
                     .'(a missing email, a required value not filled) comes back at once under `details.problems`. The '
                     .'result is the sent envelope: who it went to, in which order, and each recipient\'s state. '
-                    .'Requires `idempotency_key`: retrying with the same key returns the first result and never sends '
-                    .'twice.',
+                    .'When this connection may not send (whoami\'s `agents_may_request_send`), nothing is sent: the '
+                    .'call asks a person to approve the send, and the result is the draft with `approval: pending`, '
+                    .'its `send_request` and its `console_url`. A person approves it in the app (the envelope is then '
+                    .'sent as them, exactly as the draft stood when you asked) or declines it, with a reason you can '
+                    .'read; any edit to the draft first cancels the request. Follow `send_request.state` with '
+                    .'get_envelope: `pending`, `approved`, `declined`, `expired` or `invalidated`. Asking again while '
+                    .'a request is pending returns that request. Requires `idempotency_key`: retrying with the same '
+                    .'key returns the first result and never sends or asks twice.',
                 effect: Effect::ExternalWrite,
                 requirement: new Requirement(scopes: [Scope::EnvelopesWrite->value]),
                 safety: self::retryable('Required: an envelope is sent once whatever the retries.'),
@@ -532,7 +556,7 @@ final class McpToolCatalog
                     self::IDEMPOTENCY => self::idempotencyKey(true),
                 ], ['envelope', self::IDEMPOTENCY]),
                 output: SchemaRef::responseOf('sendEnvelope'),
-                tags: [self::SEND_TAG],
+                tags: [self::SEND_TAG, self::REQUEST_TAG],
             )),
 
             new McpTool(new Operation(

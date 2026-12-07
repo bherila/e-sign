@@ -725,6 +725,24 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Agent send requests (issue #252)
+    |--------------------------------------------------------------------------
+    |
+    | An agent that may not send asks to instead, and a person approves or
+    | declines the request in the app (App\Domain\Integration\SendRequests\
+    | SendRequests). `send_request_ttl_hours` is how long a request waits
+    | before it lapses: seven days by default. Reads report a request past its
+    | time as `expired` at once; `esign:agents:settle-send-requests`, run
+    | hourly by the scheduler, records it.
+    |
+    */
+
+    'agents' => [
+        'send_request_ttl_hours' => (int) env('ESIGN_AGENT_SEND_REQUEST_TTL_HOURS', 168),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Response security headers (Stage 5, issue #41)
     |--------------------------------------------------------------------------
     |

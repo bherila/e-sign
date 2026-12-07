@@ -7,6 +7,7 @@ use App\Domain\Delivery\Events\Console\RemindCommand;
 use App\Domain\Delivery\Health\SchedulerHeartbeat;
 use App\Domain\Evidence\Finalization\Console\ResumeCommand;
 use App\Domain\Evidence\Sealing\Readiness\AttestSealReadiness;
+use App\Domain\Integration\SendRequests\Console\SettleSendRequestsCommand;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
@@ -37,6 +38,13 @@ Schedule::command(ExpireCommand::class)
     ->hourly()
     ->withoutOverlapping()
     ->name('signing:expire');
+
+// Agent send requests past their time, or whose draft changed, are settled and audited (issue
+// #252). Reads already report them as spent; this writes it down for the ones nobody touched.
+Schedule::command(SettleSendRequestsCommand::class)
+    ->hourly()
+    ->withoutOverlapping()
+    ->name('agents:settle-send-requests');
 
 Schedule::command(RemindCommand::class)
     ->daily()

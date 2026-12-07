@@ -438,12 +438,28 @@ def oauth(args) -> None:
     if status != 200 or result.get("isError") or draft.get("state") != "draft":
         fail(f"create_draft_from_template answered {status}", payload)
 
-    # 11. Sending waits for the person's agent permissions: refused, then allowed on the members
-    #     page (the person is an owner, so they raise their own ceiling), then sent.
+    # 11. Sending waits for the person's agent permissions. Until they allow it, the agent asks:
+    #     a send request the person sees on the agreement, with what would be sent, and declines
+    #     with a reason the agent reads. Then they allow it on the members page (the person is an
+    #     owner, so they raise their own ceiling), and the agent sends.
+    status, result, payload = tool("send_envelope", {"envelope": draft["id"], "idempotency_key": "e2e-agent-ask"})
+    asked = result.get("structuredContent") or {}
+    if status != 200 or result.get("isError") or asked.get("approval") != "pending" or asked.get("state") != "draft":
+        fail(f"send_envelope did not ask before the person's agents were allowed to send ({status})", payload)
+    status, agreement, payload = console(person, "GET", f"/workspaces/{workspace}/agreements/{draft['id']}")
+    request = (agreement or {}).get("sendRequest") or {}
+    digest = request.get("digest") or {}
+    if status != 200 or request.get("state") != "pending" or not request.get("canApprove") or len(digest.get("sha256", "")) != 64 \
+            or not digest.get("recipients") or not digest.get("documents"):
+        fail(f"the agreement answered {status} without the pending send request and what it sends", payload)
+    status, agreement, payload = console(person, "POST", request["urls"]["decline"], {"reason": "E2E: not yet"})
+    if status != 200 or ((agreement or {}).get("sendRequest") or {}).get("state") != "declined":
+        fail(f"declining the send request answered {status}", payload)
+    status, result, payload = tool("get_envelope", {"envelope": draft["id"]})
+    read = (result.get("structuredContent") or {}).get("send_request") or {}
+    if status != 200 or result.get("isError") or read.get("state") != "declined" or read.get("decline_reason") != "E2E: not yet":
+        fail(f"get_envelope answered {status} without the declined request and its reason", payload)
     send = {"envelope": draft["id"], "idempotency_key": "e2e-agent-send"}
-    status, result, payload = tool("send_envelope", send)
-    if status != 200 or not result.get("isError") or "agent_send_disabled" not in json.dumps(result):
-        fail(f"send_envelope ran before the person's agents were allowed to send ({status})", payload)
     status, members, payload = console(person, "GET", f"/workspaces/{workspace}/members")
     mine = [row for row in (members or {}).get("members", []) if row.get("isYou")]
     if status != 200 or len(mine) != 1:
@@ -477,7 +493,7 @@ def oauth(args) -> None:
     }).encode(), {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"})
     if status == 200:
         fail("a disconnected connection refreshed its token", page)
-    print(f"OAuth: listed contracts, drafted and sent {draft['id']}, disconnected {client_id}", file=sys.stderr)
+    print(f"OAuth: listed contracts, drafted {draft['id']}, asked to send and was declined, sent it, disconnected {client_id}", file=sys.stderr)
     print(f"{client_id} {draft['id']}")
 
 

@@ -52,8 +52,9 @@ and the compatibility facade whether the OAuth server is on or off.
   code, access token and refresh token the person's clients hold for that workspace in the same
   transaction, under the lock on the membership row that every token issue also takes (audited on
   `identity.member_agent_permissions_changed` as `agent_connections_disconnected` and
-  `access_tokens_revoked`). While send is off their agents cannot send, cancel or resend over
-  MCP or REST (`agent_send_disabled`).
+  `access_tokens_revoked`). While send is off their agents cannot cancel or resend over MCP
+  or REST (`agent_send_disabled`), and asking to send records a send request for a person to
+  approve in the app ([send requests](workspace-settings.md#send-requests)).
 - **Ended by the identity provider, under provider identity enforcement.** In SSO mode with
   enforcement on, every code and token is stamped at consent with the person's provider subject,
   credential generation and recovery epoch, and a disable, deletion, credential reset, restore or

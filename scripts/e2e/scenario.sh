@@ -18,8 +18,9 @@
 #   5. The owner connects an MCP client with OAuth (issues #242, #243): discovery from the
 #      endpoint's challenge, self-registration, sign-in and consent for the workspace, the PKCE
 #      exchange, and calls with the issued token. Proves the profile's Passport keys sign and
-#      verify tokens. The agent lists contracts, drafts from a template the owner published, is
-#      refused sending until the owner allows their own agents to send, then sends; the
+#      verify tokens. The agent lists contracts, drafts from a template the owner published, asks
+#      to send (the owner declines the request on the agreement, and the agent reads why) until
+#      the owner allows their own agents to send, then sends; the
 #      owner disconnects it on the Connected agents page and its token and refresh are refused.
 #      The audit trail must name the owner, the client and `via: mcp` for the draft and the send,
 #      and record the permission change and the disconnect.
@@ -161,11 +162,15 @@ e2e_oauth() {
         || die "The agent's envelope is not sent"
     count=$(sql "SELECT COUNT(*) FROM esign_audit_events WHERE action IN ('integration.native.envelope_created', 'integration.native.envelope_sent') AND actor_type='user' AND JSON_UNQUOTE(JSON_EXTRACT(payload, '\$.via'))='mcp' AND JSON_UNQUOTE(JSON_EXTRACT(payload, '\$.oauth_client.id'))='${client}'")
     [ "$count" = 2 ] || die "Expected the draft and the send audited as the owner via MCP, found ${count}"
+    count=$(sql "SELECT COUNT(*) FROM esign_audit_events WHERE action='agents.send_request_created' AND actor_type='user' AND JSON_UNQUOTE(JSON_EXTRACT(payload, '\$.via'))='mcp' AND JSON_UNQUOTE(JSON_EXTRACT(payload, '\$.requested_via'))='mcp'")
+    [ "$count" = 1 ] || die "Expected the agent's send request audited as the owner via MCP, found ${count}"
+    count=$(sql "SELECT COUNT(*) FROM esign_audit_events WHERE action='agents.send_request_declined' AND actor_type='user' AND JSON_UNQUOTE(JSON_EXTRACT(payload, '\$.reason'))='E2E: not yet'")
+    [ "$count" = 1 ] || die "Expected the declined send request audited with its reason, found ${count}"
     count=$(sql "SELECT COUNT(*) FROM esign_audit_events WHERE action='identity.member_agent_permissions_changed' AND actor_type='user' AND JSON_UNQUOTE(JSON_EXTRACT(payload, '\$.to.send_ceiling'))='true'")
     [ "$count" = 1 ] || die "Expected one audited change allowing the owner's agents to send, found ${count}"
     count=$(sql "SELECT COUNT(*) FROM esign_audit_events WHERE action='identity.agent_connection_disconnected' AND actor_type='user' AND JSON_UNQUOTE(JSON_EXTRACT(payload, '\$.oauth_client.id'))='${client}'")
     [ "$count" = 1 ] || die "Expected the disconnect audited, found ${count}"
-    echo "audited: draft and send via MCP as the owner, the permission change, the disconnect"
+    echo "audited: draft, send request and send via MCP as the owner, the decline, the permission change, the disconnect"
 }
 
 e2e_run() {
