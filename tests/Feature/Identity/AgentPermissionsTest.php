@@ -231,7 +231,10 @@ final class AgentPermissionsTest extends TestCase
         $offMember = DocumentWorkspace::memberOf($off->workspace, WorkspaceRole::Sender);
         $offCredential = $off->credential([Scope::McpUse, Scope::EnvelopesWrite]);
 
-        // As the release before: no per-person permissions yet, one workspace switched on.
+        // As the release before: no per-person permissions yet, one workspace switched on. The
+        // switch's column is gone since, so it is put back first, as rolling back would.
+        $drop = require database_path('migrations/2026_12_19_000001_drop_agents_may_send_from_workspaces.php');
+        $drop->down();
         $migration = require database_path('migrations/2026_12_16_000001_move_agent_permissions_to_memberships_and_credentials.php');
         $migration->down();
         $this->assertFalse(Schema::hasColumn('workspace_memberships', 'agent_send_ceiling'));
@@ -256,8 +259,16 @@ final class AgentPermissionsTest extends TestCase
             $this->assertTrue((bool) $membership->agent_send_choice);
         }
 
-        // The old column is left for a later release to drop, and nothing reads it now.
+        // The move leaves the old column for the next release to drop, which then drops it.
         $this->assertTrue(Schema::hasColumn('workspaces', 'agents_may_send'));
+        $drop->up();
+        $this->assertFalse(Schema::hasColumn('workspaces', 'agents_may_send'));
+        $this->assertTrue((bool) $row($allowedMember, $allowed->workspace)->agent_send_ceiling);
+    }
+
+    public function test_the_workspace_wide_switch_is_gone(): void
+    {
+        $this->assertFalse(Schema::hasColumn('workspaces', 'agents_may_send'));
     }
 
     private function membership(User $user, ?Workspace $workspace = null): WorkspaceMembership

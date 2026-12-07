@@ -91,7 +91,7 @@ While `mcp_may_send` is off, the credential's `send_envelope` over MCP asks inst
 These replace the workspace's single **Agents may send envelopes** setting. The migration keeps
 what it allowed: in a workspace where it was on, every member's send ceiling and every service
 credential's `mcp_may_send` start on; elsewhere they start off. The old `workspaces.agents_may_send`
-column is no longer read or written and is dropped in a later release.
+column was kept for one release and then dropped (migration `2026_12_19_000001`).
 
 ### Send requests
 
