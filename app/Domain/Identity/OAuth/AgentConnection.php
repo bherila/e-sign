@@ -24,8 +24,8 @@ use Illuminate\Support\Str;
  * @property int $workspace_id
  * @property int $user_id
  * @property string $client_id
- * @property string|null $resource
- * @property list<string>|null $scopes
+ * @property string|null $resource The latest token's protected resource: activity bookkeeping, not what the connection may do.
+ * @property list<string>|null $scopes The latest token's scopes: activity bookkeeping, not what the connection may do.
  * @property CarbonImmutable $created_at
  * @property CarbonImmutable|null $last_used_at
  * @property CarbonImmutable|null $disconnected_at Set by a disconnect; cleared only by a fresh consent.

@@ -131,7 +131,7 @@ class ConnectedAgentsController extends Controller
                 'url' => route('connected-agents.permissions.update', $key),
             ],
             'connections' => array_map(
-                fn (array $row): array => $this->connectionRow($row['connection'], $row['client'], $viewer, $manages, $roles->get($row['connection']->user_id), $key),
+                fn (array $row): array => $this->connectionRow($row['connection'], $row['client'], $row['grants'], $viewer, $manages, $roles->get($row['connection']->user_id), $key),
                 $this->connections->live($workspace, $manages ? null : $viewer),
             ),
             // Only for those who may revoke them: a credential's label and prefix are an
@@ -146,10 +146,11 @@ class ConnectedAgentsController extends Controller
     }
 
     /**
+     * @param  list<array{resource: string|null, scopes: list<string>, recorded: bool}>  $grants
      * @param  array{workspace: string}  $key
      * @return array<string, mixed>
      */
-    private function connectionRow(AgentConnection $connection, Client $client, User $viewer, bool $manages, mixed $role, array $key): array
+    private function connectionRow(AgentConnection $connection, Client $client, array $grants, User $viewer, bool $manages, mixed $role, array $key): array
     {
         $role = $role instanceof WorkspaceRole ? $role : WorkspaceRole::tryFrom((string) $role);
         $own = $connection->user_id === (int) $viewer->getKey();
@@ -159,12 +160,17 @@ class ConnectedAgentsController extends Controller
             'client' => ['id' => (string) $client->getKey(), 'name' => (string) $client->name],
             'person' => ['name' => (string) $connection->user?->name, 'isYou' => $own],
             'role' => $role?->label(),
-            'resource' => $connection->resource,
-            // What the connection may do now: what was consented, cut down to the person's role.
-            'scopes' => $role === null ? [] : array_map(
-                static fn (Scope $scope): string => $scope->value,
-                AgentScopeCeiling::effective($connection->scopes ?? [], $role),
-            ),
+            // What the connection may do now: for each protected resource its live tokens reach,
+            // every scope they carry, cut down to the person's role. Not the latest token's alone:
+            // an earlier, broader grant stays usable until it is revoked or expires.
+            'grants' => array_map(static fn (array $grant): array => [
+                'resource' => $grant['resource'],
+                'scopes' => $role === null ? [] : array_map(
+                    static fn (Scope $scope): string => $scope->value,
+                    AgentScopeCeiling::effective($grant['scopes'], $role),
+                ),
+                'scopesRecorded' => $grant['recorded'],
+            ], $grants),
             'createdAt' => $connection->created_at->toIso8601String(),
             'lastUsedAt' => $connection->last_used_at?->toIso8601String(),
             'disconnectUrl' => $own || $manages
