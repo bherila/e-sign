@@ -32,6 +32,7 @@ use App\Domain\Evidence\Sealing\Console\RotateSealCommand;
 use App\Domain\Evidence\Sealing\Console\SealAttestCommand;
 use App\Domain\Evidence\Sealing\Console\SealStatusCommand;
 use App\Domain\Evidence\Sealing\HttpTimestampAuthority;
+use App\Domain\Evidence\Sealing\ManifestSealer;
 use App\Domain\Evidence\Sealing\SealCertificateDirectory;
 use App\Domain\Evidence\Sealing\SealMaterial;
 use App\Domain\Evidence\Sealing\TcLibPdfArtifactValidator;
@@ -104,6 +105,21 @@ final class EvidenceServiceProvider extends ServiceProvider
                     return SealMaterial::fromConfig($seal);
                 },
                 timestampAuthority: $app->make(TimestampAuthority::class),
+            );
+        });
+
+        // The export manifest's signature: the sealer's own material, resolved fresh at export
+        // time so it is always the key that is active then, whichever key sealed the PDF.
+        $this->app->bind(ManifestSealer::class, function (Application $app): ManifestSealer {
+            $configRepository = $app->make('config');
+
+            return new ManifestSealer(
+                material: static function () use ($configRepository): SealMaterial {
+                    /** @var array<string, mixed> $seal */
+                    $seal = $configRepository->get('esign.seal', []);
+
+                    return SealMaterial::fromConfig($seal);
+                },
             );
         });
 

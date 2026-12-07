@@ -10,6 +10,8 @@ use App\Domain\Evidence\Finalization\Artifacts\ArtifactStore;
 use App\Domain\Evidence\Finalization\EvidenceDocument;
 use App\Domain\Evidence\Finalization\EvidenceExporter;
 use App\Domain\Evidence\Finalization\FinalizationInput;
+use App\Domain\Evidence\Sealing\ManifestSealer;
+use App\Domain\Evidence\Sealing\SealCertificate;
 use App\Domain\Signing\Envelopes\AttestationDigest;
 use App\Domain\Signing\Models\Envelope;
 use App\Domain\Signing\Models\RecipientAttestation;
@@ -18,6 +20,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Symfony\Component\Process\Process;
 use Tests\Support\FinalizationScenario;
+use Tests\Support\SealingFixtures;
 use Tests\Support\SigningScenario;
 use Tests\TestCase;
 use ZipArchive;
@@ -81,6 +84,7 @@ class OfflineEvidenceVerifierTest extends TestCase
         $this->assertSame('PASS', $report['by_check']['digest_index']['status']);
         $this->assertSame('PASS', $report['by_check']['seal-certificate']['status']);
         $this->assertSame('PASS', $report['by_check']['artifact:executed_pdf']['status']);
+        $this->assertSame('PASS', $report['by_check']['manifest-seal']['status'], $report['output']);
 
         // What it cannot recompute is exactly what the evidence says needs privileged records:
         // signer-specific values (a signature image is not exported as data), and the seal binding.
@@ -181,7 +185,8 @@ class OfflineEvidenceVerifierTest extends TestCase
         $directory = $this->extract($this->bundle($envelope));
 
         // Move the second acceptance by one hour, and re-list evidence.json in the manifest so
-        // the member digests all still match: only the recomputed attestation digest can notice.
+        // the member digests all still match. Two checks notice, independently: the manifest
+        // seal (the manifest was rewritten) and the recomputed attestation digest.
         $evidence = json_decode((string) file_get_contents($directory.'/evidence.json'), true, 512, JSON_THROW_ON_ERROR);
         $this->assertSame($second->public_id, $evidence['attestation_chain'][1]['attestation']);
         $evidence['attestation_chain'][1]['accepted_at'] = $second->accepted_at->utc()->addHour()->format(AttestationDigest::TIME_FORMAT);
@@ -192,7 +197,200 @@ class OfflineEvidenceVerifierTest extends TestCase
         $this->assertSame(2, $report['exit'], $report['output']);
         $this->assertSame('PASS', $report['by_check']['file:evidence.json']['status']);
         $this->assertSame('FAIL', $report['by_check']['attestation_sha256:'.$second->public_id]['status']);
+        $this->assertSame('FAIL', $report['by_check']['manifest-seal']['status']);
+        $this->assertSame(2, $report['summary']['FAIL'], $report['output']);
+    }
+
+    public function test_an_export_carries_a_detached_manifest_signature_by_the_recorded_certificate(): void
+    {
+        $scenario = FinalizationScenario::signed();
+        $scenario->finalizer()->finalize($scenario->envelope);
+        $envelope = $scenario->envelope->refresh();
+
+        $zipPath = $this->bundle($envelope);
+        $active = SealCertificate::fromPath(SealingFixtures::KEY_ID, base_path('tests/Fixtures/crypto/seal.test.crt'));
+
+        // The signature is a separate member, over the manifest's bytes exactly as the archive
+        // holds them, and the manifest names the key and certificate that made it.
+        $zip = new ZipArchive;
+        $this->assertTrue($zip->open($zipPath) === true);
+        $manifestBytes = (string) $zip->getFromName(EvidenceExporter::MANIFEST);
+        $signature = $zip->getFromName(EvidenceExporter::MANIFEST_SIGNATURE);
+        $zip->close();
+
+        $this->assertIsString($signature);
+        $manifest = json_decode($manifestBytes, true, 512, JSON_THROW_ON_ERROR);
+        $this->assertTrue($manifest['manifest_seal']['sealed']);
+        $this->assertSame(SealingFixtures::KEY_ID, $manifest['manifest_seal']['seal_key_id']);
+        $this->assertSame($active->fingerprint, $manifest['manifest_seal']['certificate_sha256']);
+        $this->assertSame($active->fingerprint, ManifestSealer::signerFingerprint($manifestBytes, $signature));
+
+        // The script reaches the same signer, from the archive alone.
+        $report = $this->verify($zipPath);
+        $this->assertSame(0, $report['exit'], $report['output']);
+        $this->assertSame('PASS', $report['by_check']['manifest-seal']['status']);
+        $this->assertSame($active->fingerprint, $report['by_check']['manifest-seal']['computed']);
+        $this->assertArrayNotHasKey('file:'.EvidenceExporter::MANIFEST_SIGNATURE, $report['by_check']);
+
+        // The same holds for an extracted directory.
+        $report = $this->verify($this->extract($zipPath));
+        $this->assertSame('PASS', $report['by_check']['manifest-seal']['status'], $report['output']);
+    }
+
+    public function test_a_tampered_manifest_fails_the_manifest_seal(): void
+    {
+        $scenario = FinalizationScenario::signed();
+        $scenario->finalizer()->finalize($scenario->envelope);
+        $directory = $this->extract($this->bundle($scenario->envelope->refresh()));
+
+        // One byte of the manifest itself, nothing it lists: every file check still passes.
+        $manifest = (string) file_get_contents($directory.'/manifest.json');
+        file_put_contents($directory.'/manifest.json', str_replace('"exported_at":"', '"exported_at":"1', $manifest));
+
+        $report = $this->verify($directory);
+
+        $this->assertSame(2, $report['exit'], $report['output']);
+        $this->assertSame('FAIL', $report['by_check']['manifest-seal']['status']);
+        $this->assertStringContainsString('does not verify', $report['by_check']['manifest-seal']['detail']);
         $this->assertSame(1, $report['summary']['FAIL'], $report['output']);
+    }
+
+    public function test_a_tampered_member_relisted_in_the_manifest_is_caught_only_by_the_manifest_seal(): void
+    {
+        $scenario = FinalizationScenario::signed();
+        $scenario->finalizer()->finalize($scenario->envelope);
+        $directory = $this->extract($this->bundle($scenario->envelope->refresh()));
+
+        // The validation report is digested nowhere but the manifest. Edit it and re-list it
+        // consistently: before the manifest was sealed, nothing could notice.
+        $report = json_decode((string) file_get_contents($directory.'/validation-report.json'), true, 512, JSON_THROW_ON_ERROR);
+        $report['failures'] = ['synthetic edit after export'];
+        $this->rewrite($directory, 'validation-report.json', json_encode($report, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+
+        $result = $this->verify($directory);
+
+        $this->assertSame(2, $result['exit'], $result['output']);
+        $this->assertSame('PASS', $result['by_check']['file:validation-report.json']['status']);
+        $this->assertSame('FAIL', $result['by_check']['manifest-seal']['status']);
+        $this->assertSame(1, $result['summary']['FAIL'], $result['output']);
+    }
+
+    public function test_a_manifest_re_signed_by_another_certificate_or_stripped_of_its_signature_fails(): void
+    {
+        $scenario = FinalizationScenario::signed();
+        $scenario->finalizer()->finalize($scenario->envelope);
+        $zipPath = $this->bundle($scenario->envelope->refresh());
+
+        // Rewritten and re-signed with a key the manifest does not name: the signature verifies,
+        // but its certificate is not the recorded one.
+        $directory = $this->extract($zipPath);
+        $this->rewrite($directory, 'validation-report.json', '{"synthetic":"replacement"}');
+        $other = SealingFixtures::materialB();
+        file_put_contents(
+            $directory.'/'.EvidenceExporter::MANIFEST_SIGNATURE,
+            (new ManifestSealer(static fn () => $other))->sign((string) file_get_contents($directory.'/manifest.json'), $other->certificateFingerprint),
+        );
+
+        $report = $this->verify($directory);
+        $seal = $report['by_check']['manifest-seal'];
+
+        $this->assertSame(2, $report['exit'], $report['output']);
+        $this->assertSame('FAIL', $seal['status']);
+        $this->assertSame($other->certificateFingerprint, $seal['computed']);
+        $this->assertStringContainsString('the manifest records', $seal['detail']);
+
+        // The signature removed while the manifest still says it is sealed.
+        $directory = $this->extract($zipPath);
+        unlink($directory.'/'.EvidenceExporter::MANIFEST_SIGNATURE);
+
+        $report = $this->verify($directory);
+        $this->assertSame(2, $report['exit'], $report['output']);
+        $this->assertSame('FAIL', $report['by_check']['manifest-seal']['status']);
+    }
+
+    public function test_after_a_rotation_an_old_envelope_exports_signed_by_the_current_key_with_its_own_pdf_certificate(): void
+    {
+        $scenario = FinalizationScenario::signed();
+        $scenario->finalizer()->finalize($scenario->envelope);
+        $envelope = $scenario->envelope->refresh();
+
+        $keyA = SealCertificate::fromPath(SealingFixtures::KEY_ID, base_path('tests/Fixtures/crypto/seal.test.crt'));
+        $keyB = SealCertificate::fromPath(SealingFixtures::KEY_ID_B, base_path('tests/Fixtures/crypto/seal-b.test.crt'));
+
+        // Rotate: key B is active; key A keeps only its certificate, as a retired key.
+        config([
+            'esign.seal.key_id' => SealingFixtures::KEY_ID_B,
+            'esign.seal.certificate_path' => base_path('tests/Fixtures/crypto/seal-b.test.crt'),
+            'esign.seal.private_key_path' => base_path('tests/Fixtures/crypto/seal-b.test.pkey'),
+            'esign.seal.chain_path' => base_path('tests/Fixtures/crypto/root-b.test.crt'),
+            'esign.seal.retired_keys' => [[
+                'key_id' => SealingFixtures::KEY_ID,
+                'certificate_path' => base_path('tests/Fixtures/crypto/seal.test.crt'),
+                'chain_path' => base_path('tests/Fixtures/crypto/root.test.crt'),
+            ]],
+        ]);
+
+        $zipPath = $this->bundle($envelope);
+        $report = $this->verify($zipPath);
+
+        $this->assertSame(0, $report['exit'], $report['output']);
+
+        // The PDF seal is still attributed to key A, and A's certificate is the one bundled...
+        $this->assertSame('PASS', $report['by_check']['seal-certificate']['status']);
+        $this->assertSame($keyA->fingerprint, $report['by_check']['seal-certificate']['computed']);
+
+        // ...while the manifest is signed by key B, the key active at export time.
+        $this->assertSame('PASS', $report['by_check']['manifest-seal']['status']);
+        $this->assertSame($keyB->fingerprint, $report['by_check']['manifest-seal']['computed']);
+        $this->assertStringContainsString(SealingFixtures::KEY_ID_B, $report['by_check']['manifest-seal']['detail']);
+
+        $zip = new ZipArchive;
+        $this->assertTrue($zip->open($zipPath) === true);
+        $manifest = json_decode((string) $zip->getFromName(EvidenceExporter::MANIFEST), true, 512, JSON_THROW_ON_ERROR);
+        $zip->close();
+
+        $this->assertSame(SealingFixtures::KEY_ID, $manifest['seal_key_id']);
+        $this->assertSame($keyA->fingerprint, $manifest['seal_certificate_sha256']);
+        $this->assertSame(SealingFixtures::KEY_ID_B, $manifest['manifest_seal']['seal_key_id']);
+        $this->assertSame($keyB->fingerprint, $manifest['manifest_seal']['certificate_sha256']);
+    }
+
+    public function test_an_export_made_without_a_usable_seal_key_says_its_manifest_is_not_sealed(): void
+    {
+        $scenario = FinalizationScenario::signed();
+        $scenario->finalizer()->finalize($scenario->envelope);
+        $envelope = $scenario->envelope->refresh();
+
+        // The deployment loses its seal key after the agreement was sealed (or never had one,
+        // as in development). The evidence is intact, so the export is still written.
+        config(['esign.seal.private_key_path' => '']);
+
+        $zipPath = $this->bundle($envelope);
+
+        $zip = new ZipArchive;
+        $this->assertTrue($zip->open($zipPath) === true);
+        $this->assertFalse($zip->locateName(EvidenceExporter::MANIFEST_SIGNATURE));
+        $manifest = json_decode((string) $zip->getFromName(EvidenceExporter::MANIFEST), true, 512, JSON_THROW_ON_ERROR);
+        $zip->close();
+
+        $this->assertFalse($manifest['manifest_seal']['sealed']);
+        $this->assertStringContainsString('ESIGN_SEAL_PRIVATE_KEY_PATH is empty', $manifest['manifest_seal']['reason']);
+        $this->assertStringContainsString('This manifest is NOT sealed', implode(' ', $manifest['notes']));
+        $this->assertStringNotContainsString(base_path(), json_encode($manifest, JSON_UNESCAPED_SLASHES) ?: '');
+
+        // The verifier says so, as its own status: not a pass, and not a failure.
+        $report = $this->verify($zipPath);
+
+        $this->assertSame(0, $report['exit'], $report['output']);
+        $this->assertSame('NOT-SEALED', $report['by_check']['manifest-seal']['status']);
+        $this->assertStringContainsString('ESIGN_SEAL_PRIVATE_KEY_PATH is empty', $report['by_check']['manifest-seal']['detail']);
+        $this->assertSame(1, $report['summary']['NOT-SEALED']);
+        $this->assertSame(0, $report['summary']['FAIL']);
+
+        // A sealed-looking signature added beside an unsealed manifest is not believed either.
+        $directory = $this->extract($zipPath);
+        file_put_contents($directory.'/'.EvidenceExporter::MANIFEST_SIGNATURE, 'not a signature');
+        $this->assertSame('FAIL', $this->verify($directory)['by_check']['manifest-seal']['status']);
     }
 
     public function test_tampering_with_the_exported_material_values_or_a_member_file_makes_the_verifier_fail(): void

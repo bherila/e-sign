@@ -11,6 +11,7 @@ use App\Domain\Evidence\Finalization\Artifacts\ArtifactKind;
 use App\Domain\Evidence\Finalization\EvidenceExporter;
 use App\Domain\Evidence\Retention\ArtifactIntegrityVerifier;
 use App\Domain\Evidence\Sealing\Console\RotateSealCommand;
+use App\Domain\Evidence\Sealing\ManifestSealer;
 use App\Domain\Evidence\Sealing\SealCertificate;
 use App\Domain\Evidence\Sealing\SealCertificateDirectory;
 use App\Domain\Evidence\Sealing\TcLibPdfArtifactValidator;
@@ -138,6 +139,17 @@ final class SealRotationDrillTest extends TestCase
             (string) $exportA['files']['seal-certificate.pem'],
             'The retired key\'s chain travels with its certificate.',
         );
+
+        // The manifest itself is signed at export time, so by the key active now (B), not the
+        // retired key A whose private half this deployment no longer configures. It names both.
+        $this->assertTrue($exportA['manifest']['manifest_seal']['sealed']);
+        $this->assertSame(SealingFixtures::KEY_ID_B, $exportA['manifest']['manifest_seal']['seal_key_id']);
+        $this->assertSame($keyBCertificate->fingerprint, $exportA['manifest']['manifest_seal']['certificate_sha256']);
+        $this->assertSame($keyBCertificate->fingerprint, ManifestSealer::signerFingerprint(
+            $exportA['files'][EvidenceExporter::MANIFEST],
+            $exportA['files'][EvidenceExporter::MANIFEST_SIGNATURE],
+        ));
+        $this->assertNotSame($exportA['manifest']['seal_certificate_sha256'], $exportA['manifest']['manifest_seal']['certificate_sha256']);
 
         $exportB = $this->export($second);
 
@@ -353,10 +365,11 @@ final class SealRotationDrillTest extends TestCase
         /** @var array<string, mixed> $manifest */
         $manifest = json_decode($files[EvidenceExporter::MANIFEST], true, 32, JSON_THROW_ON_ERROR);
 
-        // Whatever else is true, every file the archive holds is listed with its digest.
+        // Whatever else is true, every file the archive holds is listed with its digest, except
+        // the manifest and the signature over it.
         $listed = array_column($manifest['files'], 'sha256', 'file');
         foreach ($files as $name => $bytes) {
-            if ($name !== EvidenceExporter::MANIFEST) {
+            if (! in_array($name, [EvidenceExporter::MANIFEST, EvidenceExporter::MANIFEST_SIGNATURE], true)) {
                 $this->assertSame($listed[$name] ?? null, hash('sha256', $bytes), $name.' is not listed correctly.');
             }
         }

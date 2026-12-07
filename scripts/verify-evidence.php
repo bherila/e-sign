@@ -11,6 +11,10 @@ declare(strict_types=1);
  *
  *   - each member file's SHA-256 and size against manifest.json, and that nothing unlisted
  *     was added;
+ *   - the manifest seal: manifest.json.p7s is a detached CMS signature over the exact bytes of
+ *     manifest.json, and its signing certificate is the one manifest_seal records. The
+ *     signature alone is checked, not a path from that certificate to any trust anchor. An
+ *     export without the signature is reported NOT-SEALED with the reason the manifest gives;
  *   - each published artifact's digest in evidence.json against the file in the export, and
  *     the bundled seal certificate's DER fingerprint against the one the evidence records;
  *   - the document digest (one reviewed revision) or the esign.document_set.v1 set digest;
@@ -21,16 +25,19 @@ declare(strict_types=1);
  *     in full;
  *   - that the flat digest_index repeats exactly the digests recorded elsewhere.
  *
- * Each check prints PASS, FAIL, or NOT-RECOMPUTABLE with the reason. NOT-RECOMPUTABLE is not
- * a failure: it names evidence that needs records only the service holds (an
- * esign.attestation.v1 digest hashes the raw session reference and client evidence; a
- * signature image's digest needs the image) or a file this export does not contain.
+ * Each check prints PASS, FAIL, NOT-RECOMPUTABLE or NOT-SEALED with the reason.
+ * NOT-RECOMPUTABLE is not a failure: it names evidence that needs records only the service
+ * holds (an esign.attestation.v1 digest hashes the raw session reference and client evidence;
+ * a signature image's digest needs the image) or a file this export does not contain.
+ * NOT-SEALED is not a failure either, but it is not reassurance: it means nothing in the export
+ * detects a consistent rewrite of the manifest and the files it lists.
  *
- * What a clean run means, and what it does not: the export is internally consistent and has
- * not been altered since it was written by anything that did not also recompute every digest
- * in it. It is not an independent witness — the service that wrote it could have written a
- * different, equally consistent record — and it does not validate the PDF seal; validate
- * executed-agreement.pdf with a PDF signature validator for that.
+ * What a clean run means, and what it does not: the export is internally consistent and, when
+ * the manifest seal passes, has not been altered since it was signed by anyone without the
+ * service seal key. It is not an independent witness — the service that wrote and signed it
+ * could have written and signed a different, equally consistent record — and it does not
+ * validate the PDF seal; validate executed-agreement.pdf with a PDF signature validator for
+ * that.
  *
  * Usage:
  *   php scripts/verify-evidence.php <export.zip | extracted-directory> [--json]
@@ -39,7 +46,9 @@ declare(strict_types=1);
  *
  * Deliberately dependency-free and standalone (no Composer autoload, no application boot),
  * like scripts/check-audit.php: a reader of an export should not need the application to
- * check it. The canonical encoding is PHP's json_encode with JSON_UNESCAPED_SLASHES and
+ * check it. The zip extension reads an archive (a directory needs none) and the openssl
+ * extension checks the manifest signature; without openssl that one check is
+ * NOT-RECOMPUTABLE. The canonical encoding is PHP's json_encode with JSON_UNESCAPED_SLASHES and
  * JSON_UNESCAPED_UNICODE — the application's App\Domain\Signing\Fields\CanonicalValue — and
  * tests/Feature/Evidence/OfflineEvidenceVerifierTest.php holds the two to the same bytes.
  */
@@ -51,10 +60,12 @@ const EXIT_FAILED = 2;
 const PASS = 'PASS';
 const FAIL = 'FAIL';
 const NOT_RECOMPUTABLE = 'NOT-RECOMPUTABLE';
+const NOT_SEALED = 'NOT-SEALED';
 
 const CANONICAL_FLAGS = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR;
 
 const MANIFEST = 'manifest.json';
+const MANIFEST_SIGNATURE = 'manifest.json.p7s';
 const EVIDENCE = 'evidence.json';
 const CERTIFICATE = 'seal-certificate.pem';
 
@@ -112,8 +123,14 @@ function main(array $argv): int
         $counts = summary($results);
         echo "\n".$counts[PASS].' passed, '.$counts[FAIL].' failed, '.$counts[NOT_RECOMPUTABLE]
             ." not recomputable offline.\n";
-        echo "A clean run means the export is internally consistent; it is not an independent witness, and\n"
-            ."it does not validate the PDF seal. Validate executed-agreement.pdf with a PDF signature validator.\n";
+
+        if ($counts[NOT_SEALED] > 0) {
+            echo "The manifest is NOT sealed: nothing in this export detects a consistent rewrite of it.\n";
+        }
+
+        echo "A clean run means the export is internally consistent and, with a sealed manifest, unaltered since\n"
+            ."the service signed it. It is the service vouching for itself, not an independent witness, and it\n"
+            ."does not validate the PDF seal. Validate executed-agreement.pdf with a PDF signature validator.\n";
     }
 
     return $failed === 0 ? EXIT_OK : EXIT_FAILED;
@@ -125,7 +142,7 @@ function main(array $argv): int
  */
 function summary(array $results): array
 {
-    $counts = [PASS => 0, FAIL => 0, NOT_RECOMPUTABLE => 0];
+    $counts = [PASS => 0, FAIL => 0, NOT_RECOMPUTABLE => 0, NOT_SEALED => 0];
 
     foreach ($results as $result) {
         $counts[$result['status']]++;
@@ -301,7 +318,9 @@ function verifyBundle(array $bundle): array
 
     // 1. Every listed member is present with the digest and size the manifest records.
     $files = [];
-    $listed = [MANIFEST => true];
+    // The signature cannot be listed in the manifest it signs; the manifest-seal check below
+    // accounts for it instead.
+    $listed = [MANIFEST => true, MANIFEST_SIGNATURE => true];
 
     foreach ($manifest['files'] as $entry) {
         $name = (string) ($entry['file'] ?? '');
@@ -330,6 +349,9 @@ function verifyBundle(array $bundle): array
             $results[] = result(FAIL, 'file:'.$name, 'present in the export but not listed in the manifest');
         }
     }
+
+    // 1a. The manifest seal, over the manifest's bytes exactly as they are in the export.
+    $results[] = verifyManifestSeal($bundle, $manifest, $manifestJson);
 
     $evidenceJson = isset($files[EVIDENCE]) ? readMember($bundle, EVIDENCE) : null;
 
@@ -495,6 +517,128 @@ function verifyArtifacts(array $bundle, array $evidence, array $manifest, array 
     }
 
     return $results;
+}
+
+/**
+ * The manifest seal: a detached CMS signature over the exact bytes of manifest.json, by the
+ * certificate the manifest itself names in `manifest_seal`.
+ *
+ * Only the signature is checked. Whether the signing certificate chains to anything a reader
+ * trusts is not: the CMS carries the chain the service configured, and a relying party who
+ * wants that judgement makes it against their own anchors, as for the PDF seal.
+ *
+ * @param  array{zip: ZipArchive|null, dir: string|null}  $bundle
+ * @param  array<string, mixed>  $manifest
+ * @return array{status: string, check: string, detail: string, computed?: string|null}
+ */
+function verifyManifestSeal(array $bundle, array $manifest, string $manifestBytes): array
+{
+    $check = 'manifest-seal';
+    $seal = is_array($manifest['manifest_seal'] ?? null) ? $manifest['manifest_seal'] : [];
+    $claimsSealed = ($seal['sealed'] ?? null) === true;
+    $signature = readMember($bundle, MANIFEST_SIGNATURE);
+
+    if ($signature === null) {
+        if ($claimsSealed) {
+            return result(FAIL, $check, 'the manifest records that it is sealed, but the export has no '.MANIFEST_SIGNATURE);
+        }
+
+        $reason = is_string($seal['reason'] ?? null) && $seal['reason'] !== ''
+            ? $seal['reason']
+            : 'the manifest records no manifest seal (an export written before manifests were sealed).';
+
+        return result(
+            NOT_SEALED,
+            $check,
+            MANIFEST.' is not sealed: '.$reason.' Nothing in this export detects a consistent rewrite of the manifest '
+                .'and the files it lists, and a removed signature reads the same way, so an export from a deployment '
+                .'that seals should be sealed',
+        );
+    }
+
+    if (! $claimsSealed) {
+        return result(FAIL, $check, 'the export carries '.MANIFEST_SIGNATURE.' but the manifest does not record that it is sealed, or by which key');
+    }
+
+    if (! function_exists('openssl_cms_verify')) {
+        return result(NOT_RECOMPUTABLE, $check, 'checking the manifest signature needs the PHP openssl extension');
+    }
+
+    $recorded = strtolower(is_string($seal['certificate_sha256'] ?? null) ? $seal['certificate_sha256'] : '');
+    $keyId = is_scalar($seal['seal_key_id'] ?? null) ? (string) $seal['seal_key_id'] : '';
+    $signer = cmsSignerFingerprint($manifestBytes, $signature);
+
+    if ($signer === null) {
+        return result(FAIL, $check, 'the detached signature in '.MANIFEST_SIGNATURE.' does not verify over the bytes of '.MANIFEST);
+    }
+
+    if ($recorded === '' || ! hash_equals($recorded, $signer)) {
+        return result(
+            FAIL,
+            $check,
+            'the signature verifies, but its signing certificate is '.$signer.' and the manifest records '
+                .($recorded === '' ? 'none' : $recorded),
+            $signer,
+        );
+    }
+
+    return result(
+        PASS,
+        $check,
+        'the detached CMS signature verifies over the exact bytes of '.MANIFEST.', made by seal key "'.$keyId
+            .'" whose certificate SHA-256 is the one the manifest records (trust in that certificate is not checked)',
+        $signer,
+    );
+}
+
+/**
+ * SHA-256 over the DER of the certificate that signed `$content`, or null when the detached DER
+ * CMS signature does not verify over exactly those bytes.
+ *
+ * OpenSSL's CMS functions take file names, so the two inputs are written to private temporary
+ * files for the length of the call. NOVERIFY skips the certificate path check, not the
+ * signature check.
+ */
+function cmsSignerFingerprint(string $content, string $signature): ?string
+{
+    $directory = sys_get_temp_dir();
+    $paths = [];
+
+    foreach (['content' => $content, 'signature' => $signature, 'signers' => ''] as $role => $bytes) {
+        $path = tempnam($directory, 'esign-verify-');
+
+        if ($path === false || file_put_contents($path, $bytes) === false) {
+            array_map('unlink', $paths);
+
+            throw new RuntimeException('a temporary file for checking the manifest signature could not be written');
+        }
+
+        $paths[$role] = $path;
+    }
+
+    try {
+        $verified = @openssl_cms_verify(
+            $paths['content'],
+            OPENSSL_CMS_DETACHED | OPENSSL_CMS_BINARY | OPENSSL_CMS_NOVERIFY,
+            $paths['signers'],
+            [],
+            null,
+            null,
+            null,
+            $paths['signature'],
+            OPENSSL_ENCODING_DER,
+        );
+
+        $signers = $verified === true ? (string) file_get_contents($paths['signers']) : null;
+    } finally {
+        array_map('unlink', $paths);
+
+        while (openssl_error_string() !== false) {
+            // Drained so a failed check is not reported against a later call.
+        }
+    }
+
+    return $signers === null ? null : leafFingerprint($signers);
 }
 
 /** SHA-256 of the DER of the first certificate in a PEM file. */
