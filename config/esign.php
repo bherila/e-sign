@@ -668,6 +668,42 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | MCP endpoint (issue #240)
+    |--------------------------------------------------------------------------
+    |
+    | `POST /api/v1/mcp`: an MCP server whose tools are operations of the
+    | native API, called in-process with the caller's own service credential
+    | (docs/api/mcp-v1.md).
+    |
+    | `enabled` is the kill switch. Off, every MCP route answers 404 as if it
+    | did not exist; the REST API is untouched either way. On by default,
+    | because the endpoint is unreachable until an operator issues a
+    | credential holding `mcp:use`, which no credential issued before this
+    | release holds.
+    |
+    | `allowed_origins` lists the browser origins (`https://app.example.test`,
+    | exact, no wildcards) allowed to call the endpoint. Empty refuses every
+    | browser `Origin`, which is right for the desktop and command-line
+    | clients a service credential is for; a request with no `Origin` header
+    | is not a browser and is unaffected. The Host the request names must be
+    | the one in APP_URL in any case.
+    |
+    | The byte limits bound one JSON-RPC message in and one response out.
+    |
+    */
+
+    'mcp' => [
+        'enabled' => (bool) env('ESIGN_MCP_ENABLED', true),
+        'allowed_origins' => array_values(array_filter(array_map(
+            'trim',
+            explode(',', (string) env('ESIGN_MCP_ALLOWED_ORIGINS', ''))
+        ))),
+        'max_request_bytes' => (int) env('ESIGN_MCP_MAX_REQUEST_BYTES', 262_144),
+        'max_response_bytes' => (int) env('ESIGN_MCP_MAX_RESPONSE_BYTES', 4_194_304),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Response security headers (Stage 5, issue #41)
     |--------------------------------------------------------------------------
     |

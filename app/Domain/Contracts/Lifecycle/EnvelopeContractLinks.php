@@ -138,17 +138,27 @@ final readonly class EnvelopeContractLinks
      * once the envelope has completed and been recorded — the instrument it became and the
      * contract that instrument is in now.
      *
+     * An envelope sent against no contract has no link, and once it completes it starts one: it
+     * is then described by the `original` instrument it became, so the envelope names the
+     * contract it belongs to either way. Null only while nothing ties it to a contract.
+     *
      * @return array{contract_id: string|null, kind: string, restates: bool, effective_date: string|null, instrument_id: string|null, instrument_contract_id: string|null}|null
      */
     public function describe(Envelope $envelope): ?array
     {
         $link = $this->linkFor($envelope);
+        $instrument = ContractInstrument::query()->where('envelope_id', $envelope->getKey())->with('contract')->first();
 
         if ($link === null) {
-            return null;
+            return $instrument === null ? null : [
+                'contract_id' => $instrument->contract?->public_id,
+                'kind' => $instrument->kind->value,
+                'restates' => false,
+                'effective_date' => null,
+                'instrument_id' => $instrument->public_id,
+                'instrument_contract_id' => $instrument->contract?->public_id,
+            ];
         }
-
-        $instrument = ContractInstrument::query()->where('envelope_id', $envelope->getKey())->with('contract')->first();
 
         return [
             'contract_id' => $link->contract?->public_id,

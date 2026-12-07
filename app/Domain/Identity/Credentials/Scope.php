@@ -12,7 +12,9 @@ namespace App\Domain\Identity\Credentials;
  * `compat:firma-v1` does not grant any resource scope: it only admits a credential to the
  * compatibility facade under `/functions/v1/signing-request-api`, whose routes still require
  * the same resource scopes as the native API, because both surfaces call the same domain
- * services (docs/ARCHITECTURE.md). Implication rules read as convenience and behave as
+ * services (docs/ARCHITECTURE.md). `mcp:use` is the same kind of admission ticket for the MCP
+ * endpoint at `/api/v1/mcp` (docs/api/mcp-v1.md): each tool there still needs the resource
+ * scope of the REST operation it calls. Implication rules read as convenience and behave as
  * privilege escalation the first time someone adds a case in the wrong place, so there are
  * none: an integration that reads and writes is granted both scopes.
  *
@@ -31,6 +33,7 @@ enum Scope: string
     case ContractsWrite = 'contracts:write';
     case WebhooksManage = 'webhooks:manage';
     case CompatFirmaV1 = 'compat:firma-v1';
+    case McpUse = 'mcp:use';
 
     public function label(): string
     {
@@ -43,6 +46,7 @@ enum Scope: string
             self::ContractsWrite => 'Record contract terms',
             self::WebhooksManage => 'Administer webhook endpoints and inspect deliveries',
             self::CompatFirmaV1 => 'Call the Firma-compatible facade (profile firma-compat-v1)',
+            self::McpUse => 'Connect an MCP client to /api/v1/mcp (tools still need their own scopes)',
         };
     }
 

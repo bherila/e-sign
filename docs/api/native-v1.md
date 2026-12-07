@@ -75,6 +75,7 @@ surface belongs at the edge, where the operator can see the traffic.
 | `contracts:read` | `GET /contracts`, `GET /contracts/{contract}`, `GET /contracts/{contract}/history`, `GET /contracts/{contract}/instruments/{instrument}/document` |
 | `contracts:write` | `POST /contracts/{contract}/instruments/{instrument}/terms`, `POST /contracts/{contract}/notices`, `POST /contracts/{contract}/instruments/{instrument}/move`, `POST /contracts/import`, `POST /contracts/import/manifests`, `POST /contracts/import/uploads`; and, with `envelopes:write`, a `contract` on `POST /envelopes` or `PATCH /envelopes/{envelope}` |
 | `webhooks:manage` | everything under `/webhooks/endpoints` |
+| `mcp:use` | `/mcp`, the MCP endpoint ([mcp-v1.md](mcp-v1.md)). Admission only: each tool also needs the scope of the route it calls |
 | *(none)* | `GET /me`, `GET /openapi.json` |
 
 **Nothing is implied.** `envelopes:write` does not grant `envelopes:read`; an integration that
@@ -221,7 +222,7 @@ returned whole and still carry `meta.next_cursor: null`, so one paging loop work
 | `GET` | `/me` | — | Credential, workspace, scopes. |
 | `GET` | `/templates` | `templates:read` | Paginated. Published versions only. |
 | `GET` | `/templates/{template}` | `templates:read` | With the published version history. |
-| `GET` | `/envelopes` | `envelopes:read` | Paginated, newest first. `?state=` (comma-separated) and `?q=` (title or party). |
+| `GET` | `/envelopes` | `envelopes:read` | Paginated, newest first. `?state=` (comma-separated), `?q=` (title or party), `?created_from=`, `?created_before=`, `?completed_from=`, `?completed_before=`, `?recipient_email=`. |
 | `POST` | `/envelopes` | `envelopes:write` | From a template version, **or** a document (`document_id`) or document set (`document_ids`) + field schema. |
 | `GET` | `/envelopes/{envelope}` | `envelopes:read` | The polling endpoint. |
 | `PATCH` | `/envelopes/{envelope}` | `envelopes:write` | Drafts only: prefills, contact corrections, and the contract it is sent against. |
@@ -233,6 +234,8 @@ returned whole and still carry `meta.next_cursor: null`, so one paging loop work
 | `GET` | `/envelopes/{envelope}/artifacts` | `envelopes:read` | 409 until the envelope completes. |
 | `GET` | `/envelopes/{envelope}/artifacts/{artifact}/download` | `envelopes:read` | Streams the bytes. |
 | `GET` | `/envelopes/{envelope}/evidence-bundle` | `envelopes:read` | The whole evidence export as one zip. |
+| `GET` | `/envelopes/{envelope}/download-links` | `envelopes:read` | Signed links to the same files, valid fifteen minutes, for someone without a credential. |
+| `GET` | *a `url` returned by `download-links`* | none — the signed URL | Streams one file. |
 | `GET` | `/contracts` | `contracts:read` | Paginated, newest first. `?status=`, `?reference=`, `?counterparty=`, `?expiring_before=`. |
 | `GET` | `/contracts/{contract}` | `contracts:read` | With its instruments, in order, its effective terms and their history. |
 | `POST` | `/contracts/{contract}/instruments/{instrument}/terms` | `contracts:write` | Records terms on one instrument, with a reason. Returns the contract. |
@@ -249,6 +252,9 @@ returned whole and still carry `meta.next_cursor: null`, so one paging loop work
 | `PATCH` | `/webhooks/endpoints/{endpoint}` | `webhooks:manage` | Only the keys you send are applied. |
 | `DELETE` | `/webhooks/endpoints/{endpoint}` | `webhooks:manage` | Retires it; the row is kept. |
 | `POST` | `/webhooks/endpoints/{endpoint}/rotate-secret` | `webhooks:manage` | Returns the new secret **once**. |
+
+`/mcp` is the MCP endpoint over these routes, JSON-RPC rather than REST, and is described in
+[mcp-v1.md](mcp-v1.md) rather than in the OpenAPI document.
 
 ### Templates
 
@@ -274,6 +280,19 @@ lifecycle timestamps and the recipients — without the digests and document set
 is `422 validation_failed` naming the alternatives rather than a filter that silently matches
 everything. `q` is a plain substring of the title or a party's name or address: `%` and `_` in
 it are literal.
+
+```http
+GET /api/v1/envelopes?completed_from=2026-11-01&completed_before=2026-12-01&recipient_email=pat@example.com
+```
+
+`created_from`/`created_before` and `completed_from`/`completed_before` bound when the envelope
+was created and when it completed. Each takes a date (`2026-11-01`, midnight UTC) or an RFC 3339
+date-time with its offset (`2026-11-01T09:00:00-05:00`); anything else, including a date that
+does not exist, is `422 validation_failed` naming the parameter. The ranges are half-open,
+`_from` inclusive and `_before` exclusive, so November and December never share a row. A
+completion bound leaves out every envelope that has not completed. `recipient_email` is one
+recipient's exact address, case-insensitive; use `q` for part of one. Every filter given must
+hold.
 
 ### Creating an envelope
 
@@ -352,7 +371,9 @@ POST /api/v1/envelopes
   `details.reason: envelope_not_draft`. Leaving `contract` out of a patch leaves it alone.
 - Every envelope resource carries `contract`: `null`, or the contract, kind, restates and
   effective date, plus `instrument_id` and `instrument_contract_id` once it has completed and
-  been attached.
+  been attached. An envelope sent against no contract reports `null` until it completes, then
+  the contract it started, with `kind: "original"`, so every completed envelope names its
+  contract.
 - When it completes, the envelope is attached to the contract in date order. A `termination`
   sent with an `effective_date` also records the contract's `termination_effective_date`, so
   its status follows at once. If the contract were no longer in the workspace by then, the
@@ -421,7 +442,8 @@ whatever is on the disk today, which is what makes it worth comparing against th
 event.
 
 Bytes stream through the application. There is no presigned URL on this API, on any storage
-driver ([docs/BLOB_STORAGE.md](../BLOB_STORAGE.md)). `X-Artifact-Sha256` carries the digest
+driver ([docs/BLOB_STORAGE.md](../BLOB_STORAGE.md)); the [download links](#download-links)
+below are this application's own signed routes, and stream the same way. `X-Artifact-Sha256` carries the digest
 recorded at finalization, so you can verify the transfer without a second request.
 
 ### The evidence bundle
@@ -444,6 +466,46 @@ the executed PDF, and the manifest says so.
 
 Same scope as any other read of the agreement, and the same two refusals: `409 not_completed`
 before the envelope completes, `501` if it completed and nothing was published.
+
+### Download links
+
+`GET /envelopes/{envelope}/download-links` is for the one case the routes above cannot serve:
+handing a file to someone who holds no credential, such as the person an agent is working for
+through the [MCP endpoint](mcp-v1.md). Everything else should download with its own credential.
+
+```json
+{
+  "expires_at": "2026-12-07T10:15:00+00:00",
+  "links": [
+    {
+      "kind": "executed_pdf",
+      "artifact_id": "01JF...",
+      "document_position": null,
+      "filename": "synthetic-nda-executed.pdf",
+      "content_type": "application/pdf",
+      "sha256": "9f2c...",
+      "bytes": 48213,
+      "url": "https://esign.example.com/api/v1/downloads/01JE.../01JF...?expires=...&signature=..."
+    },
+    { "kind": "evidence_bundle", "artifact_id": null, "sha256": null, "bytes": null, "...": "..." }
+  ]
+}
+```
+
+One link per published artifact, then the evidence bundle. Each `url`:
+
+- is **this application's route**, `GET /api/v1/downloads/{envelope}/{artifact}`, not the
+  object store's. The bytes stream through the application exactly as from the authenticated
+  routes, with the same headers; no storage path appears anywhere in it;
+- works **with no credential**, for fifteen minutes. The expiry is inside the signature, so
+  editing it, or the file the link names, makes the link `401 invalid_credential`;
+- names **one file of one envelope**. The route resolves both again and applies the same
+  refusals, so a link to something that has since gone is `404`.
+
+They are issued only to a credential holding `envelopes:read` for an envelope in its own
+workspace, which could fetch the same bytes itself, with the same `409 not_completed` and `501`
+refusals as the artifact list. A link outlives the credential it was issued to by at most its
+fifteen minutes: treat it like the file.
 
 ### Events
 

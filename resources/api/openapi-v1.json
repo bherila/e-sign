@@ -168,22 +168,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "meta"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/Template"
-                      }
-                    },
-                    "meta": {
-                      "$ref": "#/components/schemas/PageMeta"
-                    }
-                  }
+                  "$ref": "#/components/schemas/TemplatePage"
                 }
               }
             }
@@ -311,7 +296,7 @@
         ],
         "operationId": "listEnvelopes",
         "summary": "Envelopes in this workspace, newest first.",
-        "description": "Cursor-paginated, newest first. Each row is a summary (no digests or document set); fetch the envelope for those. `state` filters to one or more states, comma-separated; an unknown state is `422 validation_failed` naming the alternatives, never ignored. `q` matches the title and the parties' names and email addresses as a plain substring (`%` and `_` are not wildcards).",
+        "description": "Cursor-paginated, newest first. Each row is a summary (no digests or document set); fetch the envelope for those. `state` filters to one or more states, comma-separated; an unknown state is `422 validation_failed` naming the alternatives, never ignored. `q` matches the title and the parties' names and email addresses as a plain substring (`%` and `_` are not wildcards). The date filters are half-open ranges: `*_from` includes its instant and `*_before` excludes its own, so consecutive ranges never overlap. Every filter given must hold.",
         "parameters": [
           {
             "name": "cursor",
@@ -352,6 +337,56 @@
               "type": "string",
               "maxLength": 100
             }
+          },
+          {
+            "name": "created_from",
+            "in": "query",
+            "required": false,
+            "description": "Only envelopes created at or after this instant. A date (`YYYY-MM-DD`, midnight UTC) or an RFC 3339 date-time with an offset. Anything else is `422 validation_failed` naming the field.",
+            "schema": {
+              "type": "string",
+              "maxLength": 40
+            }
+          },
+          {
+            "name": "created_before",
+            "in": "query",
+            "required": false,
+            "description": "Only envelopes created strictly before this instant. A date (`YYYY-MM-DD`, midnight UTC) or an RFC 3339 date-time with an offset. Anything else is `422 validation_failed` naming the field.",
+            "schema": {
+              "type": "string",
+              "maxLength": 40
+            }
+          },
+          {
+            "name": "completed_from",
+            "in": "query",
+            "required": false,
+            "description": "Only envelopes that completed at or after this instant. An envelope that has not completed never matches. A date (`YYYY-MM-DD`, midnight UTC) or an RFC 3339 date-time with an offset. Anything else is `422 validation_failed` naming the field.",
+            "schema": {
+              "type": "string",
+              "maxLength": 40
+            }
+          },
+          {
+            "name": "completed_before",
+            "in": "query",
+            "required": false,
+            "description": "Only envelopes that completed strictly before this instant. An envelope that has not completed never matches. A date (`YYYY-MM-DD`, midnight UTC) or an RFC 3339 date-time with an offset. Anything else is `422 validation_failed` naming the field.",
+            "schema": {
+              "type": "string",
+              "maxLength": 40
+            }
+          },
+          {
+            "name": "recipient_email",
+            "in": "query",
+            "required": false,
+            "description": "Only envelopes with a recipient at exactly this address, compared case-insensitively. Unlike `q`, not a substring.",
+            "schema": {
+              "type": "string",
+              "maxLength": 255
+            }
           }
         ],
         "responses": {
@@ -360,28 +395,13 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "meta"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/EnvelopeSummary"
-                      }
-                    },
-                    "meta": {
-                      "$ref": "#/components/schemas/PageMeta"
-                    }
-                  }
+                  "$ref": "#/components/schemas/EnvelopeSummaryPage"
                 }
               }
             }
           },
           "422": {
-            "description": "The cursor is not one this API issued, or `state` names an unknown state.",
+            "description": "The cursor is not one this API issued, `state` names an unknown state, or a date filter is not a date.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1179,22 +1199,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "meta"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/Event"
-                      }
-                    },
-                    "meta": {
-                      "$ref": "#/components/schemas/PageMeta"
-                    }
-                  }
+                  "$ref": "#/components/schemas/EventPage"
                 }
               }
             }
@@ -1293,6 +1298,99 @@
                       "$ref": "#/components/schemas/PageMeta"
                     }
                   }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No envelope with that id exists in this credential's workspace. Another tenant's id is indistinguishable from one that does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The envelope has not completed, so no artifact exists.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The envelope completed and this build published no artifact for it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that is unknown, revoked, or expired. `error.code` is `invalid_credential`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential is valid but was not granted the scope this endpoint requires. `error.code` is `insufficient_scope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An unexpected failure. The body carries no stack trace, no file path, and no SQL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/envelopes/{envelope}/download-links": {
+      "get": {
+        "tags": [
+          "Artifacts"
+        ],
+        "operationId": "getEnvelopeDownloadLinks",
+        "summary": "Short-lived signed links to the finished files.",
+        "description": "For a caller that must hand a download to someone holding no credential, such as an agent working through the MCP endpoint (docs/api/mcp-v1.md). Everything else should download from the routes above with its own credential. Each link names one file of this envelope, works with no credential, and expires fifteen minutes after it was issued; the expiry is inside the signature. The bytes still stream through this application, and nothing is presigned. A link outlives the credential it was issued to by at most those fifteen minutes. The same refusals as the artifact list: `409 not_completed` and `501 unsupported`.",
+        "parameters": [
+          {
+            "name": "envelope",
+            "in": "path",
+            "required": true,
+            "description": "The envelope's public id (ULID).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The links.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DownloadLinks"
                 }
               }
             }
@@ -1569,6 +1667,110 @@
         }
       }
     },
+    "/downloads/{envelope}/{artifact}": {
+      "get": {
+        "tags": [
+          "Artifacts"
+        ],
+        "operationId": "downloadSignedEnvelopeFile",
+        "summary": "Fetch a file through a signed download link.",
+        "description": "A `url` from `GET /envelopes/{envelope}/download-links`, exactly as returned. No credential: the signed URL is the authority, and it names one file. The envelope must still be completed and the artifact still published; the bytes stream through this application with the same headers as the authenticated download.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "envelope",
+            "in": "path",
+            "required": true,
+            "description": "The envelope's public id (ULID).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "artifact",
+            "in": "path",
+            "required": true,
+            "description": "An artifact id, or `evidence-bundle` for the whole export.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file's bytes.",
+            "headers": {
+              "X-Artifact-Sha256": {
+                "description": "Digest recorded at finalization. Absent for the evidence bundle.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "`attachment` with an ASCII filename.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`invalid_credential`: the link is not valid or has expired. Request new links.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: the envelope or the artifact no longer exists.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The envelope is no longer completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An unexpected failure. The body carries no stack trace, no file path, and no SQL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/contracts": {
       "get": {
         "tags": [
@@ -1645,22 +1847,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "meta"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/Contract"
-                      }
-                    },
-                    "meta": {
-                      "$ref": "#/components/schemas/PageMeta"
-                    }
-                  }
+                  "$ref": "#/components/schemas/ContractPage"
                 }
               }
             }
@@ -2893,22 +3080,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "meta"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/ContractHistoryEntry"
-                      }
-                    },
-                    "meta": {
-                      "$ref": "#/components/schemas/PageMeta"
-                    }
-                  }
+                  "$ref": "#/components/schemas/ContractHistoryPage"
                 }
               }
             }
@@ -3340,7 +3512,8 @@
                 "contracts:read",
                 "contracts:write",
                 "webhooks:manage",
-                "compat:firma-v1"
+                "compat:firma-v1",
+                "mcp:use"
               ]
             },
             "description": "Exactly what was granted. Nothing is implied: `envelopes:write` does not grant `envelopes:read`."
@@ -3776,7 +3949,7 @@
                 "type": "null"
               }
             ],
-            "description": "Null for an envelope sent against no contract."
+            "description": "Null while nothing ties the envelope to a contract: a draft or an envelope in progress sent against none, or one that ended without completing."
           },
           "expires_in_hours": {
             "type": [
@@ -3939,6 +4112,87 @@
             ],
             "format": "date-time",
             "description": "When they were last nudged. Null means never reminded, which is a different fact from reminded long ago."
+          },
+          "delivery": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RecipientDelivery"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What is known about the last signing message this party was sent: their invitation or their latest reminder, whichever is newer. Null until one is sent. Present on `GET /envelopes/{envelope}` and the envelope every write returns; absent from lists, which would read it once per row."
+          }
+        }
+      },
+      "RecipientDelivery": {
+        "type": "object",
+        "required": [
+          "kind",
+          "state",
+          "at",
+          "bounce",
+          "needs_attention"
+        ],
+        "description": "Did the link reach them? The signing state cannot say: a recipient is `active` whether their invitation was delivered or bounced, and signing never depends on any of this (docs/delivery/mail.md).",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "invitation",
+              "reminder"
+            ],
+            "description": "Which message this is."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "sent_to_provider",
+              "accepted",
+              "delivered",
+              "bounced",
+              "complained",
+              "failed"
+            ],
+            "description": "The furthest the provider has reported. `bounced`, `complained` (marked as spam) and `failed` (given up on) mean it did not reach them."
+          },
+          "at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it reached that state."
+          },
+          "bounce": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The provider's bounce report, when it bounced.",
+            "properties": {
+              "type": {
+                "type": "string"
+              },
+              "sub_type": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "message": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "needs_attention": {
+            "type": "boolean",
+            "description": "True while that message did not reach them, they are still the one being waited on, and it went to their current address. Clears by itself on a delivered resend, a corrected address, their signing anyway, or the envelope closing."
           }
         }
       },
@@ -5810,7 +6064,7 @@
           "instrument_id",
           "instrument_contract_id"
         ],
-        "description": "The contract this envelope was sent against, and once it completes, the instrument it became and the contract that instrument is in now (which differs when the instrument was later moved, or when the contract named was no longer in the workspace at completion).",
+        "description": "The contract this envelope belongs to. Sent against a contract: that contract, and once it completes, the instrument it became and the contract that instrument is in now (which differs when the instrument was later moved, or when the contract named was no longer in the workspace at completion). Sent against none: null until it completes and starts one, then the `original` instrument it became and its contract.",
         "properties": {
           "contract_id": {
             "type": [
@@ -5821,6 +6075,7 @@
           "kind": {
             "type": "string",
             "enum": [
+              "original",
               "amendment",
               "renewal",
               "termination",
@@ -5828,7 +6083,7 @@
               "notice",
               "other"
             ],
-            "description": "What it is attached as."
+            "description": "What it is attached as. `original` is an envelope sent against no contract, which started the contract it names."
           },
           "restates": {
             "type": "boolean"
@@ -5838,7 +6093,8 @@
               "string",
               "null"
             ],
-            "format": "date"
+            "format": "date",
+            "description": "The effective date given when it was sent against a contract. Null for an `original`, whose dates are in the contract's terms."
           },
           "instrument_id": {
             "type": [
@@ -6067,6 +6323,184 @@
             "type": "object",
             "additionalProperties": true,
             "description": "What changed, by type: instrument ids, kinds, term changes (`changes.<field>.from`/`to`), status `from`/`to`, flags `raised`/`cleared`, a move's contracts, sequences and `reason`, a hold's `reason`."
+          }
+        }
+      },
+      "TemplatePage": {
+        "type": "object",
+        "description": "A page of published templates. Named so that it can be referred to; the shape is every list's: `data` and `meta`.",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Template"
+            }
+          },
+          "meta": {
+            "$ref": "#/components/schemas/PageMeta"
+          }
+        }
+      },
+      "EnvelopeSummaryPage": {
+        "type": "object",
+        "description": "A page of envelope summaries. Named so that it can be referred to; the shape is every list's: `data` and `meta`.",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EnvelopeSummary"
+            }
+          },
+          "meta": {
+            "$ref": "#/components/schemas/PageMeta"
+          }
+        }
+      },
+      "EventPage": {
+        "type": "object",
+        "description": "A page of events. Named so that it can be referred to; the shape is every list's: `data` and `meta`.",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Event"
+            }
+          },
+          "meta": {
+            "$ref": "#/components/schemas/PageMeta"
+          }
+        }
+      },
+      "ContractPage": {
+        "type": "object",
+        "description": "A page of contracts. Named so that it can be referred to; the shape is every list's: `data` and `meta`.",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Contract"
+            }
+          },
+          "meta": {
+            "$ref": "#/components/schemas/PageMeta"
+          }
+        }
+      },
+      "ContractHistoryPage": {
+        "type": "object",
+        "description": "A page of history entries. Named so that it can be referred to; the shape is every list's: `data` and `meta`.",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContractHistoryEntry"
+            }
+          },
+          "meta": {
+            "$ref": "#/components/schemas/PageMeta"
+          }
+        }
+      },
+      "DownloadLink": {
+        "type": "object",
+        "required": [
+          "kind",
+          "artifact_id",
+          "document_position",
+          "filename",
+          "content_type",
+          "sha256",
+          "bytes",
+          "url"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "An artifact's `kind`, or `evidence_bundle` for the whole export as one zip.",
+            "examples": [
+              "executed_pdf",
+              "evidence_bundle"
+            ]
+          },
+          "artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The artifact's `id`. Null for the evidence bundle, which is built on demand."
+          },
+          "document_position": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "As on the artifact."
+          },
+          "filename": {
+            "type": "string"
+          },
+          "content_type": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The digest recorded at finalization. Null for the evidence bundle; its `manifest.json` carries a digest for every member."
+          },
+          "bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Null for the evidence bundle."
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Absolute, signed, and expiring at `expires_at`. Fetch it with no credential."
+          }
+        }
+      },
+      "DownloadLinks": {
+        "type": "object",
+        "required": [
+          "expires_at",
+          "links"
+        ],
+        "description": "Signed links to every file of a completed envelope: each published artifact, then the evidence bundle.",
+        "properties": {
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When every link in this response stops working: fifteen minutes after it was issued."
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DownloadLink"
+            }
           }
         }
       }

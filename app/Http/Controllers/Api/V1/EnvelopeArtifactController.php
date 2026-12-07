@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Domain\Evidence\Finalization\EvidenceExporter;
 use App\Domain\Integration\Native\ArtifactLocator;
+use App\Domain\Integration\Native\EnvelopeDownloadLinks;
 use App\Domain\Integration\Native\LocatedArtifact;
 use App\Domain\Signing\Models\Envelope;
 use App\Http\Controllers\Concerns\StreamsEnvelopeArtifacts;
@@ -60,6 +61,18 @@ class EnvelopeArtifactController extends ApiController
             ),
             'meta' => ['next_cursor' => null],
         ]);
+    }
+
+    /**
+     * Short-lived signed links to the same files, for a caller that has to hand a download to
+     * someone without the credential ({@see EnvelopeDownloadLinks}). Refused exactly as the
+     * list is until the envelope has completed and its artifacts exist.
+     */
+    public function links(EnvelopeRequest $request, EnvelopeDownloadLinks $links): JsonResponse
+    {
+        $envelope = $request->envelope();
+
+        return $this->item($links->issue($envelope, $this->availableArtifacts($envelope)));
     }
 
     public function download(EnvelopeRequest $request): StreamedResponse

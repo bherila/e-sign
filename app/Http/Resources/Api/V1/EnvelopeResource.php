@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Resources\Api\V1;
 
 use App\Domain\Contracts\Lifecycle\EnvelopeContractLinks;
+use App\Domain\Delivery\Mail\RecipientDeliveryReader;
 use App\Domain\Preparation\Documents\DocumentSetEntry;
 use App\Domain\Signing\Models\Envelope;
 use App\Domain\Signing\Models\EnvelopeRecipient;
@@ -103,12 +104,28 @@ class EnvelopeResource extends JsonResource
             'expired_at' => $envelope->expired_at?->toIso8601String(),
 
             'recipients' => $envelope->relationLoaded('recipients')
-                ? array_map(
-                    static fn (EnvelopeRecipient $recipient): array => RecipientResource::make($recipient)
-                        ->resolve($request),
-                    array_values($envelope->recipients->all()),
-                )
+                ? $this->recipients($envelope, $request)
                 : [],
         ];
+    }
+
+    /**
+     * The parties, each with what is known about the last signing message they were sent
+     * (`delivery`, null until one is): did the invitation or reminder reach them, bounce, or get
+     * reported as spam. A recipient is `active` either way, so the signing state cannot say.
+     * Only here, on the one envelope; a list would read it once per row.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function recipients(Envelope $envelope, Request $request): array
+    {
+        $deliveries = app(RecipientDeliveryReader::class)->forEnvelope($envelope);
+
+        return array_map(
+            static fn (EnvelopeRecipient $recipient): array => RecipientResource::make($recipient)->resolve($request) + [
+                'delivery' => ($deliveries[$recipient->public_id] ?? null)?->toArray(),
+            ],
+            array_values($envelope->recipients->all()),
+        );
     }
 }

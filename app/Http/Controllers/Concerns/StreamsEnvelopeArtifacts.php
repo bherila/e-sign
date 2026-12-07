@@ -7,11 +7,11 @@ namespace App\Http\Controllers\Concerns;
 use App\Domain\Evidence\Finalization\EvidenceExporter;
 use App\Domain\Integration\Native\ApiException;
 use App\Domain\Integration\Native\ArtifactLocator;
+use App\Domain\Integration\Native\EnvelopeDownloadLinks;
 use App\Domain\Integration\Native\ErrorCode;
 use App\Domain\Integration\Native\LocatedArtifact;
 use App\Domain\Signing\Envelopes\EnvelopeState;
 use App\Domain\Signing\Models\Envelope;
-use Illuminate\Support\Str;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\HeaderUtils;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -107,11 +107,7 @@ trait StreamsEnvelopeArtifacts
             throw new RuntimeException('The evidence export for envelope '.$envelope->public_id.' is not readable.');
         }
 
-        $filename = sprintf(
-            '%s-evidence-%s.zip',
-            Str::slug(Str::limit((string) $envelope->title, 80, '')) ?: 'agreement',
-            $envelope->public_id,
-        );
+        $filename = EnvelopeDownloadLinks::evidenceBundleFilename($envelope);
 
         // Registered before the response is returned, so it holds even if the callback never
         // runs or is cut short. Idempotent: whichever path gets there first wins.
