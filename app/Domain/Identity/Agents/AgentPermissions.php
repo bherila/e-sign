@@ -52,7 +52,8 @@ final readonly class AgentPermissions
      *
      * Locks as App\Domain\Identity\Services\WorkspaceMembers does, in the same order (the
      * workspace's owner rows, then the actor's and the member's rows by id), and reads the
-     * actor's role under that lock, so an actor demoted meanwhile cannot finish the change.
+     * actor's role under that lock, so an actor demoted meanwhile cannot finish the change. Only an
+     * owner changes an owner's ceilings, as only an owner changes an owner's role.
      *
      * @throws AgentPermissionRefused
      */
@@ -79,6 +80,11 @@ final readonly class AgentPermissions
 
             if (! $actorRole?->can(WorkspacePermission::ManageMembers) || ! $locked instanceof WorkspaceMembership) {
                 throw AgentPermissionRefused::notPermitted();
+            }
+
+            // As with roles, an owner's membership is an owner's to change.
+            if ($locked->role === WorkspaceRole::Owner && $actorRole !== WorkspaceRole::Owner) {
+                throw AgentPermissionRefused::ownerOnly();
             }
 
             return $this->apply($workspace, $actor, $locked, array_filter([

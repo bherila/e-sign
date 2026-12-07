@@ -15,6 +15,8 @@ final class AgentPermissionRefused extends RuntimeException
 {
     public const NOT_PERMITTED = 'not_permitted';
 
+    public const OWNER_ONLY = 'owner_only';
+
     public const ABOVE_CEILING = 'above_ceiling';
 
     private function __construct(public readonly string $reason, string $message)
@@ -30,6 +32,14 @@ final class AgentPermissionRefused extends RuntimeException
         );
     }
 
+    public static function ownerOnly(): self
+    {
+        return new self(
+            self::OWNER_ONLY,
+            'Only an owner can change what an owner\'s agents may do.',
+        );
+    }
+
     public static function aboveCeiling(): self
     {
         return new self(
@@ -41,6 +51,6 @@ final class AgentPermissionRefused extends RuntimeException
     /** The HTTP status a refusal answers with. */
     public function status(): int
     {
-        return $this->reason === self::NOT_PERMITTED ? 403 : 422;
+        return $this->reason === self::ABOVE_CEILING ? 422 : 403;
     }
 }

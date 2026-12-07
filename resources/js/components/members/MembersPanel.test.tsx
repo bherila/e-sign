@@ -71,6 +71,8 @@ describe('MembersPanel', () => {
 
     expect(screen.queryByRole('combobox', { name: 'Role for Example Owner' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Remove Example Owner' })).toBeNull();
+    expect(screen.getByRole('checkbox', { name: 'Example Owner may connect agents' }).getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByRole('checkbox', { name: 'Example Sender may connect agents' }).getAttribute('aria-disabled')).not.toBe('true');
 
     const senderRole = screen.getByRole('combobox', { name: 'Role for Example Sender' });
     expect(Array.from((senderRole as HTMLSelectElement).options).map((option) => option.value)).toEqual(['admin', 'sender', 'auditor']);

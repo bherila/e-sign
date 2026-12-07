@@ -99,15 +99,23 @@ final class AgentPermissionsTest extends TestCase
         $this->assertEquals(['connect_ceiling' => true, 'connect_choice' => true, 'send_ceiling' => false, 'send_choice' => true], $event->payload['from']);
         $this->assertEquals(['connect_ceiling' => true, 'connect_choice' => true, 'send_ceiling' => true, 'send_choice' => true], $event->payload['to']);
 
-        // An administrator may too, including an owner's.
+        // An administrator may too, for anyone but an owner: an owner's membership is an owner's to change.
         $admin = DocumentWorkspace::memberOf($this->workspace, WorkspaceRole::Admin);
-        $this->actingAs($admin)->putJson($this->ceilingUrl($this->owner), ['connect_ceiling' => false, 'send_ceiling' => true])->assertOk();
-        $this->assertFalse($this->membership($this->owner)->agentPermissions()->mayConnect());
+        $this->actingAs($admin)->putJson($this->ceilingUrl($this->sender), ['connect_ceiling' => false, 'send_ceiling' => false])->assertOk();
+        $this->assertFalse($this->membership($this->sender)->agentPermissions()->mayConnect());
+        $this->assertFalse($this->membership($this->sender)->agentPermissions()->maySend());
+
+        $this->actingAs($admin)->putJson($this->ceilingUrl($this->owner), ['connect_ceiling' => false])
+            ->assertForbidden()
+            ->assertJsonPath('code', 'owner_only');
+        $this->assertTrue($this->membership($this->owner)->agentPermissions()->mayConnect());
+
+        $this->actingAs($this->owner)->putJson($this->ceilingUrl($this->owner), ['send_ceiling' => true])->assertOk();
         $this->assertTrue($this->membership($this->owner)->agentPermissions()->maySend());
 
         // A change that changes nothing writes nothing.
-        $this->actingAs($admin)->putJson($this->ceilingUrl($this->owner), ['send_ceiling' => true])->assertOk();
-        $this->assertSame(2, AuditEvent::query()->where('action', AgentPermissions::MEMBER_ACTION)->count());
+        $this->actingAs($this->owner)->putJson($this->ceilingUrl($this->owner), ['send_ceiling' => true])->assertOk();
+        $this->assertSame(3, AuditEvent::query()->where('action', AgentPermissions::MEMBER_ACTION)->count());
     }
 
     public function test_nobody_else_sets_ceilings_and_a_request_must_name_one(): void

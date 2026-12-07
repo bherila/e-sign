@@ -37,8 +37,6 @@ final class AgentPermissionsEnforcementTest extends TestCase
     use InteractsWithMcp;
     use RefreshDatabase;
 
-    protected array $envOverrides = ['OAUTH_SERVER_ENABLED' => 'true'];
-
     private const MCP_SCOPE = 'mcp:use envelopes:read envelopes:write templates:read';
 
     private const REST_SCOPE = 'envelopes:read envelopes:write templates:read';
@@ -55,7 +53,6 @@ final class AgentPermissionsEnforcementTest extends TestCase
     {
         parent::setUp();
 
-        $this->useAgentOAuthKeys();
         Storage::fake('documents');
         $this->travelTo(CarbonImmutable::parse('2026-06-15 12:00:00', 'UTC'));
         $this->scenario = NativeApiScenario::create();

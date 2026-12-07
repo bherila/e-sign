@@ -110,9 +110,22 @@ effect now. What the connection writes is audited as the person, with the client
 (`oauth_client`) beside it. `compat:firma-v1` is never available over OAuth: the compatibility
 facade takes service credentials only.
 
-A connection does not need the workspace's "Agents may send envelopes": over REST, an OAuth
-caller with `envelopes:write` (and a role that allows it) may send, just as the person could from
-the console. That setting governs the MCP send tools ([mcp-v1.md](mcp-v1.md#sending)).
+A connection also follows the person's **agent permissions** in the workspace
+([workspace-settings.md](../operations/workspace-settings.md#agent-permissions)), set by owners and
+administrators for each member and narrowed by the person themselves:
+
+- **Connect.** While the person may not connect agents to the workspace, consent cannot choose it,
+  no token is issued or refreshed for it, and a token already held is answered `401`; turning it
+  off revokes every token their clients hold there.
+- **Send.** Unless the person's agents may send, sending an envelope, cancelling one and resending
+  an invitation (`POST /envelopes/{envelope}/send`, `POST /envelopes/{envelope}/cancel`,
+  `POST /envelopes/{envelope}/recipients/{recipient}/resend`) answer `403 agent_send_disabled`
+  before anything runs, and nothing is stored against the `Idempotency-Key`, so the same request
+  works once it is allowed. A caller without `envelopes:write` is told `insufficient_scope`
+  first. Everything else, drafts included, is unaffected; the MCP send tools follow the same
+  permission ([mcp-v1.md](mcp-v1.md#sending)).
+
+Service credentials are not affected: an integration sends as its scopes allow.
 
 There is deliberately **no** overall request limit on this API. Choosing one without knowing an
 integration's polling volume is an outage waiting for a busy afternoon; rate limiting the whole
@@ -173,6 +186,7 @@ human reading a log, and `details` appears only when there is something structur
 |---|---|---|
 | `invalid_credential` | 401 | No credential, or one that is unknown, revoked, or expired |
 | `insufficient_scope` | 403 | Valid credential, not granted the scope this route names (`details.required_scope`) |
+| `agent_send_disabled` | 403 | A person's agent asked to send, cancel or resend while that person's agents may not send ([OAuth](#oauth-for-a-persons-agent)) |
 | `not_found` | 404 | No such resource **in your workspace** — identical to one that does not exist |
 | `method_not_allowed` | 405 | |
 | `illegal_transition` | 409 | The move is illegal from this state, whoever asks (`details.transition`, `details.from`) |

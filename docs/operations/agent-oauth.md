@@ -40,6 +40,17 @@ and the compatibility facade whether the OAuth server is on or off.
   (`identity.agent_connection_disconnected`; [workspace-settings.md](workspace-settings.md#connected-agents)).
   A workspace's **MCP access** switch refuses every MCP caller of that workspace without revoking
   anything.
+- **Only while the person may connect agents.** Owners and administrators set, for each member,
+  whether their agents may connect and whether they may send; each person can narrow their own
+  ([workspace-settings.md](workspace-settings.md#agent-permissions)). While connect is off the
+  consent screen shows the workspace but will not let it be chosen (a person who may connect to
+  none of their workspaces is refused outright), a code already issued is not exchanged, a refresh
+  is refused, and a token that somehow survives is answered `401`. Turning it off revokes every
+  code, access token and refresh token the person's clients hold for that workspace in the same
+  transaction, under the lock on the membership row that every token issue also takes (audited on
+  `identity.member_agent_permissions_changed` as `agent_connections_disconnected` and
+  `access_tokens_revoked`). While send is off their agents cannot send, cancel or resend over
+  MCP or REST (`agent_send_disabled`).
 - **Audited as the person.** A write records the person as the actor and the client's id and name
   as `oauth_client`.
 - **Short-lived.** Access tokens last 15 minutes; refresh tokens 30 days and are rotated on use.

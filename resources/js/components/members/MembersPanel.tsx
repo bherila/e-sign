@@ -315,7 +315,7 @@ export default function MembersPanel({ initial }: MembersPanelProps) {
                     )}
                   </TableCell>
                   <TableCell>
-                    <AgentCeilings member={member} disabled={busy} onChange={(ceiling, next) => changeCeiling(member, ceiling, next)} />
+                    <AgentCeilings member={member} disabled={busy || locked} onChange={(ceiling, next) => changeCeiling(member, ceiling, next)} />
                   </TableCell>
                   <TableCell className="text-right">
                     {locked ? null : (
