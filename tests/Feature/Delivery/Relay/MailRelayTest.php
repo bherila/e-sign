@@ -201,6 +201,84 @@ class MailRelayTest extends TestCase
         $this->assertSame(MailState::SentToProvider, $mail->refresh()->state);
     }
 
+    public function test_a_stalled_worker_whose_failure_is_refused_still_releases_only_its_own_claim(): void
+    {
+        $mail = $this->enqueue('avery@counterparty.test');
+        $this->dropQueuedJobs();
+
+        $stalled = OutboundMail::query()->findOrFail($mail->getKey());
+        $this->assertTrue($stalled->claimForSending());
+        $this->travel(10)->minutes();
+
+        // B takes over and is still sending when A's transport throws.
+        $replacement = OutboundMail::query()->findOrFail($mail->getKey());
+        $this->assertTrue($replacement->claimForSending());
+
+        // A's failure is refused, which reloads A's model with B's claim on it; the clean-up
+        // that follows must still give back only A's own claim.
+        $this->assertFalse($stalled->recordAttemptFailure('smtp', 'Synthetic transport error'));
+        $stalled->releaseClaim(30);
+
+        $row = $mail->refresh();
+        $this->assertNotNull($row->claimed_at);
+        $this->assertTrue($row->claimed_at->equalTo($replacement->claimed_at));
+        $this->assertFalse(OutboundMail::query()->findOrFail($mail->getKey())->claimForSending());
+    }
+
+    public function test_a_job_that_runs_out_of_tries_leaves_a_message_a_replacement_is_sending(): void
+    {
+        $mail = $this->enqueue('avery@counterparty.test');
+        $this->dropQueuedJobs();
+
+        // A's last attempt: it claims, stalls past its lease, and B takes over.
+        $stalled = OutboundMail::query()->findOrFail($mail->getKey());
+        $this->assertTrue($stalled->claimForSending());
+        $this->travel(10)->minutes();
+        $replacement = OutboundMail::query()->findOrFail($mail->getKey());
+        $this->assertTrue($replacement->claimForSending());
+
+        // A throws, gives back nothing it still holds, and the queue gives up on A's job.
+        $stalled->releaseClaim(30);
+        (new SendOutboundMail($mail->public_id))->failed(new \RuntimeException('Synthetic transport error'));
+
+        $this->assertSame(MailState::Queued, $mail->refresh()->state);
+        $this->assertSame(0, DB::table('outbound_mail_events')->where('outbound_mail_id', $mail->getKey())->where('event', 'failed')->count());
+
+        // B's send is recorded.
+        $this->assertTrue($replacement->markSentToProvider('smtp', 'replacement@mail.example.test'));
+        $this->assertSame(MailState::SentToProvider, $mail->refresh()->state);
+
+        // With no live claim, a job that runs out of tries fails its message as before.
+        $other = $this->enqueue('blake@counterparty.test');
+        $this->dropQueuedJobs();
+        (new SendOutboundMail($other->public_id))->failed(new \RuntimeException('Synthetic transport error'));
+        $this->assertSame(MailState::Failed, $other->refresh()->state);
+    }
+
+    public function test_the_relay_gives_up_on_a_message_whose_attempts_are_used_up(): void
+    {
+        $mail = $this->enqueue('avery@counterparty.test');
+        $this->dropQueuedJobs();
+        config(['esign.delivery.relay.mail_attempt_ceiling' => 3]);
+
+        // Three workers each claimed it and stopped without recording an outcome.
+        DB::table('outbound_mails')->where('id', $mail->getKey())->update([
+            'attempts' => 3,
+            'claimed_at' => CarbonImmutable::now(),
+            'lease_expires_at' => CarbonImmutable::now(),
+        ]);
+        $this->travel(10)->minutes();
+
+        $report = app(DeliveryRelay::class)->run();
+
+        $this->assertSame(0, $report->mailRedispatched);
+        Queue::assertNotPushed(SendOutboundMail::class);
+        $row = $mail->refresh();
+        $this->assertSame(MailState::Failed, $row->state);
+        $this->assertStringContainsString('Gave up after 3 send attempts', (string) $row->last_error);
+        $this->assertSame(1, DB::table('outbound_mail_events')->where('outbound_mail_id', $mail->getKey())->where('event', 'failed')->count());
+    }
+
     public function test_a_scheduling_job_queued_by_the_previous_release_still_writes_its_mail(): void
     {
         $envelope = $this->sentEnvelope();

@@ -6,6 +6,7 @@ namespace App\Domain\Delivery\Relay;
 
 use App\Domain\Delivery\Events\EnvelopeMailIntents;
 use App\Domain\Delivery\Mail\Jobs\SendOutboundMail;
+use App\Domain\Delivery\Mail\MailEventSource;
 use App\Domain\Delivery\Mail\MailState;
 use App\Domain\Delivery\Mail\Models\OutboundMail;
 use App\Domain\Delivery\Webhooks\DeliveryState;
@@ -106,7 +107,16 @@ final readonly class DeliveryRelay
                 return false;
             }
 
-            $this->dispatchMail(OutboundMail::query()->findOrFail($id));
+            $mail = OutboundMail::query()->findOrFail($id);
+
+            if ($mail->attempts >= $this->mailAttemptCeiling()) {
+                // Settled here rather than dispatched: not counted as a re-dispatch.
+                $this->giveUpOnMail($mail);
+
+                return false;
+            }
+
+            $this->dispatchMail($mail);
 
             return true;
         }, $failures);
@@ -286,6 +296,32 @@ final readonly class DeliveryRelay
      * claimed the row, and the job claims it again before sending, so releasing the lock
      * cannot let two sends through.
      */
+    /**
+     * A stranded message that has used up its attempts. Each worker that took it stopped
+     * without recording an outcome (a send job's own failures release the row, and its last
+     * one fails it), so the next dispatch would very likely end the same way.
+     */
+    private function giveUpOnMail(OutboundMail $mail): bool
+    {
+        $reason = sprintf('Gave up after %d send attempts that recorded no outcome.', $mail->attempts);
+
+        if (! $mail->markFailed($reason)) {
+            return false;
+        }
+
+        $mail->recordEvent(MailEventSource::App, 'failed', [
+            'attempts' => $mail->attempts,
+            'error' => $reason,
+        ]);
+
+        return true;
+    }
+
+    private function mailAttemptCeiling(): int
+    {
+        return max(1, (int) $this->config->get('esign.delivery.relay.mail_attempt_ceiling', 10));
+    }
+
     private function dispatchMail(OutboundMail $mail): void
     {
         $job = new SendOutboundMail($mail->public_id);

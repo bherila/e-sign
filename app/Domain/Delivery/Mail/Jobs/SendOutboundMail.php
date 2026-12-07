@@ -160,7 +160,11 @@ class SendOutboundMail implements ShouldBeUnique, ShouldQueue
             ? 'The send job failed without an exception.'
             : $redactor->text($exception->getMessage());
 
-        $mail->markFailed($reason);
+        if (! $mail->markFailed($reason)) {
+            // A replacement worker holds a live claim on it; its outcome is the one to record.
+            return;
+        }
+
         $mail->recordEvent(MailEventSource::App, 'failed', [
             'attempts' => $mail->attempts,
             'error' => $reason,

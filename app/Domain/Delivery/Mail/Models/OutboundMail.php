@@ -81,6 +81,12 @@ class OutboundMail extends Model
         'attempts' => 0,
     ];
 
+    /**
+     * The claim this model took in {@see claimForSending()}, as stored, kept apart from the
+     * attributes: a reload after a refused settlement must not swap it for a replacement's.
+     */
+    private ?string $sendingClaim = null;
+
     protected function casts(): array
     {
         return [
@@ -178,7 +184,7 @@ class OutboundMail extends Model
      */
     private function saveUnderClaim(): bool
     {
-        $claim = $this->getRawOriginal('claimed_at');
+        $claim = $this->sendingClaim;
 
         if ($claim === null) {
             $this->save();
@@ -256,10 +262,34 @@ class OutboundMail extends Model
     /**
      * @param  string  $redactedError  Already through MailErrorRedactor.
      */
-    public function markFailed(string $redactedError): void
+    /**
+     * The queue gave up on a job for this message. Returns false, writing nothing, while
+     * another worker holds a live claim on it: a job whose lease ran out may exhaust its
+     * retries after the relay's replacement has started sending, and that replacement's
+     * outcome is the one to record. A claim older than the lease belongs to nobody alive.
+     */
+    public function markFailed(string $redactedError): bool
     {
-        $this->last_error = $redactedError;
-        $this->moveTo(MailState::Failed);
+        $now = CarbonImmutable::now();
+
+        $updated = self::query()
+            ->whereKey($this->getKey())
+            ->where('state', MailState::Queued->value)
+            ->where(fn (Builder $query) => $query
+                ->whereNull('claimed_at')
+                ->orWhere('claimed_at', '<=', RelayLease::cutoff($now))
+                ->when($this->sendingClaim !== null, fn (Builder $mine) => $mine->orWhere('claimed_at', $this->sendingClaim)))
+            ->toBase()
+            ->update([
+                'state' => MailState::Failed->value,
+                'last_error' => $redactedError,
+                'state_changed_at' => $now,
+                'updated_at' => $now,
+            ]);
+
+        $this->refresh();
+
+        return $updated === 1;
     }
 
     /**
@@ -289,6 +319,7 @@ class OutboundMail extends Model
 
         $this->forceFill(['claimed_at' => $now, 'lease_expires_at' => RelayLease::from($now)]);
         $this->syncOriginalAttributes(['claimed_at', 'lease_expires_at']);
+        $this->sendingClaim = $this->getRawOriginal('claimed_at');
 
         return true;
     }
@@ -308,7 +339,7 @@ class OutboundMail extends Model
      */
     public function releaseClaim(int $retryInSeconds): void
     {
-        if ($this->claimed_at === null) {
+        if ($this->sendingClaim === null) {
             return;
         }
 
@@ -316,7 +347,7 @@ class OutboundMail extends Model
 
         self::query()
             ->whereKey($this->getKey())
-            ->where('claimed_at', $this->claimed_at)
+            ->where('claimed_at', $this->sendingClaim)
             ->toBase()
             ->update([
                 'claimed_at' => null,
@@ -386,12 +417,5 @@ class OutboundMail extends Model
     protected static function newFactory(): Factory
     {
         return OutboundMailFactory::new();
-    }
-
-    private function moveTo(MailState $state): void
-    {
-        $this->state = $state;
-        $this->state_changed_at = Carbon::now();
-        $this->save();
     }
 }

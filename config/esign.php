@@ -368,6 +368,10 @@ return [
             'lease_seconds' => (int) env('ESIGN_DELIVERY_RELAY_LEASE_SECONDS', 300),
             'batch' => (int) env('ESIGN_DELIVERY_RELAY_BATCH', 200),
             'retry_lookback_hours' => (int) env('ESIGN_DELIVERY_RELAY_RETRY_LOOKBACK_HOURS', 168),
+            // Send attempts after which the relay gives a stranded message up as failed rather
+            // than dispatching it again: a message whose workers keep stopping without an
+            // outcome is otherwise re-sent every lease, forever.
+            'mail_attempt_ceiling' => (int) env('ESIGN_DELIVERY_RELAY_MAIL_ATTEMPT_CEILING', 10),
         ],
     ],
 

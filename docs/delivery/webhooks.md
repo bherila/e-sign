@@ -197,6 +197,15 @@ dispatched again. Rows the previous release writes while it is still running hav
 lease; the relay counts from their due time instead, and fans out their events again, which
 creates nothing that exists. Failed attempts whose retry an earlier release never wrote are
 recovered as far back as `ESIGN_DELIVERY_RELAY_RETRY_LOOKBACK_HOURS` (default 168).
+A queued message the relay finds stranded after `ESIGN_DELIVERY_RELAY_MAIL_ATTEMPT_CEILING`
+send attempts (default 10) is marked `failed` rather than dispatched again: every worker that
+took it stopped without recording an outcome, so another dispatch would most likely end the
+same way.
+
+Every outcome a mail worker records (sent, a transport error, or the queue giving up) is
+written only under the claim that worker took. A worker that stalled past its lease and
+resumes after the relay's replacement has taken over writes nothing, releases only its own
+claim, and cannot fail a message the replacement is still sending.
 
 ### Attempt states
 
