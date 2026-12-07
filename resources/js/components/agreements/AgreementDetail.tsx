@@ -11,6 +11,7 @@ import {
   type RecipientState,
 } from '@/agreements/model';
 import { describeEvent, type EnvelopeEvent } from '@/agreements/timeline';
+import SendRequestPanel, { type SendRequestInfo } from '@/components/agreements/SendRequestPanel';
 import StateBadge from '@/components/agreements/StateBadge';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -78,6 +79,8 @@ export interface AgreementPayload {
   /** Where to correct a recipient's name or address after send, keyed by recipient id. */
   contactCorrections?: Record<string, string>;
   artifacts: AgreementArtifact[];
+  /** The latest request an agent made to send this draft, for those who may decide it. */
+  sendRequest?: SendRequestInfo | null;
   permissions: { manage: boolean; readAudit: boolean };
   actions: { send: boolean; cancel: boolean; edit: boolean };
   urls: {
@@ -403,6 +406,24 @@ export default function AgreementDetail({ initial }: AgreementDetailProps) {
     }
   }
 
+  /**
+   * Approve or decline an agent's send request. A refusal because the draft changed, or because
+   * the request was settled meanwhile, reloads the page's state so what is shown is current.
+   */
+  async function decide(url: string, body: unknown, done: string): Promise<boolean> {
+    const ok = await act(url, body, done);
+
+    if (!ok) {
+      try {
+        setState(await requestJson<AgreementPayload>(urls.self));
+      } catch {
+        // Keep what is shown; the refusal above already says what happened.
+      }
+    }
+
+    return ok;
+  }
+
   const closedReason =
     envelope.state === 'cancelled'
       ? envelope.cancel_reason
@@ -482,6 +503,15 @@ export default function AgreementDetail({ initial }: AgreementDetailProps) {
             </AlertDescription>
           ) : null}
         </Alert>
+      ) : null}
+
+      {state.sendRequest ? (
+        <SendRequestPanel
+          request={state.sendRequest}
+          busy={busy}
+          onApprove={(url, digest) => void decide(url, { digest }, 'Approved. The agreement was sent as you; invitations are on their way.')}
+          onDecline={(url, declineReason) => decide(url, { reason: declineReason }, 'Declined. The agent can read your reason.')}
+        />
       ) : null}
 
       {undelivered.length > 0 ? (

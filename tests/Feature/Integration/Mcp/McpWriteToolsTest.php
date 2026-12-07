@@ -64,8 +64,11 @@ final class McpWriteToolsTest extends TestCase
 
         $this->assertContains('create_draft_from_template', $names);
         $this->assertContains('update_draft', $names);
-        $this->assertSame([], array_values(array_intersect(self::SEND_TOOLS, $names)));
-        $this->assertFalse($this->mcpCall($credential, 'whoami')['structuredContent']['agents_may_send']);
+        // send_envelope stays and asks a person instead (issue #252); cancel and resend go.
+        $this->assertSame(['send_envelope'], array_values(array_intersect(self::SEND_TOOLS, $names)));
+        $whoami = $this->mcpCall($credential, 'whoami')['structuredContent'];
+        $this->assertFalse($whoami['agents_may_send']);
+        $this->assertTrue($whoami['agents_may_request_send']);
 
         $draft = $this->createDraft($credential);
         $this->assertSame('draft', $draft['state']);
@@ -86,7 +89,6 @@ final class McpWriteToolsTest extends TestCase
         $envelope = Envelope::query()->where('public_id', $draft['id'])->sole();
         $recipient = $envelope->recipients()->firstOrFail();
         $calls = [
-            'send_envelope' => ['envelope' => $draft['id'], 'idempotency_key' => 'send-1'],
             'cancel_envelope' => ['envelope' => $draft['id'], 'reason' => 'Synthetic withdrawal', 'idempotency_key' => 'cancel-1'],
             'resend_invitation' => ['envelope' => $draft['id'], 'recipient' => $recipient->public_id],
         ];
@@ -95,8 +97,13 @@ final class McpWriteToolsTest extends TestCase
             $error = $this->mcpToolError($this->mcpCall($credential, $tool, $arguments));
 
             $this->assertSame('agent_send_disabled', $error['code'], $tool);
-            $this->assertStringContainsString('may not send', $error['message'], $tool);
+            $this->assertStringContainsString('may not cancel', $error['message'], $tool);
         }
+
+        $asked = $this->mcpCall($credential, 'send_envelope', ['envelope' => $draft['id'], 'idempotency_key' => 'send-1']);
+        $this->assertFalse($asked['isError'], json_encode($asked));
+        $this->assertSame('pending', $asked['structuredContent']['approval']);
+        $this->assertSame('pending', $asked['structuredContent']['send_request']['state']);
 
         $this->assertSame(EnvelopeState::Draft, $envelope->refresh()->state);
         $this->assertNotContains(EnvelopeEvent::Sent->value, $this->scenario->signing->sink->names());
@@ -122,7 +129,7 @@ final class McpWriteToolsTest extends TestCase
 
         // And turned off again, the next request no longer offers them.
         $credential->credential->forceFill(['mcp_may_send' => false])->save();
-        $this->assertSame([], array_values(array_intersect($this->mcpToolNames($credential), self::SEND_TOOLS)));
+        $this->assertSame(['send_envelope'], array_values(array_intersect($this->mcpToolNames($credential), self::SEND_TOOLS)));
     }
 
     // ------------------------------------------------------------------ idempotency

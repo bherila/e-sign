@@ -30,9 +30,10 @@ enum ErrorCode: string
     case InsufficientScope = 'insufficient_scope';
 
     /**
-     * An agent holding a person's OAuth token asked to send, cancel or resend an invitation, and
-     * that person's agent permissions in the workspace do not let their agents send
-     * (App\Http\Middleware\Api\EnsureAgentMaySend). Never returned to a service credential.
+     * An agent holding a person's OAuth token asked to cancel an envelope or resend an invitation,
+     * and that person's agent permissions in the workspace do not let their agents send
+     * (App\Http\Middleware\Api\EnsureAgentMaySend). Sending itself is asked for instead
+     * (`202`, issue #252). Never returned to a service credential.
      */
     case AgentSendDisabled = 'agent_send_disabled';
 

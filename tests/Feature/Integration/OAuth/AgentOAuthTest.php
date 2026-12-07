@@ -382,9 +382,10 @@ final class AgentOAuthTest extends TestCase
         $tokens = $this->connectAgent($user, $scenario->workspace, 'mcp:use envelopes:read envelopes:write templates:read');
         $authorization = 'Bearer '.$tokens['access_token'];
 
-        $this->assertNotContains('send_envelope', $this->mcpToolNames($authorization));
+        $this->assertNotContains('cancel_envelope', $this->mcpToolNames($authorization));
         $whoami = $this->mcpCall($authorization, 'whoami');
         $this->assertFalse($whoami['structuredContent']['agents_may_send']);
+        $this->assertTrue($whoami['structuredContent']['agents_may_request_send']);
 
         $draft = $this->mcpCall($authorization, 'create_draft_from_template', [
             'template_version_id' => $scenario->publishedTemplateVersion()->public_id,
@@ -396,9 +397,10 @@ final class AgentOAuthTest extends TestCase
         $membership = $scenario->workspace->membershipFor($user);
         $this->assertNotNull($membership);
         app(AgentPermissions::class)->setCeilings($scenario->workspace, $user, $membership, null, true);
-        $this->assertContains('send_envelope', $this->mcpToolNames($authorization));
+        $this->assertContains('cancel_envelope', $this->mcpToolNames($authorization));
         $sent = $this->mcpCall($authorization, 'send_envelope', ['envelope' => $id, 'idempotency_key' => 'oauth-send']);
         $this->assertFalse($sent['isError'], json_encode($sent));
+        $this->assertSame('sent', $sent['structuredContent']['state']);
 
         foreach (['integration.native.envelope_created', 'integration.native.envelope_sent'] as $action) {
             $event = AuditEvent::query()->where('action', $action)->sole();

@@ -17,6 +17,9 @@ use App\Domain\Integration\Native\ArtifactLocator;
 use App\Domain\Integration\Native\EnvelopeEventFeed;
 use App\Domain\Integration\Native\EnvelopeService;
 use App\Domain\Integration\Native\LocatedArtifact;
+use App\Domain\Integration\SendRequests\SendRequest;
+use App\Domain\Integration\SendRequests\SendRequests;
+use App\Domain\Integration\SendRequests\SendRequestState;
 use App\Domain\Preparation\Documents\DocumentSetEntry;
 use App\Domain\Preparation\Documents\Models\DocumentRevision;
 use App\Domain\Preparation\Schema\RecipientDesignation;
@@ -29,8 +32,10 @@ use App\Domain\Signing\Sessions\OtpRequirement;
 use App\Http\Controllers\Concerns\StreamsEnvelopeArtifacts;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Agreements\AgreementRequest;
+use App\Http\Requests\Agreements\ApproveSendRequestRequest;
 use App\Http\Requests\Agreements\CancelAgreementRequest;
 use App\Http\Requests\Agreements\CorrectRecipientContactRequest;
+use App\Http\Requests\Agreements\DecideSendRequestRequest;
 use App\Http\Requests\Agreements\ManageAgreementRequest;
 use App\Http\Requests\Agreements\ReadAgreementAuditRequest;
 use App\Http\Resources\Api\V1\EnvelopeResource;
@@ -56,6 +61,8 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  * | read the agreement, download its documents and sealed PDF | `view` |
  * | read the timeline, download the evidence bundle | `readAudit` |
  * | send, cancel | `createEnvelopes` |
+ * | see an agent's send request, decline it | the person the agent acts for, owners, administrators |
+ * | approve it (sending as the approver) | the same, with `createEnvelopes` |
  */
 class AgreementController extends Controller
 {
@@ -73,6 +80,7 @@ class AgreementController extends Controller
         private readonly RecipientDeliveryReader $deliveries,
         private readonly InvitationResender $resender,
         private readonly RecipientContactCorrector $corrector,
+        private readonly SendRequests $sendRequests,
     ) {}
 
     public function show(AgreementRequest $request): View|JsonResponse
@@ -115,6 +123,29 @@ class AgreementController extends Controller
             ]);
 
             return response()->json($this->payload($request, $envelope));
+        });
+    }
+
+    /**
+     * Approve an agent's send request (issue #252): the draft is sent as the signed-in person,
+     * exactly as it stood when the agent asked and as the page showed it (`digest`).
+     */
+    public function approveSendRequest(ApproveSendRequestRequest $request): JsonResponse
+    {
+        return $this->answering(function () use ($request): JsonResponse {
+            $envelope = $this->sendRequests->approve($request->sendRequest(), $request->currentUser(), $request->digest());
+
+            return response()->json($this->payload($request, $envelope->load('recipients')));
+        });
+    }
+
+    /** Decline an agent's send request, with an optional reason the agent can read. */
+    public function declineSendRequest(DecideSendRequestRequest $request): JsonResponse
+    {
+        return $this->answering(function () use ($request): JsonResponse {
+            $this->sendRequests->decline($request->sendRequest(), $request->currentUser(), $request->reason());
+
+            return response()->json($this->payload($request, $request->envelope()->refresh()->load('recipients')));
         });
     }
 
@@ -238,6 +269,7 @@ class AgreementController extends Controller
         $canManage = $request->can(WorkspacePermission::CreateEnvelopes);
         $canReadAudit = $request->can(WorkspacePermission::ReadAudit);
         $completed = $envelope->state === EnvelopeState::Completed;
+        $sendRequest = $this->sendRequestPanel($request, $envelope, $ids);
 
         return [
             'workspace' => ['publicId' => $workspace->public_id, 'name' => $workspace->name],
@@ -255,12 +287,15 @@ class AgreementController extends Controller
             'deliveries' => $this->deliveries($envelope, $ids, $canManage),
             'contactCorrections' => $canManage ? $this->contactCorrections($envelope, $ids) : [],
             'artifacts' => $completed ? $this->artifactRows($envelope, $ids, $canReadAudit) : [],
+            'sendRequest' => $sendRequest,
             'permissions' => [
                 'manage' => $canManage,
                 'readAudit' => $canReadAudit,
             ],
             'actions' => [
-                'send' => $canManage && $envelope->state === EnvelopeState::Draft,
+                // While an agent's request waits for this person, they send by approving it, which
+                // settles the request; the plain send button would leave it to be invalidated.
+                'send' => $canManage && $envelope->state === EnvelopeState::Draft && ! ($sendRequest['canApprove'] ?? false),
                 'cancel' => $canManage && in_array($envelope->state, [EnvelopeState::Draft, EnvelopeState::Sent, EnvelopeState::InProgress], true),
                 'edit' => $canManage && $envelope->state === EnvelopeState::Draft && Route::has('agreements.edit'),
             ],
@@ -272,6 +307,69 @@ class AgreementController extends Controller
                 'events' => $canReadAudit ? route('agreements.events', $ids) : null,
                 'evidenceBundle' => $canReadAudit && $completed ? route('agreements.evidence-bundle', $ids) : null,
                 'edit' => Route::has('agreements.edit') ? route('agreements.edit', $ids) : null,
+            ],
+        ];
+    }
+
+    /**
+     * The latest agent send request on this agreement, for a person who may see it (issue #252):
+     * who asked and when, where it stands, and — while it is pending — the digest of exactly what
+     * approving it sends: the documents with a link to each, the recipients in order with their
+     * roles and the fields each fills (with any value already filled in), and the invitation's
+     * subject and message. `digest.sha256` is what Approve sends back.
+     *
+     * @param  array{workspace: string, envelope: string}  $ids
+     * @return array<string, mixed>|null
+     */
+    private function sendRequestPanel(AgreementRequest $request, Envelope $envelope, array $ids): ?array
+    {
+        $sendRequest = $this->sendRequests->latestFor($envelope);
+        $user = $request->currentUser();
+        $workspace = $request->workspace();
+
+        if (! $sendRequest instanceof SendRequest || ! $this->sendRequests->maySee($sendRequest, $user, $workspace)) {
+            return null;
+        }
+
+        $status = $this->sendRequests->status($sendRequest, $envelope);
+        $pending = $status['state'] === SendRequestState::Pending;
+        $digest = null;
+
+        if ($pending) {
+            $digest = $this->sendRequests->digest($envelope);
+            $views = [];
+
+            foreach ($this->documents($envelope, $workspace->public_id) as $document) {
+                $views[$document['position']] = $document['viewUrl'];
+            }
+
+            $digest['documents'] = array_map(static fn (array $document): array => [
+                'position' => $document['position'],
+                'title' => $document['title'],
+                'pageCount' => $document['page_count'],
+                'viewUrl' => $views[$document['position']] ?? null,
+            ], $digest['documents']);
+        }
+
+        $routeIds = [...$ids, 'sendRequest' => $sendRequest->public_id];
+
+        return [
+            'id' => $sendRequest->public_id,
+            'state' => $status['state']->value,
+            'requestedBy' => $sendRequest->requesterLabel(),
+            'requestedVia' => $sendRequest->requested_via,
+            'requestedAt' => $sendRequest->requested_at->toIso8601String(),
+            'expiresAt' => $sendRequest->expires_at->toIso8601String(),
+            'settledAt' => $sendRequest->settled_at?->toIso8601String(),
+            'settledBy' => $sendRequest->settledBy?->name,
+            'declineReason' => $sendRequest->decline_reason,
+            'invalidatedReason' => $status['invalidated_reason'],
+            'canApprove' => $pending && $this->sendRequests->mayApprove($sendRequest, $user, $workspace),
+            'canDecline' => $pending,
+            'digest' => $digest,
+            'urls' => [
+                'approve' => route('agreements.send-requests.approve', $routeIds),
+                'decline' => route('agreements.send-requests.decline', $routeIds),
             ],
         ];
     }

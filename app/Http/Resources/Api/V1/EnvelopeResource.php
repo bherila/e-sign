@@ -6,6 +6,7 @@ namespace App\Http\Resources\Api\V1;
 
 use App\Domain\Contracts\Lifecycle\EnvelopeContractLinks;
 use App\Domain\Delivery\Mail\RecipientDeliveryReader;
+use App\Domain\Integration\SendRequests\SendRequests;
 use App\Domain\Preparation\Documents\DocumentSetEntry;
 use App\Domain\Signing\Models\Envelope;
 use App\Domain\Signing\Models\EnvelopeRecipient;
@@ -104,6 +105,12 @@ class EnvelopeResource extends JsonResource
                     : $envelope->workspace()->value('public_id'),
                 'envelope' => $envelope->public_id,
             ]),
+
+            // The latest request an agent made to send this envelope, and where it stands
+            // (issue #252); null when no agent ever asked.
+            'send_request' => ($sendRequest = app(SendRequests::class)->latestFor($envelope)) === null
+                ? null
+                : SendRequestResource::make($sendRequest)->resolve($request),
 
             'created_at' => $envelope->created_at?->toIso8601String(),
             'sent_at' => $envelope->sent_at?->toIso8601String(),

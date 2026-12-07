@@ -99,7 +99,7 @@ class McpToolResultTest extends TestCase
         $this->assertFalse($result['isError']);
         $limits = $result['structuredContent']['limits'] ?? null;
         unset($result['structuredContent']['limits']);
-        $this->assertSame($rest + ['agents_may_send' => false], $result['structuredContent']);
+        $this->assertSame($rest + ['agents_may_send' => false, 'agents_may_request_send' => false], $result['structuredContent']);
         // The allowances this credential spends (ToolCallLimits), the whoami call itself counted.
         $this->assertSame('credential', $limits['applies_to'] ?? null);
         $this->assertSame(['limit' => 120, 'window_seconds' => 60, 'remaining' => 119], $limits['tool_calls'] ?? null);
