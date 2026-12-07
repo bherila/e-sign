@@ -177,8 +177,14 @@ def sign(args) -> None:
     values = {field_id: png_data_url() for field_id in signatures}
     csrf = payload["csrf_token"]
 
+    # A save quotes the review the page displayed; the server refuses it if the terms moved since.
+    displayed = payload["reviewed"]
     status, _, saved = browser.request(
-        "POST", payload["urls"]["values"], json.dumps({"values": values}).encode(),
+        "POST", payload["urls"]["values"], json.dumps({
+            "values": values,
+            "reviewed_material_sha256": displayed["material_values_sha256"],
+            "reviewed_envelope_version": displayed["envelope_version"],
+        }).encode(),
         {"Content-Type": "application/json", "Accept": "application/json", "X-CSRF-TOKEN": csrf,
          "X-Requested-With": "XMLHttpRequest"},
     )
