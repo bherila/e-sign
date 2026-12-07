@@ -9,6 +9,7 @@ use App\Domain\Identity\Credentials\Console\RotateServiceCredentialCommand;
 use App\Domain\Integration\Native\ErrorCode;
 use App\Domain\Preparation\Drafting\Console\DraftingEnginesCommand;
 use App\Http\Middleware\Api\McpRequestSizeLimit;
+use App\Http\Middleware\AuthenticateApiCaller;
 use App\Http\Middleware\AuthenticateServiceCredential;
 use App\Http\Middleware\Compat\FirmaRequestSizeLimit;
 use App\Http\Middleware\RequireScope;
@@ -46,6 +47,7 @@ return Application::configure(basePath: dirname(__DIR__))
             Route::group([], base_path('routes/editor.php'));
             Route::group([], base_path('routes/mail-webhooks.php'));
             Route::group([], base_path('routes/signing.php'));
+            Route::group([], base_path('routes/oauth.php'));
         },
     )
     // Domain commands live under app/Domain/<Module>/Console, which Laravel's
@@ -78,6 +80,9 @@ return Application::configure(basePath: dirname(__DIR__))
         // without it. One alias() call: each call replaces the previous list.
         $middleware->alias([
             'service-credential' => AuthenticateServiceCredential::class,
+            // A service credential or an agent's OAuth token, on /api/v1 and the MCP endpoint
+            // (issue #242). The compatibility facade keeps `service-credential` alone.
+            'api-caller' => AuthenticateApiCaller::class,
             'require-scope' => RequireScope::class,
             'provider-session' => RequireActiveProviderSession::class,
         ]);

@@ -1,0 +1,123 @@
+# Runbook: OAuth for agents (per-person connections)
+
+e-sign can act as an OAuth 2.1 authorization server, so a person can connect a chat client or
+another agent to **one of their workspaces** without anyone issuing a shared key. It is off until
+an operator turns it on. Issue #242, part 3 of #239; the API side is in
+[`docs/api/native-v1.md`](../api/native-v1.md#oauth-for-a-persons-agent) and
+[`docs/api/mcp-v1.md`](../api/mcp-v1.md#with-oauth-as-a-person).
+
+| | |
+|---|---|
+| Switch | `OAUTH_SERVER_ENABLED` (default `false`) |
+| Signing keys | `PASSPORT_PRIVATE_KEY` and `PASSPORT_PUBLIC_KEY`, or `storage/oauth-private.key` and `storage/oauth-public.key` |
+| Configuration | `bherila-auth.oauth_server` in `config/bherila-auth.php`, `config/passport.php` |
+| Code | `app/Domain/Identity/OAuth`, `app/Http/Middleware/AuthenticateApiCaller.php`, `app/Http/Middleware/OAuth`, `app/Providers/AgentOAuthServiceProvider.php` |
+| Libraries | [`bherila/auth-laravel`](https://github.com/bherila/auth-laravel)'s agent OAuth preset over [`laravel/passport`](https://laravel.com/docs/passport) |
+| Tests | `tests/Feature/Integration/OAuth`, `tests/Unit/Identity/OAuth`, and the `oauth` step of both end-to-end jobs |
+
+Service credentials are unaffected by any of this: they keep working on `/api/v1`, `/api/v1/mcp`
+and the compatibility facade whether the OAuth server is on or off.
+
+---
+
+## What a connection is
+
+- **One person, one workspace, one client.** The person picks the workspace on the consent screen;
+  it is recorded on the token's own database row and nothing the client sends later can change it.
+- **Never more than the person's role.** A connection's scopes are cut down to what the person's
+  role in that workspace allows (`App\Domain\Identity\OAuth\AgentScopeCeiling`), on every request.
+  Changing the person's role applies to the next call. Removing them from the workspace revokes
+  every token and refresh token of theirs bound to it (audited as `agent_tokens_revoked` on
+  `identity.member_removed`). Disabling the account refuses every call and every new consent.
+- **One audience.** A token is issued for either the MCP endpoint (`<APP_URL>/api/v1/mcp`, the
+  default for a client that does not say) or the REST API (`<APP_URL>/api/v1`) and is refused by
+  the other.
+- **Audited as the person.** A write records the person as the actor and the client's id and name
+  as `oauth_client`.
+- **Short-lived.** Access tokens last 15 minutes; refresh tokens 30 days and are rotated on use.
+  Expired and revoked rows are purged daily (`passport:purge`), and self-registered clients unused
+  for 30 days are deleted with their tokens daily (`bherila-auth:prune-dynamic-clients`), both from
+  `routes/console.php`.
+
+There is no client secret anywhere: every client registers itself at `POST /oauth/register` as a
+public client and proves possession with S256 PKCE. `compat:firma-v1` is not an OAuth scope.
+
+---
+
+## Turning it on
+
+1. **Provision the signing keys** for the deployment profile (below). They sign every access token;
+   without them the server cannot issue or verify one.
+2. **Set `OAUTH_SERVER_ENABLED=true`** and rebuild the configuration cache (`php artisan
+   config:cache`, or restart the containers: the Docker entrypoint rebuilds it).
+3. **Check discovery** from outside:
+
+   ```sh
+   curl -fsS https://esign.example.com/.well-known/oauth-authorization-server
+   curl -fsS https://esign.example.com/.well-known/oauth-protected-resource/api/v1/mcp
+   ```
+
+   Both answer JSON naming `APP_URL`. If they name another origin, `APP_URL` is wrong.
+4. **Connect a client** as yourself ([mcp-v1.md](../api/mcp-v1.md#with-oauth-as-a-person)) and run
+   `whoami`.
+
+`APP_URL` must be the public HTTPS origin people use: the issuer, the resources and the redirect
+targets are all derived from it.
+
+### Docker
+
+The containers keep nothing on disk between restarts, so the keys go in `/etc/esign/esign.env`,
+one line each with the newlines written as `\n`:
+
+```sh
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -out oauth-private.key
+openssl pkey -in oauth-private.key -pubout -out oauth-public.key
+printf 'PASSPORT_PRIVATE_KEY="%s"\n' "$(awk '{printf "%s\\n", $0}' oauth-private.key)"
+printf 'PASSPORT_PUBLIC_KEY="%s"\n' "$(awk '{printf "%s\\n", $0}' oauth-public.key)"
+```
+
+Append the two printed lines and `OAUTH_SERVER_ENABLED=true` to the env file, then delete the two
+`.key` files (the secret store holds the env file). Every role reads the same env file; only the
+web role uses the keys. They are a **secret** like `APP_KEY`, and unrelated to the seal key in
+`/etc/esign/keys`.
+
+### cPanel / shared hosting
+
+Generate the pair once, into `storage/`, which every release shares:
+
+```sh
+php artisan passport:keys
+```
+
+It writes `storage/oauth-private.key` (`0600`) and `storage/oauth-public.key`, and refuses to
+overwrite an existing pair without `--force`. Leave `PASSPORT_PRIVATE_KEY` and
+`PASSPORT_PUBLIC_KEY` unset so the files are used. Then set `OAUTH_SERVER_ENABLED=true` in `.env`.
+The environment-variable form above works here too, if the account prefers to keep every secret in
+`.env`.
+
+### CI
+
+Neither end-to-end job uses committed keys. `compose-e2e` generates a pair with `openssl` for each
+run and writes it into the job's env file as above (`scripts/e2e/compose-smoke.sh`); `cpanel-e2e`
+runs `php artisan passport:keys` after migrating, as this runbook says
+(`scripts/e2e/cpanel-smoke.sh`). Both then connect an MCP client as the bootstrapped owner through
+the whole flow (`scripts/e2e/drive.py oauth`). The PHPUnit suite generates a throwaway pair in
+memory (`tests/Support/InteractsWithAgentOAuth.php`).
+
+---
+
+## Rotating the keys
+
+Replace both halves together and restart (Docker) or overwrite with `php artisan passport:keys
+--force` (cPanel). Every access token signed by the old key stops verifying at once; clients
+refresh, and their refresh tokens (which are not signed with this key) keep working. Nothing
+else depends on these keys, so losing them costs people a reconnect and nothing more; back them up
+with the rest of the deployment's secrets ([backups.md](backups.md)) all the same.
+
+## Turning it off
+
+Set `OAUTH_SERVER_ENABLED=false` and rebuild the configuration. Discovery, registration, consent
+and the token endpoint answer `404`, every OAuth access token is refused at once, and the API is
+back to service credentials only. Tokens already issued stay in the database and work again if the
+server is turned back on before they expire (15 minutes for an access token, 30 days for a refresh
+token).

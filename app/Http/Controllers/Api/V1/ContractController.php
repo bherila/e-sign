@@ -70,6 +70,7 @@ class ContractController extends ApiController
             $request->terms(),
             $request->note(),
             $request->credential(),
+            $request->person(),
         );
 
         return $this->item(ContractResource::make($contract)->resolve($request));
@@ -86,6 +87,7 @@ class ContractController extends ApiController
             $request->contractId(),
             $request->noticeInput(),
             credential: $request->credential(),
+            person: $request->person(),
         );
 
         return $this->item([
@@ -108,6 +110,7 @@ class ContractController extends ApiController
             $request->toContractReference(),
             $request->reason(),
             credential: $request->credential(),
+            person: $request->person(),
         );
 
         return $this->item([

@@ -34,6 +34,16 @@ exists, and one forgotten comparison is a cross-tenant read
 
 ## Authentication
 
+Two ways in, accepted on every route below:
+
+1. **A service credential** — an integration's own key, issued by an operator for one workspace
+   ([below](#service-credentials)).
+2. **A person's OAuth connection** — an agent acting for one person in one of their workspaces,
+   which the person approves in the browser ([below](#oauth-for-a-persons-agent)). Only where the
+   deployment has turned the OAuth server on.
+
+### Service credentials
+
 A service credential in `Authorization`. Both syntaxes authenticate and are equivalent:
 
 ```http
@@ -61,6 +71,49 @@ attempt cost a query and a log line
 ([docs/security/review-2026-09.md](../security/review-2026-09.md), finding A-1). Set the value to
 `0` where an edge proxy already owns the ceiling.
 
+### OAuth for a person's agent
+
+Where the deployment sets `OAUTH_SERVER_ENABLED=true`
+([docs/operations/agent-oauth.md](../operations/agent-oauth.md)), e-sign is also an OAuth 2.1
+authorization server, and an agent can act **for one person in one workspace** with a short-lived
+access token instead of a shared key (issue #242). The flow a client library runs by itself:
+
+1. **Discovery.** A request without a token is answered `401` with
+   `WWW-Authenticate: Bearer ..., resource_metadata="<origin>/.well-known/oauth-protected-resource/api/v1"`.
+   That document (RFC 9728) names the resource, `<origin>/api/v1`, and the authorization server;
+   `/.well-known/oauth-authorization-server` (RFC 8414) lists its endpoints and scopes.
+2. **Registration.** The client registers itself at `POST /oauth/register` (RFC 7591) as a public
+   client: no secret, `token_endpoint_auth_method` `none`, a loopback or HTTPS redirect URI.
+3. **Consent.** The person signs in and is sent to `GET /oauth/authorize` with S256 PKCE and
+   `resource=<origin>/api/v1`. The screen names the client, lists what it asks for, and makes the
+   person **pick one workspace** from those they belong to, with their role in each. A workspace
+   they do not belong to is refused (`403`), and nothing the client sends can choose it for them.
+4. **Token.** `POST /oauth/token` exchanges the code (with `code_verifier` and the same
+   `resource`). Access tokens last 15 minutes; refresh tokens 30 days, and each is used once.
+5. **Calls.** `Authorization: Bearer <access token>`, exactly like a service credential.
+
+What a call may do is decided again on every request:
+
+- **One workspace.** The token is bound, on the server, to the workspace the person picked. It
+  never reads or writes another, even one the same person belongs to.
+- **The role is a ceiling.** The token's scopes count only as far as the person's role in that
+  workspace allows them today ([the map](#scopes-and-roles)). An `auditor` connection reads and
+  never writes, whatever it was granted; a role change applies to the next request, and removing
+  the person from the workspace revokes the connection's tokens there.
+- **One audience.** A token for `<origin>/api/v1` is refused by the MCP endpoint and a token for
+  the MCP endpoint is refused here, both `401 invalid_credential` with the challenge above.
+- **A disabled account** cannot hold or use a connection.
+
+`GET /me` answers an OAuth caller with `credential: null` and a `connection` (`type` `oauth`, the
+client's id and name, and `resource`), the `person`, their `role`, the workspace, and the scopes in
+effect now. What the connection writes is audited as the person, with the client's id and name
+(`oauth_client`) beside it. `compat:firma-v1` is never available over OAuth: the compatibility
+facade takes service credentials only.
+
+A connection does not need the workspace's "Agents may send envelopes": over REST, an OAuth
+caller with `envelopes:write` (and a role that allows it) may send, just as the person could from
+the console. That setting governs the MCP send tools ([mcp-v1.md](mcp-v1.md#sending)).
+
 There is deliberately **no** overall request limit on this API. Choosing one without knowing an
 integration's polling volume is an outage waiting for a busy afternoon; rate limiting the whole
 surface belongs at the edge, where the operator can see the traffic.
@@ -77,6 +130,17 @@ surface belongs at the edge, where the operator can see the traffic.
 | `webhooks:manage` | everything under `/webhooks/endpoints` |
 | `mcp:use` | `/mcp`, the MCP endpoint ([mcp-v1.md](mcp-v1.md)). Admission only: each tool also needs the scope of the route it calls |
 | *(none)* | `GET /me`, `GET /openapi.json` |
+
+#### Scopes and roles
+
+An OAuth connection's scopes are cut down to the person's role in its workspace
+(`App\Domain\Identity\OAuth\AgentScopeCeiling`, the only place this is decided):
+
+| Role | Scopes a connection may use |
+|---|---|
+| `owner`, `admin` | every scope above except `compat:firma-v1` |
+| `sender` | every scope above except `webhooks:manage` and `compat:firma-v1` |
+| `auditor` | `envelopes:read`, `templates:read`, `contracts:read`, `mcp:use` |
 
 **Nothing is implied.** `envelopes:write` does not grant `envelopes:read`; an integration that
 reads and writes is granted both. Implication rules read as convenience and behave as privilege
@@ -178,7 +242,8 @@ Two details worth knowing:
 
 Keys are scoped to the **credential**, not the workspace: two integrations sharing a tenant
 generate keys independently, and a collision between them must not make one replay the other's
-response.
+response. For an OAuth caller the owner is the person, the workspace and the client together, so
+a person's two agents, or one agent in two workspaces, never replay each other either.
 
 The table is pruned hourly by `esign:api:prune-idempotency-keys`
 (scheduled in `routes/console.php`).

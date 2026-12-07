@@ -39,6 +39,9 @@ php artisan esign:backup:manifest --path=/backup/esign-manifest.json
 #    Local disk:   rsync of storage/app/documents (never --delete onto the live tree).
 
 # 4. .env — into the secret store, alongside the other secrets for this deployment.
+#    With the OAuth server on, its token signing pair goes there too: in .env, or
+#    storage/oauth-*.key on shared hosting. Losing it only makes people reconnect their agents
+#    (docs/operations/agent-oauth.md).
 
 # 5. Seal key material — separately. See "Seal key material" below.
 ```

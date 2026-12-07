@@ -91,6 +91,45 @@ enum Scope: string
     }
 
     /**
+     * The scopes a module of the native API is governed by: everything a person can grant an
+     * agent through OAuth on both the REST and the MCP resource.
+     *
+     * @return list<self>
+     */
+    public static function modules(): array
+    {
+        return [
+            self::EnvelopesRead,
+            self::EnvelopesWrite,
+            self::TemplatesRead,
+            self::TemplatesWrite,
+            self::ContractsRead,
+            self::ContractsWrite,
+            self::WebhooksManage,
+        ];
+    }
+
+    /**
+     * The OAuth scope catalog: identifier => what the consent screen says it allows.
+     *
+     * `compat:firma-v1` is not in it. The compatibility facade is a server-to-server API-key
+     * contract (raw key in `Authorization`, docs/api/firma-compat-v1.md) served only to
+     * service credentials, so no person can hand it to an agent.
+     *
+     * @return array<string, string>
+     */
+    public static function oauthCatalog(): array
+    {
+        $catalog = [];
+
+        foreach ([self::McpUse, ...self::modules()] as $scope) {
+            $catalog[$scope->value] = $scope->label();
+        }
+
+        return $catalog;
+    }
+
+    /**
      * Resolve one untrusted scope string.
      *
      * @throws UnknownScope

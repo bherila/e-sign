@@ -44,7 +44,7 @@ trait InteractsWithMcp
         ]);
     }
 
-    protected function mcpInitialize(IssuedServiceCredential $credential): TestResponse
+    protected function mcpInitialize(IssuedServiceCredential|string $credential): TestResponse
     {
         return $this->mcp($credential, 'initialize', [
             'protocolVersion' => self::MCP_PROTOCOL,
@@ -58,7 +58,7 @@ trait InteractsWithMcp
      *
      * @return list<string>
      */
-    protected function mcpToolNames(IssuedServiceCredential $credential): array
+    protected function mcpToolNames(IssuedServiceCredential|string $credential): array
     {
         $response = $this->mcp($credential, 'tools/list')->assertOk();
 
@@ -71,7 +71,7 @@ trait InteractsWithMcp
      * @param  array<string, mixed>  $arguments
      * @return array<string, mixed>
      */
-    protected function mcpCall(IssuedServiceCredential $credential, string $tool, array $arguments = []): array
+    protected function mcpCall(IssuedServiceCredential|string $credential, string $tool, array $arguments = []): array
     {
         $response = $this->mcp($credential, 'tools/call', [
             'name' => $tool,

@@ -11,7 +11,7 @@ use Illuminate\Http\JsonResponse;
 /**
  * `GET /api/v1/me`.
  *
- * Behind `service-credential` and no scope at all, deliberately. Every credential may ask
+ * Behind `api-caller` and no scope at all, deliberately. Every credential may ask
  * what it is; requiring a resource scope to answer "who am I and which workspace is this"
  * would mean a webhooks-only credential could not verify its own configuration, and the
  * answer contains nothing the caller did not already hold.
@@ -21,7 +21,7 @@ class MeController extends ApiController
     public function show(ApiRequest $request): JsonResponse
     {
         return $this->item(
-            PrincipalResource::make($request->credential())->resolve($request),
+            PrincipalResource::make($request->principal()->agentGrant() ?? $request->credential())->resolve($request),
         );
     }
 }

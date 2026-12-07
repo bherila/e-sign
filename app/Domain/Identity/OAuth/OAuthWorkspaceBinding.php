@@ -1,0 +1,61 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Domain\Identity\OAuth;
+
+use App\Domain\Identity\Models\Workspace;
+use App\Models\User;
+use RuntimeException;
+
+/**
+ * Carries the one workspace an OAuth grant is for, from where it was decided to where it is
+ * written, within one request.
+ *
+ * The workspace is chosen once, by the person, on the consent screen
+ * (App\Http\Middleware\OAuth\PrepareAgentAuthorization). From then on it is copied, never
+ * chosen again: the authorization code records it, the token request reads it back from the
+ * code it exchanges, and a refresh reads it back from the refresh token it consumes
+ * ({@see WorkspaceBoundAuthCodeRepository}, {@see WorkspaceBoundRefreshTokenRepository}). Each
+ * read re-checks that the person is still a member, so a removed member's agent cannot even
+ * renew. Nothing here takes a workspace from a client's request.
+ *
+ * Scoped to the request; every write that finds it empty refuses rather than issue a
+ * credential with no workspace.
+ */
+final class OAuthWorkspaceBinding
+{
+    private ?int $workspaceId = null;
+
+    public function set(Workspace $workspace): void
+    {
+        $this->workspaceId = (int) $workspace->getKey();
+    }
+
+    public function workspaceIdOrFail(): int
+    {
+        return $this->workspaceId ?? throw new RuntimeException(
+            'No workspace is bound to this OAuth grant; refusing to issue a credential without one.'
+        );
+    }
+
+    /**
+     * The live workspace this person belongs to, for a stored binding; null when either is
+     * gone (the workspace deleted, the person removed).
+     */
+    public static function memberWorkspace(mixed $workspaceId, mixed $userId): ?Workspace
+    {
+        if (! is_numeric($workspaceId) || ! is_numeric($userId)) {
+            return null;
+        }
+
+        $workspace = Workspace::query()->whereKey((int) $workspaceId)->first();
+        $user = User::query()->whereKey((int) $userId)->first();
+
+        if (! $workspace instanceof Workspace || ! $user instanceof User) {
+            return null;
+        }
+
+        return $workspace->membershipFor($user) === null ? null : $workspace;
+    }
+}

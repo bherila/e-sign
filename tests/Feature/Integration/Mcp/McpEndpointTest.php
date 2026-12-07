@@ -47,7 +47,7 @@ class McpEndpointTest extends TestCase
         $this->assertMatchesRegularExpression('/^1\.0\.0\+[0-9a-f]{12}$/', $initialize->json('result.serverInfo.version'));
         $this->assertSame(['tools' => []], $initialize->json('result.capabilities'));
         $this->assertStringContainsString(
-            'Tools available to this credential: whoami, list_envelopes, get_envelope, get_envelope_events, get_envelope_download_links.',
+            'Tools available to this connection: whoami, list_envelopes, get_envelope, get_envelope_events, get_envelope_download_links.',
             (string) $initialize->json('result.instructions'),
         );
 
@@ -185,6 +185,25 @@ class McpEndpointTest extends TestCase
         ], NativeApiScenario::headers($credential, ['Accept' => 'application/json, text/event-stream']))
             ->assertForbidden()
             ->assertJsonPath('message', 'Invalid MCP service host.');
+    }
+
+    public function test_with_a_port_in_app_url_the_same_host_is_accepted_with_or_without_it(): void
+    {
+        // The production image's nginx passes PHP the Host without its port (Debian's
+        // fastcgi_params), so a deployment on a non-default port must still be reachable. The
+        // host name itself is still matched exactly.
+        config(['app.url' => 'https://esign.example.test:8443']);
+        $credential = $this->scenario->credential([Scope::McpUse]);
+        $call = fn (string $origin) => $this->postJson($origin.self::MCP_PATH, [
+            'jsonrpc' => '2.0',
+            'id' => 1,
+            'method' => 'tools/list',
+        ], NativeApiScenario::headers($credential, ['Accept' => 'application/json, text/event-stream']));
+
+        $call('https://esign.example.test:8443')->assertOk();
+        $call('https://esign.example.test')->assertOk();
+        $call('https://esign.example.test:9443')->assertForbidden()->assertJsonPath('message', 'Invalid MCP service host.');
+        $call('https://attacker.example:8443')->assertForbidden()->assertJsonPath('message', 'Invalid MCP service host.');
     }
 
     public function test_there_is_no_stream_and_no_session_to_end(): void

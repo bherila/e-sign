@@ -1,7 +1,9 @@
 <?php
 
+use App\Domain\Identity\Credentials\Scope;
 use App\Models\User;
 use BWH\Auth\Http\Middleware\RequireActiveProviderSession;
+use BWH\Auth\OAuth\Server\AgentOAuthServer;
 
 // The route-family toggles below must track App\Domain\Identity\Enums\AuthMode's decision,
 // but this file is `require`d by Illuminate\Foundation\Bootstrap\LoadConfiguration before the
@@ -116,72 +118,47 @@ return [
     // MCP or other protected API through Laravel Passport. Routes remain owned
     // by the application so this package never enables an authorization server
     // merely by being installed.
-    'oauth_server' => [
-        'enabled' => false,
-        'issuer' => env('APP_URL', 'http://localhost'),
-        'resource' => rtrim((string) env('APP_URL', 'http://localhost'), '/').'/api/v1',
-        'authorization_endpoint' => rtrim((string) env('APP_URL', 'http://localhost'), '/').'/oauth/authorize',
-        'token_endpoint' => rtrim((string) env('APP_URL', 'http://localhost'), '/').'/oauth/token',
-        // This is intentionally null. Applications must expose and configure the
-        // endpoint before it is advertised in authorization-server metadata.
-        'registration_endpoint' => null,
-        'scopes' => [],
-        // Null means the protected-resource metadata helper uses the complete
-        // application-owned scope catalog. Set a list when this resource exposes
-        // only a subset of that catalog.
-        'protected_resource_scopes' => null,
-        'token_endpoint_auth_methods' => ['none'],
-        // RFC 8707 has no discovery boolean. The resource parameter and the
-        // protected-resource metadata document are the interoperable signals.
-        'protected_resource_metadata_url' => null,
-        'auth_code_resource_column' => 'resource_uri',
-        'resource_column' => 'resource_uri',
-        'refresh_token_resource_column' => 'resource_uri',
-        'authorization_response_issuer' => [
-            // RFC 9207 is opt-in because the authorization response middleware must
-            // be installed on every authorization/consent route to make this true.
-            'enabled' => false,
+    // The agent authorization server (issue #242, docs/api/mcp-v1.md "Connecting with OAuth"):
+    // a person connects a chat client or a REST connector to one workspace they belong to, and
+    // the client then acts as them, within that workspace and their role there. The preset
+    // supplies S256 PKCE, public dynamic client registration, RFC 8707 audiences and the
+    // discovery documents; everything below is e-sign's choice.
+    //
+    // Two protected resources, each its own audience: `rest` is the native API at /api/v1 and
+    // `mcp` the MCP endpoint at /api/v1/mcp. A token bound to one is refused at the other.
+    // `mcp:use` exists only on `mcp`; the module scopes are on both. A client that names no
+    // resource is bound to `mcp`, because the clients that omit it are chat clients connecting
+    // to the MCP endpoint. Every scope needs a resource, so no unbound token can carry one.
+    //
+    // Off unless OAUTH_SERVER_ENABLED=true: issuance needs the Passport signing keys
+    // (docs/deploy-docker.md, docs/deploy-cpanel.md), and service credentials keep working
+    // either way.
+    'oauth_server' => AgentOAuthServer::config(Scope::oauthCatalog(), [
+        'enabled' => (bool) env('OAUTH_SERVER_ENABLED', false),
+        'resources' => [
+            'mcp' => [
+                'path' => '/api/v1/mcp',
+                'scopes' => [Scope::McpUse->value, ...array_map(static fn (Scope $scope): string => $scope->value, Scope::modules())],
+            ],
+            'rest' => [
+                'path' => '/api/v1',
+                'scopes' => array_map(static fn (Scope $scope): string => $scope->value, Scope::modules()),
+            ],
         ],
-        // The application owns its scope policy. Keep the legacy scalar for
-        // published-config compatibility, but do not assume a package scope.
-        'resource_required_scope' => null,
-        'resource_required_scopes' => [],
-        'dynamic_clients' => [
-            'enabled' => true,
-            'required_columns' => ['dynamically_registered_at', 'scopes'],
-            'registered_at_column' => 'dynamically_registered_at',
-            'last_used_at_column' => null,
-            'scopes_column' => 'scopes',
-            // Retained for published-config compatibility; registered scopes are
-            // always enforced for dynamic clients in the resource middleware.
-            'enforce_registered_scopes' => true,
-        ],
-        'authorization_state' => [
-            // Uses Laravel's default cache repository. It must persist across
-            // requests and be shared by every authorization-server node.
-            'cache_prefix' => 'oauth-resource:',
-            'ttl_seconds' => null,
-        ],
+        'assume_omitted_resource' => 'mcp',
+        // Recorded on every token issued, so the daily prune judges a self-registered client by
+        // when it was last used rather than when it registered (docs/operations/agent-oauth.md).
+        'dynamic_clients' => ['last_used_at_column' => 'last_used_at'],
+        'resource_required_scopes' => array_keys(Scope::oauthCatalog()),
         'consent' => [
-            'app_name' => env('APP_NAME', 'Application'),
+            'app_name' => env('APP_NAME', 'BWH eSign'),
             'heading' => 'Connect :client to :app?',
-            'intro' => 'This application is requesting access to your :app account.',
-            'identity' => true,
-            'trust_warning' => 'Only continue if you recognize and trust this application. You can disconnect it later.',
+            'intro' => ':client is asking to act as you in one :app workspace.',
+            'trust_warning' => 'Only continue if you recognize and trust this application. It can act as you in the workspace you choose until you or an administrator remove it.',
             'dynamic_client_warning' => 'This application registered automatically. After approval, your browser returns to:',
-            'policy_notice' => 'Your current permissions still apply to every request.',
-            'approve_label' => 'Authorize',
-            'deny_label' => 'Cancel',
+            'policy_notice' => 'Your role in the workspace you choose still limits every request: an agent can never do more there than you can, and losing access to the workspace ends its access too.',
         ],
-        'introspection' => [
-            // RFC 7662 is application-routed and opt-in. Each confidential
-            // resource-server credential is pinned to one exact resource so an
-            // introspector can never choose a broader audience at request time.
-            // Store only a password_hash() result in each `secret_hash` value.
-            'enabled' => false,
-            'clients' => [],
-        ],
-    ],
+    ]),
 
     'oauth_resource_server' => [
         // Backchannel validation for a separately deployed authorization server.

@@ -4,27 +4,37 @@ declare(strict_types=1);
 
 namespace App\Domain\Integration\Mcp;
 
+use App\Domain\Identity\Credentials\CurrentPrincipal;
 use App\Domain\Identity\Credentials\Scope;
-use App\Domain\Identity\Credentials\ServiceCredential;
 use Bherila\McpLaravelBridge\Capabilities\AuthenticatedPrincipal;
 
 /**
- * The caller of the MCP endpoint, as the bridge's availability check sees it: a service
- * credential and the scopes it was granted, nothing else.
+ * The caller of the MCP endpoint, as the bridge's availability check sees it: the scopes its
+ * credential holds, nothing else. The credential is a service credential, or an agent's OAuth
+ * token (issue #242), whose scopes are already only those its person's role allows
+ * (App\Domain\Identity\OAuth\AgentScopeCeiling).
  *
- * A service credential has no person behind it, so it has no permissions and no groups; every
- * tool is decided by scope alone, exactly as the REST route it calls decides it. A scope string
- * this application does not define is never held.
+ * Tools are decided by scope alone, exactly as the REST route each one calls decides it: no
+ * permissions and no groups. A scope string this application does not define is never held.
  *
  * It also carries the one workspace setting that decides tools beyond scope: whether agents may
  * send envelopes ({@see AgentSendPolicy}), read when the connection's request is made.
  */
 final readonly class CredentialPrincipal implements AuthenticatedPrincipal
 {
+    /**
+     * @param  list<Scope>  $scopes
+     */
     public function __construct(
-        private ServiceCredential $credential,
+        private array $scopes,
         private bool $agentsMaySend = false,
     ) {}
+
+    /** The request's principal, with the workspace setting read for it. */
+    public static function of(CurrentPrincipal $principal, bool $agentsMaySend): self
+    {
+        return new self($principal->grantedScopes(), $agentsMaySend);
+    }
 
     /** The workspace's "Agents may send envelopes" setting, as it stood when this request began. */
     public function agentsMaySend(): bool
@@ -36,7 +46,7 @@ final readonly class CredentialPrincipal implements AuthenticatedPrincipal
     {
         $known = Scope::tryFrom($scope);
 
-        return $known !== null && $this->credential->hasScope($known);
+        return $known !== null && in_array($known, $this->scopes, true);
     }
 
     public function can(string $permission): bool

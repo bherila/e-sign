@@ -296,18 +296,18 @@ final readonly class EnvelopeService
     }
 
     /**
-     * Send, through the state machine. With a credential — the native API — the send is also
-     * audited with the credential as the actor, as creation and correction are; the sender's
-     * pages and the facade keep their own trails.
+     * Send, through the state machine. From the native API — a credential, or a person whose
+     * agent holds their OAuth token — the send is also audited with that caller as the actor,
+     * as creation and correction are; the sender's pages and the facade keep their own trails.
      *
      * @throws SendPreconditionsFailed|IllegalTransition
      */
-    public function send(Envelope $envelope, ?ServiceCredential $credential = null): Envelope
+    public function send(Envelope $envelope, ?ServiceCredential $credential = null, ?User $person = null): Envelope
     {
         $this->machine->send($envelope);
 
-        if ($credential !== null) {
-            $this->audit->record($this->actor($credential), 'integration.native.envelope_sent', $envelope, [
+        if ($credential !== null || $person !== null) {
+            $this->audit->record($this->actor($credential, $person), 'integration.native.envelope_sent', $envelope, [
                 'envelope' => $envelope->public_id,
             ]);
         }
@@ -320,12 +320,12 @@ final readonly class EnvelopeService
      *
      * @throws IllegalTransition
      */
-    public function cancel(Envelope $envelope, ?string $reason, ?ServiceCredential $credential = null): Envelope
+    public function cancel(Envelope $envelope, ?string $reason, ?ServiceCredential $credential = null, ?User $person = null): Envelope
     {
         $this->machine->cancel($envelope, $reason);
 
-        if ($credential !== null) {
-            $this->audit->record($this->actor($credential), 'integration.native.envelope_cancelled', $envelope, [
+        if ($credential !== null || $person !== null) {
+            $this->audit->record($this->actor($credential, $person), 'integration.native.envelope_cancelled', $envelope, [
                 'envelope' => $envelope->public_id,
                 'reason' => $reason,
             ]);
@@ -346,7 +346,7 @@ final readonly class EnvelopeService
      *
      * @throws ApiException|InvitationResendRefused
      */
-    public function resendInvitation(Envelope $envelope, string $recipientPublicId, ServiceCredential $credential): Envelope
+    public function resendInvitation(Envelope $envelope, string $recipientPublicId, ?ServiceCredential $credential, ?User $person = null): Envelope
     {
         $recipient = $envelope->recipients()->where('public_id', $recipientPublicId)->first();
 
@@ -354,7 +354,7 @@ final readonly class EnvelopeService
             throw ApiException::notFound('recipient');
         }
 
-        $this->resender->resend($recipient, $this->actor($credential));
+        $this->resender->resend($recipient, $this->actor($credential, $person));
 
         return $this->reload($envelope);
     }

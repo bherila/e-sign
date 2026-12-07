@@ -5,7 +5,10 @@ Plays the two outside parties the stack serves, over real HTTP and nothing else:
 
 * the consumer, through the Firma-compatible facade with its API key (`send`, `download`);
 * the guest signer, through the signing pages as a browser does (`sign`): landing GET, Continue
-  POST, values POST, accept POST, carrying the session cookies and the CSRF token forward.
+  POST, values POST, accept POST, carrying the session cookies and the CSRF token forward;
+* a person connecting a chat client to the MCP endpoint with OAuth (`oauth`, issue #242): the
+  client's discovery and registration, the person's sign-in and consent in the browser, the PKCE
+  code exchange, and the client's calls with the token it was issued.
 
 Standard library only. The stack is reached over HTTPS through its TLS front end, trusting that
 front end's own root (`--ca`) and nothing else. Cookies are kept by hand, so every `Set-Cookie`
@@ -17,6 +20,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import secrets
 import html
 import ssl
 import json
@@ -212,6 +216,140 @@ def download(args) -> None:
     print(f"sealed PDF: {len(pdf)} bytes, sha256 {digest}")
 
 
+def header(head: dict[str, str], name: str) -> str:
+    """One response header, whatever case the server or the proxy gave its name."""
+    for key, value in head.items():
+        if key.lower() == name.lower():
+            return value
+    return ""
+
+
+def json_call(browser: Browser, method: str, url: str, body: dict | None = None, headers: dict[str, str] | None = None):
+    data = None if body is None else json.dumps(body).encode()
+    sent = {"Accept": "application/json", **(headers or {})}
+    if data is not None:
+        sent["Content-Type"] = "application/json"
+    status, head, payload = browser.request(method, url, data, sent)
+    try:
+        decoded = json.loads(payload) if payload else None
+    except ValueError:
+        decoded = None
+    return status, head, decoded, payload
+
+
+def oauth(args) -> None:
+    """Connect an MCP client as a person, from nothing but the endpoint's URL."""
+    client = Browser(args.base)
+    person = Browser(args.base)
+    origin = args.base.rstrip("/")
+    redirect_uri = "http://127.0.0.1:3210/callback"
+    mcp_headers = {"Accept": "application/json, text/event-stream", "Mcp-Protocol-Version": "2025-06-18"}
+    initialize = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "esign-e2e", "version": "1.0.0"},
+    }}
+
+    # 1. Discovery, as a client does it: the endpoint's challenge, then the two metadata documents.
+    status, head, _, payload = json_call(client, "POST", "/api/v1/mcp", initialize, mcp_headers)
+    challenge = header(head, "WWW-Authenticate")
+    found = re.search(r'resource_metadata="([^"]+)"', challenge)
+    if status != 401 or not found:
+        fail(f"the MCP endpoint answered {status} without a resource_metadata challenge ({challenge!r})", payload)
+    status, _, resource, payload = json_call(client, "GET", found.group(1))
+    if status != 200 or resource.get("resource") != origin + "/api/v1/mcp":
+        fail(f"the protected resource metadata answered {status} for another resource", payload)
+    issuer = resource["authorization_servers"][0]
+    status, _, server, payload = json_call(client, "GET", origin + "/.well-known/oauth-authorization-server")
+    if status != 200 or server.get("issuer") != issuer or "S256" not in server.get("code_challenge_methods_supported", []):
+        fail("the authorization server metadata does not match the resource's", payload)
+
+    # 2. The client registers itself: public, no secret.
+    scope = "mcp:use envelopes:read templates:read"
+    status, _, registered, payload = json_call(client, "POST", server["registration_endpoint"], {
+        "client_name": "End-to-end agent", "redirect_uris": [redirect_uri],
+        "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+        "token_endpoint_auth_method": "none", "scope": scope,
+    })
+    if status != 201 or "client_secret" in registered:
+        fail(f"registration answered {status}", payload)
+    client_id = registered["client_id"]
+
+    # 3. The person signs in, in the browser the client opened.
+    status, _, page = person.request("GET", "/login")
+    if status != 200 or "XSRF-TOKEN" not in person.cookies:
+        fail(f"the sign-in page answered {status} without a CSRF cookie", page)
+    status, head, page = person.request("POST", "/login", urllib.parse.urlencode({
+        "email": args.email, "password": args.password,
+    }).encode(), {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "X-XSRF-TOKEN": urllib.parse.unquote(person.cookies["XSRF-TOKEN"]),
+    })
+    if status not in (302, 303) or "/login" in header(head, "Location"):
+        fail(f"signing in answered {status} to {header(head, 'Location')!r}", page)
+
+    # 4. Consent: the client, what it asks for, and the person's workspace.
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    status, _, page = person.request("GET", server["authorization_endpoint"] + "?" + urllib.parse.urlencode({
+        "response_type": "code", "client_id": client_id, "redirect_uri": redirect_uri, "scope": scope,
+        "state": "e2e-state", "code_challenge": challenge, "code_challenge_method": "S256",
+    }))
+    text = page.decode("utf-8", "replace")
+    if status != 200 or 'name="workspace"' not in text:
+        fail(f"the consent screen answered {status} without a workspace choice", page)
+    approve = re.search(r'<form[^>]*id="approve-authorization"[^>]*>(.*?)</form>', text, re.S)
+    if not approve:
+        fail("the consent screen has no approve form", page)
+    form = {
+        html.unescape(name): html.unescape(value)
+        for name, value in re.findall(r'<input[^>]*type="hidden"[^>]*name="([^"]+)"[^>]*value="([^"]*)"', approve.group(1))
+    }
+    workspaces = re.findall(r'<input[^>]*name="workspace"[^>]*value="([^"]+)"', approve.group(1))
+    if len(workspaces) != 1 or "auth_token" not in form:
+        fail(f"expected exactly one workspace to choose, found {len(workspaces)}", page)
+    form["workspace"] = html.unescape(workspaces[0])
+    status, head, page = person.request("POST", server["authorization_endpoint"], urllib.parse.urlencode(form).encode(), {
+        "Content-Type": "application/x-www-form-urlencoded",
+    })
+    location = header(head, "Location")
+    query = urllib.parse.parse_qs(urllib.parse.urlparse(location).query)
+    if status not in (302, 303) or not location.startswith(redirect_uri) or "code" not in query:
+        fail(f"approving answered {status} to {location!r}", page)
+
+    # 5. The code for tokens. No `resource`: the endpoint the client was pointed at is assumed.
+    token_form = {"grant_type": "authorization_code", "client_id": client_id, "redirect_uri": redirect_uri,
+                  "code": query["code"][0], "code_verifier": verifier}
+    status, _, page = client.request("POST", server["token_endpoint"], urllib.parse.urlencode(token_form).encode(), {
+        "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json",
+    })
+    if status != 200:
+        fail(f"the code exchange answered {status}", page)
+    tokens = json.loads(page)
+    bearer = {"Authorization": "Bearer " + tokens["access_token"]}
+
+    # 6. The client's calls: the MCP endpoint answers as the person, in their workspace.
+    status, _, body, payload = json_call(client, "POST", "/api/v1/mcp", initialize, {**mcp_headers, **bearer})
+    if status != 200 or "result" not in (body or {}):
+        fail(f"initialize with the access token answered {status}", payload)
+    status, _, body, payload = json_call(client, "POST", "/api/v1/mcp", {
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "whoami", "arguments": {}},
+    }, {**mcp_headers, **bearer})
+    whoami = ((body or {}).get("result") or {}).get("structuredContent") or {}
+    if status != 200 or whoami.get("workspace", {}).get("slug") != args.workspace or whoami.get("role") != "owner":
+        fail(f"whoami answered {status} for another workspace or role", payload)
+
+    # 7. The token is for the MCP endpoint only, and refreshes.
+    status, _, _, payload = json_call(client, "GET", "/api/v1/me", headers=bearer)
+    if status != 401:
+        fail(f"the REST API accepted a token issued for the MCP endpoint ({status})", payload)
+    status, _, page = client.request("POST", server["token_endpoint"], urllib.parse.urlencode({
+        "grant_type": "refresh_token", "client_id": client_id, "refresh_token": tokens["refresh_token"],
+    }).encode(), {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"})
+    if status != 200:
+        fail(f"refreshing answered {status}", page)
+    print(f"OAuth: connected client {client_id} to workspace {args.workspace} as its owner")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
@@ -237,6 +375,14 @@ def main() -> None:
     p.add_argument("--envelope", required=True)
     p.add_argument("--sha256", required=True)
     p.set_defaults(run=download)
+
+    p = sub.add_parser("oauth")
+    p.add_argument("--base", required=True)
+    p.add_argument("--ca", required=True)
+    p.add_argument("--email", required=True)
+    p.add_argument("--password", required=True)
+    p.add_argument("--workspace", required=True)
+    p.set_defaults(run=oauth)
 
     args = parser.parse_args()
     trust(args.ca)

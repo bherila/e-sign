@@ -53,7 +53,11 @@ final class IntegrationServiceProvider extends ServiceProvider
      *
      * The policy's closures are read per request, so configuration changes reach a long-lived
      * worker. The only Host accepted is the one in APP_URL: the bridge ignores forwarded host
-     * headers, and so does this.
+     * headers, and so does this. When APP_URL names a port, the same host without it is accepted
+     * too, because the production image cannot pass the port on: Debian's nginx sends PHP
+     * `HTTP_HOST` as `$host`, which drops it, on purpose (the distribution's fastcgi_params calls
+     * this a security workaround). The host name is what keeps a rebound DNS name out, and it is
+     * still matched exactly.
      */
     private function registerMcp(): void
     {
@@ -66,12 +70,16 @@ final class IntegrationServiceProvider extends ServiceProvider
             allowedOrigins: static fn (): array => array_values((array) config('esign.mcp.allowed_origins', [])),
             allowedHosts: static function (): array {
                 try {
-                    return [McpHttpPolicy::hostFromUrl((string) config('app.url'))];
+                    $host = McpHttpPolicy::hostFromUrl((string) config('app.url'));
                 } catch (InvalidArgumentException) {
                     // No usable APP_URL: no Host is accepted, so the endpoint refuses everything
                     // rather than trusting whatever Host a request names.
                     return [];
                 }
+
+                return preg_match('/\A(\[[^\]]+\]|[^:]+):\d+\z/', $host, $matches) === 1
+                    ? [$host, $matches[1]]
+                    : [$host];
             },
             maxRequestBodyBytes: max(1, (int) config('esign.mcp.max_request_bytes', 262_144)),
             maxResponseBodyBytes: max(1, (int) config('esign.mcp.max_response_bytes', 4_194_304)),

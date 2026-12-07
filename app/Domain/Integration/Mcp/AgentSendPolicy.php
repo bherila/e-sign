@@ -13,6 +13,9 @@ use Bherila\McpLaravelBridge\Capabilities\Principal;
  * invitation (tagged {@see McpToolCatalog::SEND_TAG}) — unless the workspace's owner or an
  * administrator turned "Agents may send envelopes" on.
  *
+ * It applies to every agent alike: one connected with a service credential and one holding a
+ * person's OAuth token (issue #242), whatever that person's role.
+ *
  * Checked after scope, so a credential without `envelopes:write` is told about the scope, which
  * is the thing it could ask for first. A withheld tool is not listed, and a call by name is
  * refused with `agent_send_disabled` ({@see WithheldToolHandler}) before anything runs. Drafts
