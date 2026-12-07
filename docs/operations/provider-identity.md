@@ -129,7 +129,7 @@ provider separately and a late, older answer could stand for a newer disable.
 
    | Deploy path | Where the check runs |
    |---|---|
-   | cPanel, GitHub deployment (`.github/workflows/deploy.yml`) | `scripts/deploy/verify-candidate.sh`, the shared action's `post-deploy-script`: after the candidate's migrations, before it is selected. A failure keeps the previous release |
+   | GitHub deployment (`.github/workflows/deploy.yml`) | `scripts/deploy/verify-candidate.sh`, the shared action's `post-deploy-script`: after the candidate's migrations, before it is selected. A failure keeps the previous release |
    | Docker (`docker-compose.prod.example.yml`) | The `esign-migrate` release job runs the image's `release` role: `migrate --force`, then `check`. A failure stops the pipeline before step 4 of `deploy-docker.md` restarts anything |
    | Manual cPanel or release-bundle install (`cpanel.md`, `scripts/release/INSTALL.md`) | By hand, right after `php artisan migrate --force` |
 

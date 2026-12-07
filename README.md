@@ -139,9 +139,8 @@ invite, sign, seal, download, validate, recover from a worker interruption) befo
   one agreement end to end, kills the worker mid-finalization, and verifies the recovered sealed
   PDF.
 - **cPanel / shared hosting**: prebuilt assets, `public/` as document root, cron-driven bounded
-  queue work with a database lease. `.github/workflows/deploy.yml` calls a commit-pinned shared
-  action for guarded rsync, migrations, cron and health checks, and is off until `DEPLOY_ENABLED`
-  is set. Keys, `.env`, and private storage stay outside the synced tree.
+  queue work with a database lease. Keys, `.env`, and private storage stay outside the synced
+  tree.
   See [docs/operations/cpanel.md](docs/operations/cpanel.md) for the release bundle
   (`scripts/build-release.sh`), install steps, `esign:doctor`, the crontab lines, and the
   shared-account key-isolation limitation. **Proven in CI:** the `cpanel-e2e` job installs the
@@ -149,6 +148,13 @@ invite, sign, seal, download, validate, recover from a worker interruption) befo
   scenario as `compose-e2e` with the bounded worker killed mid-finalization and recovered by cron
   alone, then backs the instance up, destroys it, and restores it in a restore drill
   ([#37](https://github.com/bherila/e-sign/issues/37)).
+
+The repository's own production deploy, `.github/workflows/deploy.yml`, runs the cPanel-profile
+release (prebuilt assets, bounded cron worker) on a dedicated account on a plain Linux host: nginx
+and the account's own PHP-FPM pool, with the host's crontab paused and resumed around each
+release. It calls a commit-pinned shared action for guarded rsync, migrations and health checks,
+and is off until `DEPLOY_ENABLED` is set. See
+[.github/workflows/README.md](.github/workflows/README.md).
 
 ## Secrets
 
