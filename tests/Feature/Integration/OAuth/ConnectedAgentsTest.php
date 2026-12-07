@@ -91,13 +91,12 @@ final class ConnectedAgentsTest extends TestCase
         $this->assertSame(['Example Auditor', 'Example Sender'], $connections->keys()->all(), 'the one used most recently first');
 
         // An auditor's connection may only read, whatever it was granted.
-        $this->assertSame(['envelopes:read', 'templates:read', 'mcp:use'], $connections['Example Auditor']['scopes']);
+        $this->assertSame([['resource' => 'mcp', 'scopes' => ['envelopes:read', 'templates:read', 'mcp:use'], 'scopesRecorded' => true]], $connections['Example Auditor']['grants']);
         $this->assertSame('Auditor', $connections['Example Auditor']['role']);
-        $this->assertSame('mcp', $connections['Example Auditor']['resource']);
         $this->assertSame('Synthetic agent', $connections['Example Auditor']['client']['name']);
         $this->assertSame('2026-06-15T12:05:00+00:00', $connections['Example Auditor']['lastUsedAt']);
         $this->assertSame('2026-06-15T12:00:00+00:00', $connections['Example Auditor']['createdAt']);
-        $this->assertSame(['envelopes:read', 'envelopes:write', 'templates:read', 'mcp:use'], $connections['Example Sender']['scopes']);
+        $this->assertSame([['resource' => 'mcp', 'scopes' => ['envelopes:read', 'envelopes:write', 'templates:read', 'mcp:use'], 'scopesRecorded' => true]], $connections['Example Sender']['grants']);
         $this->assertNull($connections['Example Sender']['lastUsedAt']);
         $this->assertNotNull($connections['Example Sender']['disconnectUrl']);
 
@@ -152,6 +151,119 @@ final class ConnectedAgentsTest extends TestCase
         $this->getJson('/api/v1/me', NativeApiScenario::headers($otherCredential))->assertOk();
     }
 
+    // ------------------------------------------------------------------ what a connection may do
+
+    public function test_a_broader_rest_grant_stays_listed_beside_a_later_narrower_mcp_grant_until_it_ends(): void
+    {
+        // A REST grant that may write, then a narrower MCP read grant for the same client.
+        $clientId = $this->registerAgentClient(self::SCOPE);
+        $rest = $this->connectAgent($this->sender, $this->workspace, 'envelopes:read envelopes:write', ['resource' => $this->restResource()], $clientId);
+        $this->travel(1)->minutes();
+        $mcp = $this->connectAgent($this->sender, $this->workspace, 'mcp:use envelopes:read', clientId: $clientId);
+
+        // Both are usable, so both are what the connection may do: one row, two grants.
+        $this->getJson('/api/v1/me', self::bearer($rest['access_token']))->assertOk();
+        $this->app['auth']->forgetGuards();
+        $this->mcp('Bearer '.$mcp['access_token'], 'tools/list')->assertOk();
+        $this->app['auth']->forgetGuards();
+        $this->assertSame([
+            ['resource' => 'mcp', 'scopes' => ['envelopes:read', 'mcp:use'], 'scopesRecorded' => true],
+            ['resource' => 'rest', 'scopes' => ['envelopes:read', 'envelopes:write'], 'scopesRecorded' => true],
+        ], $this->grants());
+
+        // Renewing the narrower grant changes nothing about the broader one.
+        $this->travel(20)->minutes();
+        $renewed = $this->refresh($mcp);
+        $this->assertSame([
+            ['resource' => 'mcp', 'scopes' => ['envelopes:read', 'mcp:use'], 'scopesRecorded' => true],
+            ['resource' => 'rest', 'scopes' => ['envelopes:read', 'envelopes:write'], 'scopesRecorded' => true],
+        ], $this->grants(), 'the REST grant can still renew: its refresh token is live');
+
+        // Once the REST grant can neither call nor renew, only the MCP grant is left.
+        $this->revokeGrant($rest);
+        $this->assertSame([
+            ['resource' => 'mcp', 'scopes' => ['envelopes:read', 'mcp:use'], 'scopesRecorded' => true],
+        ], $this->grants());
+        $this->app['auth']->forgetGuards();
+        $this->mcp('Bearer '.$renewed['access_token'], 'tools/list')->assertOk();
+    }
+
+    public function test_a_grant_drops_off_the_page_when_its_tokens_expire(): void
+    {
+        $clientId = $this->registerAgentClient(self::SCOPE);
+        $rest = $this->connectAgent($this->sender, $this->workspace, 'envelopes:read envelopes:write', ['resource' => $this->restResource()], $clientId);
+        $this->connectAgent($this->sender, $this->workspace, 'mcp:use envelopes:read', clientId: $clientId);
+        $restToken = $this->tokenId($rest);
+
+        // The REST access token has expired, but its refresh token can still renew it.
+        Passport::token()->newQuery()->whereKey($restToken)->update(['expires_at' => now()->subMinute()]);
+        $this->assertSame(['mcp', 'rest'], array_column($this->grants(), 'resource'));
+
+        // Its refresh token has expired too: the REST grant is over.
+        Passport::refreshToken()->newQuery()->where('access_token_id', $restToken)->update(['expires_at' => now()->subMinute()]);
+        $this->assertSame([
+            ['resource' => 'mcp', 'scopes' => ['envelopes:read', 'mcp:use'], 'scopesRecorded' => true],
+        ], $this->grants());
+
+        // And once the MCP grant's do, the connection is gone.
+        Passport::token()->newQuery()->update(['expires_at' => now()->subMinute()]);
+        Passport::refreshToken()->newQuery()->update(['expires_at' => now()->subMinute()]);
+        $this->actingAs($this->owner)->getJson($this->url())->assertOk()->assertJsonCount(0, 'connections');
+    }
+
+    public function test_the_role_ceiling_narrows_every_grant(): void
+    {
+        $auditor = User::factory()->create(['name' => 'Example Auditor']);
+        $this->member($this->workspace, $auditor, WorkspaceRole::Auditor);
+        $clientId = $this->registerAgentClient(self::SCOPE);
+        $this->connectAgent($auditor, $this->workspace, 'envelopes:read envelopes:write templates:read', ['resource' => $this->restResource()], $clientId);
+        $this->connectAgent($auditor, $this->workspace, 'mcp:use envelopes:write', clientId: $clientId);
+
+        // Granted writes, but an auditor may only read: the MCP grant keeps only mcp:use.
+        $this->assertSame([
+            ['resource' => 'mcp', 'scopes' => ['mcp:use'], 'scopesRecorded' => true],
+            ['resource' => 'rest', 'scopes' => ['envelopes:read', 'templates:read'], 'scopesRecorded' => true],
+        ], $this->grants());
+
+        // A role change applies to the page as it does to the next call.
+        $this->workspace->membershipFor($auditor)?->forceFill(['role' => WorkspaceRole::Sender])->save();
+        $this->assertSame([
+            ['resource' => 'mcp', 'scopes' => ['envelopes:write', 'mcp:use'], 'scopesRecorded' => true],
+            ['resource' => 'rest', 'scopes' => ['envelopes:read', 'envelopes:write', 'templates:read'], 'scopesRecorded' => true],
+        ], $this->grants());
+    }
+
+    public function test_a_connection_holding_only_a_refresh_token_is_listed_with_its_scopes(): void
+    {
+        $tokens = $this->connectAgent($this->sender, $this->workspace, 'envelopes:read envelopes:write', ['resource' => $this->restResource()]);
+
+        // The access token expired long ago; the daily purge keeps its row while its refresh
+        // token can still renew, so the grant's scopes are still known.
+        Passport::token()->newQuery()->update(['expires_at' => now()->subDays(8)]);
+        $this->artisan('passport:purge')->assertSuccessful();
+        $this->assertSame(1, Passport::token()->newQuery()->count());
+
+        $this->assertSame([
+            ['resource' => 'rest', 'scopes' => ['envelopes:read', 'envelopes:write'], 'scopesRecorded' => true],
+        ], $this->grants());
+
+        // And it can renew: what the page said is what a renewal gets.
+        $renewed = $this->refresh($tokens);
+        $this->getJson('/api/v1/me', self::bearer($renewed['access_token']))->assertOk();
+    }
+
+    public function test_a_refresh_token_whose_access_token_row_is_gone_counts_as_the_most_its_resource_allows(): void
+    {
+        $this->connectAgent($this->sender, $this->workspace, 'envelopes:read', ['resource' => $this->restResource()]);
+        Passport::token()->newQuery()->delete();
+
+        // Still listed: the refresh token can renew. Its scopes are not in the database any more,
+        // so it is shown as everything a sender's agent may do on the REST API, and flagged.
+        $this->assertSame([
+            ['resource' => 'rest', 'scopes' => ['envelopes:read', 'envelopes:write', 'templates:read', 'templates:write', 'contracts:read', 'contracts:write'], 'scopesRecorded' => false],
+        ], $this->grants());
+    }
+
     // ------------------------------------------------------------------ disconnecting
 
     public function test_a_person_disconnects_their_own_connection_and_its_token_and_refresh_are_refused(): void
@@ -182,6 +294,7 @@ final class ConnectedAgentsTest extends TestCase
         $this->assertSame($this->sender->getKey(), $event->payload['user_id']);
         $this->assertTrue($event->payload['own']);
         $this->assertSame(['id' => $tokens['client_id'], 'name' => 'Synthetic agent'], $event->payload['oauth_client']);
+        $this->assertSame(['mcp'], $event->payload['resources']);
         $this->assertSame(1, $event->payload['access_tokens_revoked']);
         // The row stays, marked, so a token request already in flight cannot bring it back.
         $this->assertNotNull($connection->fresh()?->disconnected_at);
@@ -398,6 +511,68 @@ final class ConnectedAgentsTest extends TestCase
 
         // Revoked is gone from the page, and a second revoke finds nothing.
         $this->actingAs($admin)->deleteJson($this->url('/credentials/'.$prefix))->assertNotFound();
+    }
+
+    /**
+     * The sender's one connection's grants, as the owner sees them.
+     *
+     * @return list<array{resource: string|null, scopes: list<string>, scopesRecorded: bool}>
+     */
+    private function grants(): array
+    {
+        $this->app['auth']->forgetGuards();
+        $page = $this->actingAs($this->owner)->getJson($this->url())->assertOk()->assertJsonCount(1, 'connections');
+        $this->app['auth']->forgetGuards();
+        auth()->logout();
+
+        return $page->json('connections.0.grants');
+    }
+
+    /**
+     * Renew a grant with its refresh token.
+     *
+     * @param  array{access_token: string, refresh_token: string, client_id: string}  $tokens
+     * @return array{access_token: string, refresh_token: string, client_id: string}
+     */
+    private function refresh(array $tokens): array
+    {
+        $this->app['auth']->forgetGuards();
+        auth()->logout();
+        $renewed = $this->post('/oauth/token', [
+            'grant_type' => 'refresh_token',
+            'client_id' => $tokens['client_id'],
+            'refresh_token' => $tokens['refresh_token'],
+        ], ['Accept' => 'application/json'])->assertOk()->json();
+        $this->app['auth']->forgetGuards();
+
+        return ['access_token' => (string) $renewed['access_token'], 'refresh_token' => (string) $renewed['refresh_token'], 'client_id' => $tokens['client_id']];
+    }
+
+    /**
+     * Revoke one grant's access token and the refresh token issued with it, as the authorization
+     * server does when it rotates or a token is revoked on its own.
+     *
+     * @param  array{access_token: string, refresh_token: string, client_id: string}  $tokens
+     */
+    private function revokeGrant(array $tokens): void
+    {
+        $tokenId = $this->tokenId($tokens);
+        Passport::token()->newQuery()->whereKey($tokenId)->update(['revoked' => true]);
+        Passport::refreshToken()->newQuery()->where('access_token_id', $tokenId)->update(['revoked' => true]);
+    }
+
+    /**
+     * The database id of a grant's access token: its JWT's `jti`.
+     *
+     * @param  array{access_token: string, refresh_token: string, client_id: string}  $tokens
+     */
+    private function tokenId(array $tokens): string
+    {
+        $claims = json_decode((string) base64_decode(strtr(explode('.', $tokens['access_token'])[1], '-_', '+/')), true);
+        $tokenId = is_array($claims) ? (string) ($claims['jti'] ?? '') : '';
+        $this->assertNotSame('', $tokenId);
+
+        return $tokenId;
     }
 
     private function url(string $suffix = ''): string
