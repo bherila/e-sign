@@ -1005,6 +1005,12 @@ return [
 
     'finalization' => [
         'resume_after_minutes' => (int) env('ESIGN_FINALIZATION_RESUME_AFTER_MINUTES', 10),
+
+        // Where an evidence export stages its members and builds its ZIP before the response
+        // streams it, both removed afterwards (App\Domain\Evidence\Finalization\ExportStaging).
+        // Unset, the system temporary directory. Set it to a private, local directory with room
+        // for the largest export when /tmp is small or shared.
+        'export_working_directory' => env('ESIGN_EXPORT_WORKING_DIRECTORY') ?: null,
     ],
 
     /*

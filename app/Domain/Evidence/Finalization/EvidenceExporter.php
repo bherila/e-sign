@@ -212,7 +212,7 @@ final readonly class EvidenceExporter
      */
     private function write(Envelope $envelope, array $members, ?Artifact $executed, ?string $certificateNotice): string
     {
-        $path = tempnam(sys_get_temp_dir(), 'esign-evidence-');
+        $path = tempnam(ExportStaging::workingDirectory(), 'esign-evidence-');
 
         if ($path === false) {
             throw new FinalizationException('A temporary file for the evidence export could not be created.');

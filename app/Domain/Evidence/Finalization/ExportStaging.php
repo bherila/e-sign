@@ -41,7 +41,7 @@ final class ExportStaging
      */
     public static function create(): self
     {
-        $base = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR);
+        $base = self::workingDirectory();
 
         for ($attempt = 0; $attempt < 5; $attempt++) {
             $directory = $base.DIRECTORY_SEPARATOR.'esign-export-'.bin2hex(random_bytes(12));
@@ -55,6 +55,19 @@ final class ExportStaging
         }
 
         throw new FinalizationException('A private staging directory for the evidence export could not be created.');
+    }
+
+    /**
+     * The directory exports work in: `esign.finalization.export_working_directory`, or the
+     * system temporary directory when that is unset. Staging directories and the export's ZIP
+     * are both created here, and both are removed when the export is done.
+     */
+    public static function workingDirectory(): string
+    {
+        $configured = config('esign.finalization.export_working_directory');
+        $base = is_string($configured) && $configured !== '' ? $configured : sys_get_temp_dir();
+
+        return rtrim($base, DIRECTORY_SEPARATOR);
     }
 
     public function directory(): string
