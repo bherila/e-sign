@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Candidate validation run by the shared cPanel deployment action on the host, after the
+# Candidate validation run by the shared deployment action on the host, after the
 # candidate's migrations have run and before it is selected (`post-deploy-script`). A failure
 # here leaves the previous release selected.
 #
