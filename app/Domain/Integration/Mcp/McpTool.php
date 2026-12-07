@@ -85,6 +85,15 @@ final readonly class McpTool
         return ! $this->operation->effect->readOnly();
     }
 
+    /**
+     * Whether a connection that may not send can still call this send tool, which then asks a
+     * person to approve the send instead (issue #252).
+     */
+    public function asks(): bool
+    {
+        return in_array(McpToolCatalog::REQUEST_TAG, $this->operation->tags, true);
+    }
+
     /** Whether the connection's permission to send decides if this tool is offered ({@see AgentSendPolicy}). */
     public function sends(): bool
     {

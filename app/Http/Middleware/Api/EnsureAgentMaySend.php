@@ -17,9 +17,11 @@ use Symfony\Component\HttpFoundation\Response;
 /**
  * The REST half of a person's "Agents may send for them" permission (issue #249,
  * App\Domain\Identity\Agents\MemberAgentPermissions): an agent holding a person's OAuth token
- * whose agents may not send is refused the operations that reach a person by email — send an
- * envelope, cancel one, resend an invitation — with `403 agent_send_disabled`, before anything
- * runs, exactly as the MCP endpoint withholds the same operations ({@see AgentSendPolicy}).
+ * whose agents may not send is refused the operations that reach a person by email — cancel an
+ * envelope, resend an invitation — with `403 agent_send_disabled`, before anything runs, exactly
+ * as the MCP endpoint withholds the same operations ({@see AgentSendPolicy}). Sending is the
+ * exception (issue #252): it is let through, and the route records a request for a person to
+ * approve instead of sending ({@see McpToolCatalog::REQUEST_TAG}).
  *
  * Which routes those are is not listed here: they are the REST bindings of the operations the
  * tool catalog tags as sending ({@see McpToolCatalog::sendOperations()}), so a send operation
@@ -54,9 +56,15 @@ class EnsureAgentMaySend
             return $next($request);
         }
 
+        // Sending is asked for rather than refused (issue #252): the route records a send request
+        // and answers `202` (App\Domain\Integration\SendRequests\SendRequester::forSend()).
+        if (in_array(McpToolCatalog::REQUEST_TAG, $operation->tags, true)) {
+            return $next($request);
+        }
+
         return response()->json([
-            'message' => 'This connection may not send, cancel or resend invitations in this workspace: the agent '
-                .'permissions of the person it acts for do not allow it. Prepare a draft and the person sends it.',
+            'message' => 'This connection may not cancel envelopes or resend invitations in this workspace: the agent '
+                .'permissions of the person it acts for do not allow it. A person in the workspace does it in the app.',
             'error' => ErrorCode::AgentSendDisabled->value,
         ], ErrorCode::AgentSendDisabled->status());
     }

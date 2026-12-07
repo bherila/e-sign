@@ -27,9 +27,10 @@ class McpScopeTest extends TestCase
 
     private const CONTRACT_TOOLS = ['list_contracts', 'get_contract', 'get_contract_history'];
 
-    private const DRAFT_TOOLS = ['create_draft_from_template', 'update_draft'];
+    /** send_envelope is offered with the scope: a connection that may not send asks with it (issue #252). */
+    private const DRAFT_TOOLS = ['create_draft_from_template', 'update_draft', 'send_envelope'];
 
-    private const SEND_TOOLS = ['send_envelope', 'cancel_envelope', 'resend_invitation'];
+    private const SEND_TOOLS = ['cancel_envelope', 'resend_invitation'];
 
     private const CONTRACT_WRITE_TOOLS = ['set_contract_terms', 'record_contract_notice', 'request_upload_url', 'import_agreement'];
 

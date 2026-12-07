@@ -35,7 +35,7 @@ use stdClass;
 final readonly class RestToolCaller
 {
     /** Every fact a tool may add to its result ({@see McpTool::$facts}). */
-    public const FACTS = ['agents_may_send', 'limits'];
+    public const FACTS = ['agents_may_send', 'agents_may_request_send', 'limits'];
 
     /**
      * @param  array<string, mixed>  $facts  This connection's value of each of {@see FACTS}; a

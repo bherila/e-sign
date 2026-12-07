@@ -117,13 +117,15 @@ administrators for each member and narrowed by the person themselves:
 - **Connect.** While the person may not connect agents to the workspace, consent cannot choose it,
   no token is issued or refreshed for it, and a token already held is answered `401`; turning it
   off revokes every token their clients hold there.
-- **Send.** Unless the person's agents may send, sending an envelope, cancelling one and resending
-  an invitation (`POST /envelopes/{envelope}/send`, `POST /envelopes/{envelope}/cancel`,
+- **Send.** Unless the person's agents may send, cancelling an envelope and resending an
+  invitation (`POST /envelopes/{envelope}/cancel`,
   `POST /envelopes/{envelope}/recipients/{recipient}/resend`) answer `403 agent_send_disabled`
   before anything runs, and nothing is stored against the `Idempotency-Key`, so the same request
-  works once it is allowed. A caller without `envelopes:write` is told `insufficient_scope`
-  first. Everything else, drafts included, is unaffected; the MCP send tools follow the same
-  permission ([mcp-v1.md](mcp-v1.md#sending)).
+  works once it is allowed. Sending (`POST /envelopes/{envelope}/send`) asks instead: it answers
+  `202` with a send request for a person to approve ([Asking to send](#asking-to-send)). A
+  caller without `envelopes:write` is told `insufficient_scope` first. Everything else, drafts
+  included, is unaffected; the MCP send tools follow the same permission
+  ([mcp-v1.md](mcp-v1.md#sending)).
 
 Service credentials are not affected: an integration sends as its scopes allow.
 
@@ -186,7 +188,7 @@ human reading a log, and `details` appears only when there is something structur
 |---|---|---|
 | `invalid_credential` | 401 | No credential, or one that is unknown, revoked, or expired |
 | `insufficient_scope` | 403 | Valid credential, not granted the scope this route names (`details.required_scope`) |
-| `agent_send_disabled` | 403 | A person's agent asked to send, cancel or resend while that person's agents may not send ([OAuth](#oauth-for-a-persons-agent)) |
+| `agent_send_disabled` | 403 | A person's agent asked to cancel or resend while that person's agents may not send ([OAuth](#oauth-for-a-persons-agent)); sending is asked for instead ([Asking to send](#asking-to-send)) |
 | `not_found` | 404 | No such resource **in your workspace** — identical to one that does not exist |
 | `method_not_allowed` | 405 | |
 | `illegal_transition` | 409 | The move is illegal from this state, whoever asks (`details.transition`, `details.from`) |
@@ -311,7 +313,7 @@ returned whole and still carry `meta.next_cursor: null`, so one paging loop work
 | `POST` | `/envelopes` | `envelopes:write` | From a template version, **or** a document (`document_id`) or document set (`document_ids`) + field schema. |
 | `GET` | `/envelopes/{envelope}` | `envelopes:read` | The polling endpoint. |
 | `PATCH` | `/envelopes/{envelope}` | `envelopes:write` | Drafts only: the title, prefills, contact corrections, and the contract it is sent against. |
-| `POST` | `/envelopes/{envelope}/send` | `envelopes:write` | Issues the invitations. |
+| `POST` | `/envelopes/{envelope}/send` | `envelopes:write` | Issues the invitations; `202` with a send request when the caller may not send. |
 | `POST` | `/envelopes/{envelope}/cancel` | `envelopes:write` | Withdraws it, with a reason. |
 | `POST` | `/envelopes/{envelope}/recipients/{recipient}/resend` | `envelopes:write` | A fresh invitation for the recipient being waited on; the old link stops working. |
 | `GET` | `/envelopes/{envelope}/recipients` | `envelopes:read` | In signing order. |
@@ -492,6 +494,30 @@ with renewed signatures, so the gate is strict — and it reports **every** prob
 
 A requested `assurance_level` this deployment cannot actually meet is one of those problems. It
 is never silently downgraded (`docs/HANDOFF.md` §9).
+
+#### Asking to send
+
+A caller that may not send — a person's agent whose agent permissions do not let it send — does
+not get `403` from `send`. Nothing is sent: a **send request** is recorded on the draft and the
+answer is `202 Accepted` with the draft, its `send_request`, and `"approval": "pending"`. The
+person the agent acts for and the workspace's owners and administrators are emailed, and see the
+request on the agreement (`console_url`) with exactly what would be sent. One of them approves it
+(the envelope is sent as them, through the ordinary send) or declines it, with an optional reason
+([workspace-settings.md](../operations/workspace-settings.md#send-requests)).
+
+- **Follow it** with `GET /envelopes/{envelope}`: `send_request.state` is `pending`, `approved`
+  (and `state` is `sent`), `declined` (with `decline_reason`), `expired`, or `invalidated` (with
+  `invalidated_reason`: `draft_changed`, `envelope_sent` or `envelope_closed`).
+- **What is approved is what was asked.** The request pins `content_sha256`, a digest of the
+  draft's title, documents, recipients, values, contract and settings. Any edit to the draft
+  invalidates it; edit first, then ask.
+- **Once.** While a request is pending, `send` answers `202` with that request rather than making
+  another. The same `Idempotency-Key` replays the first `202`.
+- **Expiry.** Undecided, it lapses after `esign.agents.send_request_ttl_hours` (seven days by
+  default) and reads `expired` from that moment.
+
+A service credential sends over REST as its scopes allow; it asks only through MCP
+([mcp-v1.md](mcp-v1.md#asking-to-send)).
 
 ### Resending an invitation
 

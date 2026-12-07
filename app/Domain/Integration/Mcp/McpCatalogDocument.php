@@ -158,7 +158,10 @@ final readonly class McpCatalogDocument
 
         $line = 'Write: '.implode('; ', $hints).'.';
 
-        if ($tool->sends()) {
+        if ($tool->asks()) {
+            $line .= ' **Send**: sends while this connection may send; otherwise it asks a person to approve the send and '
+                .'answers `approval: pending` (see "Sending").';
+        } elseif ($tool->sends()) {
             $line .= ' **Send**: offered only while this connection may send (see "Sending"); otherwise not listed, and a '
                 .'call is refused with `agent_send_disabled`.';
         }

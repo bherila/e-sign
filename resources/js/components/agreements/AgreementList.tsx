@@ -26,6 +26,21 @@ export interface AgreementListPage {
    * viewer who may act on them; empty otherwise.
    */
   attention?: UndeliveredInvitation[];
+  /**
+   * Agents' requests to send a draft that this viewer may decide (their own agents', and for an
+   * owner or administrator everyone's), oldest first. Empty for anyone else.
+   */
+  approvals?: PendingApproval[];
+}
+
+export interface PendingApproval {
+  requestId: string;
+  envelopeId: string;
+  title: string;
+  requestedBy: string;
+  requestedAt: string;
+  expiresAt: string;
+  url: string;
 }
 
 export interface UndeliveredInvitation {
@@ -71,6 +86,32 @@ function UndeliveredAlert({ rows }: { rows: UndeliveredInvitation[] }) {
                   <time dateTime={row.at}>{formatDate(row.at, true)}</time>
                 </>
               ) : null}
+            </li>
+          ))}
+        </ul>
+      </AlertDescription>
+    </Alert>
+  );
+}
+
+function ApprovalsAlert({ rows }: { rows: PendingApproval[] }) {
+  return (
+    <Alert data-testid='approvals-alert'>
+      <AlertTitle>
+        {rows.length === 1 ? 'An agent is waiting for your approval to send' : `${rows.length} agent requests are waiting for your approval to send`}
+      </AlertTitle>
+      <AlertDescription>
+        <p>Nothing has been sent. Open the agreement to see exactly what would be sent, then approve or decline.</p>
+        <ul className='mt-2 grid gap-1'>
+          {rows.map((row) => (
+            <li key={row.requestId}>
+              <a href={row.url} className='font-medium underline underline-offset-4'>
+                {row.title}
+              </a>
+              {' · '}
+              {row.requestedBy}
+              {' · expires '}
+              <time dateTime={row.expiresAt}>{formatDate(row.expiresAt, true)}</time>
             </li>
           ))}
         </ul>
@@ -189,6 +230,7 @@ export default function AgreementList({ page }: AgreementListProps) {
     return page.detailUrlTemplate ? page.detailUrlTemplate.replace('__ID__', encodeURIComponent(id)) : null;
   }
 
+  const awaitingApproval = new Set((page.approvals ?? []).map((approval) => approval.envelopeId));
   const activeFilter = AGREEMENT_FILTERS.find((candidate) => candidate.key === filter) ?? AGREEMENT_FILTERS[0];
 
   return (
@@ -252,6 +294,8 @@ export default function AgreementList({ page }: AgreementListProps) {
         </form>
       </div>
 
+      {page.approvals && page.approvals.length > 0 ? <ApprovalsAlert rows={page.approvals} /> : null}
+
       {page.attention && page.attention.length > 0 ? <UndeliveredAlert rows={page.attention} /> : null}
 
       {error ? (
@@ -298,6 +342,14 @@ export default function AgreementList({ page }: AgreementListProps) {
                     )}
                     <p className='text-muted-foreground truncate text-sm'>{progressSummary(row)}</p>
                   </div>
+                  {awaitingApproval.has(row.id) ? (
+                    <span
+                      className='rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200'
+                      data-testid='approval-badge'
+                    >
+                      Approval requested
+                    </span>
+                  ) : null}
                   <StateBadge state={row.state} />
                   {date ? (
                     <p className='text-muted-foreground w-40 text-right text-sm max-sm:w-auto max-sm:text-left'>

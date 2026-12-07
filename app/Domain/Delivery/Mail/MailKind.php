@@ -13,6 +13,7 @@ use App\Mail\InvitationMail;
 use App\Mail\OtpMail;
 use App\Mail\OutboundMailable;
 use App\Mail\ReminderMail;
+use App\Mail\SendRequestMail;
 
 /**
  * The transactional messages this application sends. They are a closed set, and each one
@@ -47,6 +48,13 @@ enum MailKind: string
     case Otp = 'otp';
 
     /**
+     * To the people who may decide it: an agent asked to send a draft (issue #252). Its one link
+     * is the agreement's page in the app, behind sign-in, where the request is approved or
+     * declined; it carries no credential.
+     */
+    case SendRequest = 'send_request';
+
+    /**
      * @return class-string<OutboundMailable>
      */
     public function mailableClass(): string
@@ -60,6 +68,7 @@ enum MailKind: string
             self::Completed => CompletedMail::class,
             self::AdminFailure => AdminFailureMail::class,
             self::Otp => OtpMail::class,
+            self::SendRequest => SendRequestMail::class,
         };
     }
 

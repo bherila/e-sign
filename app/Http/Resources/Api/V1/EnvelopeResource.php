@@ -6,9 +6,13 @@ namespace App\Http\Resources\Api\V1;
 
 use App\Domain\Contracts\Lifecycle\EnvelopeContractLinks;
 use App\Domain\Delivery\Mail\RecipientDeliveryReader;
+use App\Domain\Identity\Models\Workspace;
+use App\Domain\Integration\SendRequests\SendRequests;
 use App\Domain\Preparation\Documents\DocumentSetEntry;
 use App\Domain\Signing\Models\Envelope;
 use App\Domain\Signing\Models\EnvelopeRecipient;
+use App\Models\User;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -44,6 +48,24 @@ use Illuminate\Http\Resources\Json\JsonResource;
 class EnvelopeResource extends JsonResource
 {
     public static $wrap = null;
+
+    /** The console viewer `send_request` is shown to, when it is a person and not an integration. */
+    private ?User $viewer = null;
+
+    private ?Workspace $viewerWorkspace = null;
+
+    /**
+     * Resolve for a person in the console: `send_request` then follows the same visibility as the
+     * agreement page's request panel ({@see SendRequests::maySee()}), and is null for a member who
+     * may not see the request.
+     */
+    public function forConsoleViewer(?Authenticatable $user, Workspace $workspace): static
+    {
+        $this->viewer = $user instanceof User ? $user : null;
+        $this->viewerWorkspace = $workspace;
+
+        return $this;
+    }
 
     /**
      * @return array<string, mixed>
@@ -105,6 +127,10 @@ class EnvelopeResource extends JsonResource
                 'envelope' => $envelope->public_id,
             ]),
 
+            // The latest request an agent made to send this envelope, and where it stands
+            // (issue #252); null when no agent ever asked.
+            'send_request' => $this->sendRequest($envelope, $request),
+
             'created_at' => $envelope->created_at?->toIso8601String(),
             'sent_at' => $envelope->sent_at?->toIso8601String(),
             'completed_at' => $envelope->completed_at?->toIso8601String(),
@@ -116,6 +142,26 @@ class EnvelopeResource extends JsonResource
                 ? $this->recipients($envelope, $request)
                 : [],
         ];
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function sendRequest(Envelope $envelope, Request $request): ?array
+    {
+        $requests = app(SendRequests::class);
+        $sendRequest = $requests->latestFor($envelope);
+
+        if ($sendRequest === null) {
+            return null;
+        }
+
+        if ($this->viewerWorkspace !== null
+            && ($this->viewer === null || ! $requests->maySee($sendRequest, $this->viewer, $this->viewerWorkspace))) {
+            return null;
+        }
+
+        return SendRequestResource::make($sendRequest)->resolve($request);
     }
 
     /**

@@ -14,6 +14,7 @@ use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditRecorder;
 use App\Domain\Identity\Credentials\ServiceCredential;
 use App\Domain\Identity\Models\Workspace;
+use App\Domain\Integration\SendRequests\SendRequests;
 use App\Domain\Preparation\Documents\DocumentSet;
 use App\Domain\Preparation\Documents\Models\Document;
 use App\Domain\Preparation\Documents\Models\DocumentRevision;
@@ -69,6 +70,7 @@ final readonly class EnvelopeService
         private AuditRecorder $audit,
         private EnvelopeContractLinks $links,
         private InvitationResender $resender,
+        private SendRequests $sendRequests,
     ) {}
 
     /**
@@ -248,6 +250,10 @@ final readonly class EnvelopeService
                 );
             }
 
+            // An agent's pending request to send this draft pins what it looked like; an edit
+            // that changed it invalidates the request here, in the same transaction (issue #252).
+            $this->sendRequests->reconcile($envelope, $this->actor($credential, $person));
+
             return $this->reload($envelope);
         });
     }
@@ -291,6 +297,8 @@ final readonly class EnvelopeService
                 ],
             );
 
+            $this->sendRequests->reconcile($envelope, $this->actor($credential));
+
             return $this->reload($envelope);
         });
     }
@@ -312,6 +320,9 @@ final readonly class EnvelopeService
             ]);
         }
 
+        // Sent by someone allowed to: an agent's request to send it no longer stands.
+        $this->sendRequests->reconcile($envelope, $this->actor($credential, $person));
+
         return $this->reload($envelope);
     }
 
@@ -330,6 +341,8 @@ final readonly class EnvelopeService
                 'reason' => $reason,
             ]);
         }
+
+        $this->sendRequests->reconcile($envelope, $this->actor($credential, $person));
 
         return $this->reload($envelope);
     }

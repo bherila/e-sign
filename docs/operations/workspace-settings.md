@@ -48,13 +48,14 @@ cannot be exchanged, a refresh token cannot be used, and any token that somehow 
 answered `401`. Turning it back on revokes nothing and restores nothing: the person connects again
 and consents again.
 
-When **send** does not apply, the person's agents are not offered the MCP send tools
-(`send_envelope`, `cancel_envelope`, `resend_invitation`; a call is refused with
-`agent_send_disabled`), and over the REST API the matching endpoints answer
-`403 agent_send_disabled` ([docs/api/native-v1.md](../api/native-v1.md#oauth-for-a-persons-agent)).
-A caller missing `envelopes:write` is told `insufficient_scope` first. Drafts are unaffected: an
-agent prepares them and the person sends them. Signing is never an agent's, whatever the
-permission: a recipient signs, as a person.
+When **send** does not apply, the person's agents are not offered `cancel_envelope` and
+`resend_invitation` over MCP (a call is refused with `agent_send_disabled`), and over the REST
+API the matching endpoints answer `403 agent_send_disabled`
+([docs/api/native-v1.md](../api/native-v1.md#oauth-for-a-persons-agent)). Sending is asked for
+instead: `send_envelope`, or `POST /envelopes/{envelope}/send`, records a
+[send request](#send-requests) that a person approves or declines. A caller missing
+`envelopes:write` is told `insufficient_scope` first. Drafts are unaffected. Signing is never an
+agent's, whatever the permission: a recipient signs, as a person.
 
 | | Endpoint | Body | Who |
 |---|---|---|---|
@@ -82,12 +83,65 @@ with `{"may_send": true|false}`). A rotated credential carries the flag over.
 |---|---|---|
 | `identity.service_credential_mcp_send_changed` | the person who changed it | `workspace_id`, `credential_prefix`, `label`, `from`, `to` |
 
+While `mcp_may_send` is off, the credential's `send_envelope` over MCP asks instead of sending
+([send requests](#send-requests)), and `cancel_envelope` and `resend_invitation` are not offered.
+
 ### From the workspace-wide setting
 
 These replace the workspace's single **Agents may send envelopes** setting. The migration keeps
 what it allowed: in a workspace where it was on, every member's send ceiling and every service
 credential's `mcp_may_send` start on; elsewhere they start off. The old `workspaces.agents_may_send`
 column is no longer read or written and is dropped in a later release.
+
+### Send requests
+
+An agent that may not send, asked to send, records a **send request** on the draft instead
+(issue #252). Who may ask: any caller holding `envelopes:write` whose send is not allowed — a
+person's agent while that person's **Agents may send** does not apply (over MCP or REST), and a
+service credential over MCP while its `mcp_may_send` is off. The agent is answered `202` with
+`approval: pending`, and nothing is sent.
+
+- **Who sees it.** The person the agent acts for, and the workspace's owners and administrators
+  (for a service credential's request, the owners and administrators). Each is emailed once
+  (mail kind `send_request`, through the outbox like every other message), the agreements list
+  shows an alert listing the requests waiting for them and an **Approval requested** badge on
+  each such row, and the agreement's page shows the request. Nobody else in the workspace sees it.
+- **What they see.** Exactly what approving sends: each document with its page count and a
+  preview link; the recipients in signing order with their roles; the fields each recipient will
+  fill, with any value already filled in; the invitation's subject and message; and the signing
+  settings.
+- **Approve.** Any of them who may send envelopes in the workspace. The envelope is sent as the
+  person who approved, through the same send as the console's **Send** button, with the same
+  checks. The approval carries the digest of the page the person was shown; if the draft has
+  changed since that page was rendered the approval is refused (`409 conflict`,
+  `details.reason: stale_digest`) and nothing is sent, even while the request is still pending.
+- **Decline.** Any of them, with an optional reason (up to 500 characters) the agent reads as
+  `send_request.decline_reason`.
+- **Pinned.** The request pins a digest of the draft as it was when the agent asked: title,
+  documents, recipients (who, which role, which order), values already filled in, contract, and
+  signing settings. Any edit to the draft invalidates the request in the same transaction
+  (`draft_changed`); so does a person sending it (`envelope_sent`) or discarding it
+  (`envelope_closed`). The agent asks again after editing.
+- **Expiry.** `ESIGN_AGENT_SEND_REQUEST_TTL_HOURS` (`esign.agents.send_request_ttl_hours`,
+  default `168`, seven days). Expiry is computed on read: a request past its time reads `expired`
+  at once everywhere, without anything being written. It is recorded (and audited) by the next
+  action on the request or the draft, and by the scheduled command
+  `esign:agents:settle-send-requests`, which runs hourly and also settles any request whose draft
+  changed by a path that did not settle it.
+- **Once.** A draft has at most one pending request; asking again returns it. Approve, decline,
+  expire and invalidate each settle the request under a lock on the envelope's row and then the
+  request's, by a compare-and-swap from `pending`, so exactly one of them wins. An approval sends
+  with the envelope version it read under that lock, so an edit that lands in between makes the
+  send lose its own compare-and-swap, and nothing is sent.
+- **Cancel and resend** stay all-or-nothing: there is no request for them.
+
+| Action | Actor | Payload |
+|---|---|---|
+| `agents.send_request_created` | the person the agent acts for, or the service credential | `envelope`, `send_request`, `requested_by`, `oauth_client_name`, `service_credential_label`, `content_sha256`, `expires_at`, `requested_via`, `service_credential`, `notified` |
+| `agents.send_request_approved` | the approver | `envelope`, `send_request`, `requested_by`, `oauth_client_name`, `service_credential_label`, `content_sha256` (followed by `agreements.envelope_sent`) |
+| `agents.send_request_declined` | the person who declined | the same, and `reason` |
+| `agents.send_request_expired` | whoever's action found it lapsed, or the system | the same, and `expires_at` |
+| `agents.send_request_invalidated` | whoever changed the draft, or the system | the same, `reason` (`draft_changed`, `envelope_sent`, `envelope_closed`) and `expires_at` |
 
 ## MCP access
 

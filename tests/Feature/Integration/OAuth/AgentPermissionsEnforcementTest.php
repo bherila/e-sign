@@ -191,14 +191,19 @@ final class AgentPermissionsEnforcementTest extends TestCase
     {
         $authorization = 'Bearer '.$this->connectAgent($this->sender, $this->scenario->workspace, self::MCP_SCOPE)['access_token'];
 
-        $this->assertSame([], array_values(array_intersect(self::SEND_TOOLS, $this->mcpToolNames($authorization))));
-        $this->assertFalse($this->mcpCall($authorization, 'whoami')['structuredContent']['agents_may_send']);
-        $refused = $this->mcpToolError($this->mcpCall($authorization, 'send_envelope', ['envelope' => '01ARZ3NDEKTSV4RRFFQ69G5FAV', 'idempotency_key' => 'k']));
+        // send_envelope stays: it asks a person to approve instead (issue #252). Cancel and resend go.
+        $this->assertSame(['send_envelope'], array_values(array_intersect(self::SEND_TOOLS, $this->mcpToolNames($authorization))));
+        $whoami = $this->mcpCall($authorization, 'whoami')['structuredContent'];
+        $this->assertFalse($whoami['agents_may_send']);
+        $this->assertTrue($whoami['agents_may_request_send']);
+        $refused = $this->mcpToolError($this->mcpCall($authorization, 'cancel_envelope', ['envelope' => '01ARZ3NDEKTSV4RRFFQ69G5FAV', 'reason' => 'Synthetic', 'idempotency_key' => 'k']));
         $this->assertSame('agent_send_disabled', $refused['code']);
 
         $this->setCeilings($this->sender, send: true);
         $this->assertSame(self::SEND_TOOLS, array_values(array_intersect($this->mcpToolNames($authorization), self::SEND_TOOLS)));
-        $this->assertTrue($this->mcpCall($authorization, 'whoami')['structuredContent']['agents_may_send']);
+        $whoami = $this->mcpCall($authorization, 'whoami')['structuredContent'];
+        $this->assertTrue($whoami['agents_may_send']);
+        $this->assertFalse($whoami['agents_may_request_send']);
 
         // Their own choice turns it off for them, and only for them.
         $owner = 'Bearer '.$this->connectAgent($this->owner, $this->scenario->workspace, self::MCP_SCOPE)['access_token'];
@@ -212,7 +217,7 @@ final class AgentPermissionsEnforcementTest extends TestCase
         $this->app['auth']->forgetGuards();
         $this->assertTrue($this->mcpCall($owner, 'whoami')['structuredContent']['agents_may_send']);
         $this->app['auth']->forgetGuards();
-        $this->assertStringNotContainsString('send_envelope,', (string) $this->mcpInitialize($authorization)->json('result.instructions'));
+        $this->assertStringNotContainsString('cancel_envelope,', (string) $this->mcpInitialize($authorization)->json('result.instructions'));
     }
 
     public function test_a_service_credentials_mcp_send_tools_follow_its_own_flag(): void
@@ -221,7 +226,8 @@ final class AgentPermissionsEnforcementTest extends TestCase
         // Every member's agents may send: that says nothing about the credential.
         $this->setCeilings($this->owner, send: true);
 
-        $this->assertSame([], array_values(array_intersect(self::SEND_TOOLS, $this->mcpToolNames($credential))));
+        $this->assertSame(['send_envelope'], array_values(array_intersect(self::SEND_TOOLS, $this->mcpToolNames($credential))));
+        $this->assertTrue($this->mcpCall($credential, 'whoami')['structuredContent']['agents_may_request_send']);
 
         $this->actingAs($this->owner)
             ->putJson('/workspaces/'.$this->scenario->workspace->public_id.'/agents/credentials/'.$credential->credential->prefix.'/send', ['may_send' => true])
@@ -235,15 +241,15 @@ final class AgentPermissionsEnforcementTest extends TestCase
 
     // ------------------------------------------------------------------ sending over REST
 
-    public function test_rest_refuses_send_cancel_and_resend_to_a_persons_agent_that_may_not_send_before_anything_runs(): void
+    public function test_rest_refuses_cancel_and_resend_to_a_persons_agent_that_may_not_send_before_anything_runs(): void
     {
         $tokens = $this->connectAgent($this->sender, $this->scenario->workspace, self::REST_SCOPE, ['resource' => $this->restResource()]);
         $headers = self::bearer($tokens['access_token']);
         $draft = $this->draft($headers);
         $recipient = $this->scenario->signing->recipient(Envelope::query()->where('public_id', $draft)->sole(), 'buyer');
 
+        // Sending is asked for instead (issue #252, SendRequestTest); cancel and resend stay refused.
         $calls = [
-            ['/api/v1/envelopes/'.$draft.'/send', []],
             ['/api/v1/envelopes/'.$draft.'/cancel', ['reason' => 'Synthetic withdrawal']],
             ['/api/v1/envelopes/'.$draft.'/recipients/'.$recipient->public_id.'/resend', []],
         ];
@@ -261,9 +267,9 @@ final class AgentPermissionsEnforcementTest extends TestCase
         // Allowed, the same request with the same key runs: the refusal was not stored against it.
         $this->setCeilings($this->sender, send: true);
         $this->app['auth']->forgetGuards();
-        $this->postJson('/api/v1/envelopes/'.$draft.'/send', [], $headers + ['Idempotency-Key' => 'refused-'.md5($calls[0][0])])
+        $this->postJson($calls[0][0], $calls[0][1], $headers + ['Idempotency-Key' => 'refused-'.md5($calls[0][0])])
             ->assertOk()
-            ->assertJsonPath('state', 'sent');
+            ->assertJsonPath('state', 'cancelled');
     }
 
     public function test_rest_names_the_missing_scope_first_and_leaves_service_credentials_to_their_scopes(): void
