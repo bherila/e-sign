@@ -187,11 +187,13 @@ replay. `X-Firma-Delivery` names the attempt and changes.
 Nothing is relayed on a restored copy (`ESIGN_RESTORE_DRILL`).
 
 **Deploying this.** The migration adds only nullable columns and a table, and stamps
-`fanned_out_at` on every existing event that already has an attempt, or whose workspace had no
-endpoint when it was recorded. An earlier event with endpoints and no attempt at all is left
-for the relay: either no endpoint's filter wanted it, and the relay settles it by creating
-nothing, or its fan-out was lost, and the relay now delivers it, late, to the endpoints that
-existed at the time. Rows the previous release writes while it is still running have no
+`fanned_out_at` on every existing event whose fan-out is complete: each endpoint that fan-out
+would choose for it (enabled, existing when the event was recorded, and wanting its name) has
+its first attempt. An event none of them wants is settled with nothing to send. Any other
+earlier event is left for the relay. That covers one whose fan-out was lost entirely, and one
+the previous release left part way (it committed each endpoint's attempt on its own). The
+relay delivers to the missing endpoints only, late; an attempt that exists is never written or
+dispatched again. Rows the previous release writes while it is still running have no
 lease; the relay counts from their due time instead, and fans out their events again, which
 creates nothing that exists. Failed attempts whose retry an earlier release never wrote are
 recovered as far back as `ESIGN_DELIVERY_RELAY_RETRY_LOOKBACK_HOURS` (default 168).

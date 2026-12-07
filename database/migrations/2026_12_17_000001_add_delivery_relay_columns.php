@@ -2,8 +2,9 @@
 
 declare(strict_types=1);
 
+use App\Domain\Delivery\Webhooks\Models\WebhookEndpoint;
+use App\Domain\Delivery\Webhooks\WebhookDispatcher;
 use Illuminate\Database\Migrations\Migration;
-use Illuminate\Database\Query\Builder;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -91,40 +92,68 @@ return new class extends Migration
     }
 
     /**
-     * Stamp every existing event whose fan-out is known to be over: it has at least one
-     * attempt, or its workspace had no endpoint when it was recorded, so there was nobody to
-     * fan out to.
+     * Stamp every existing event whose fan-out is known to be over: every endpoint that fan-out
+     * would choose for it has its first attempt. That is the endpoints of its workspace that
+     * existed when it was recorded, are enabled, and want its name — the same selection
+     * {@see WebhookDispatcher::fanOutIfPending()} makes. An event
+     * none of them wants (or whose workspace had none) is settled with nothing to send.
      *
-     * What is left unstamped is an event that had endpoints and has no attempt at all: either
-     * no endpoint's filter wanted it, which the relay settles by creating nothing, or the
-     * after-commit dispatch that should have fanned it out was lost — the defect this column
-     * exists to close. The relay delivers those, late, to the endpoints that existed when the
-     * event was recorded.
+     * One attempt is not enough: the previous release committed each endpoint's attempt on its
+     * own, so a fan-out that stopped between endpoints left some with an attempt and some
+     * without. Such an event is left unstamped, and the relay fills in only the missing ones —
+     * an attempt that exists is never written or dispatched again. So is an event that had an
+     * endpoint wanting it and no attempt at all, whose after-commit dispatch was lost.
      *
-     * In id ranges so a large table is not one long-running UPDATE, and only ever on rows
-     * still null, so running it again changes nothing.
+     * In id-ordered chunks so a large table is not one long-running statement, and only ever on
+     * rows still null, so running it again changes nothing.
      */
     private function backfillSettledEvents(): void
     {
-        $max = (int) DB::table('outbox_events')->max('id');
+        $endpoints = DB::table('webhook_endpoints')
+            ->whereNull('disabled_at')
+            ->get(['id', 'workspace_id', 'created_at', 'event_filter'])
+            ->groupBy('workspace_id');
 
-        for ($from = 1; $from <= $max; $from += 1000) {
-            DB::table('outbox_events')
-                ->whereBetween('id', [$from, $from + 999])
-                ->whereNull('fanned_out_at')
-                ->where(function (Builder $query): void {
-                    $query
-                        ->whereExists(fn (Builder $deliveries) => $deliveries
-                            ->selectRaw('1')
-                            ->from('webhook_deliveries')
-                            ->whereColumn('webhook_deliveries.outbox_event_id', 'outbox_events.id'))
-                        ->orWhereNotExists(fn (Builder $endpoints) => $endpoints
-                            ->selectRaw('1')
-                            ->from('webhook_endpoints')
-                            ->whereColumn('webhook_endpoints.workspace_id', 'outbox_events.workspace_id')
-                            ->whereColumn('webhook_endpoints.created_at', '<=', 'outbox_events.created_at'));
-                })
-                ->update(['fanned_out_at' => DB::raw('COALESCE(created_at, occurred_at)')]);
-        }
+        DB::table('outbox_events')
+            ->whereNull('fanned_out_at')
+            ->select(['id', 'workspace_id', 'event_name', 'created_at'])
+            ->chunkById(1000, function ($events) use ($endpoints): void {
+                $attempted = DB::table('webhook_deliveries')
+                    ->whereIn('outbox_event_id', $events->pluck('id'))
+                    ->distinct()
+                    ->get(['outbox_event_id', 'webhook_endpoint_id'])
+                    ->groupBy('outbox_event_id')
+                    ->map(fn ($rows): array => $rows->pluck('webhook_endpoint_id')->map(fn ($id): int => (int) $id)->all());
+
+                $settled = [];
+
+                foreach ($events as $event) {
+                    $owed = collect($endpoints->get($event->workspace_id, []))
+                        ->filter(fn (object $endpoint): bool => $event->created_at === null
+                            || $endpoint->created_at === null
+                            || strtotime((string) $endpoint->created_at) <= strtotime((string) $event->created_at))
+                        ->filter(fn (object $endpoint): bool => self::wants($endpoint->event_filter, (string) $event->event_name))
+                        ->map(fn (object $endpoint): int => (int) $endpoint->id);
+
+                    if ($owed->diff($attempted->get($event->id, []))->isEmpty()) {
+                        $settled[] = (int) $event->id;
+                    }
+                }
+
+                if ($settled !== []) {
+                    DB::table('outbox_events')
+                        ->whereIn('id', $settled)
+                        ->whereNull('fanned_out_at')
+                        ->update(['fanned_out_at' => DB::raw('COALESCE(created_at, occurred_at)')]);
+                }
+            });
+    }
+
+    /** As {@see WebhookEndpoint::wants()}, on the stored column. */
+    private static function wants(mixed $filter, string $eventName): bool
+    {
+        $names = is_string($filter) ? json_decode($filter, true) : $filter;
+
+        return ! is_array($names) || $names === [] || in_array($eventName, $names, true);
     }
 };

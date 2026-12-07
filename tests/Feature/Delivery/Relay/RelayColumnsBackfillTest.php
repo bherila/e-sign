@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Delivery\Relay;
 
+use App\Domain\Delivery\Relay\DeliveryRelay;
 use App\Domain\Delivery\Webhooks\DeliveryState;
 use App\Domain\Delivery\Webhooks\Models\OutboxEvent;
 use App\Domain\Delivery\Webhooks\Models\WebhookDelivery;
@@ -13,6 +14,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -66,6 +68,72 @@ class RelayColumnsBackfillTest extends TestCase
 
         $this->assertSame('2026-09-08 12:05:00', $this->stamp($delivered));
         $this->assertNull($this->stamp($possiblyLost));
+    }
+
+    public function test_a_fan_out_the_previous_release_left_part_way_is_left_for_the_relay(): void
+    {
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-09-08 12:00:00'));
+        $workspace = Workspace::factory()->create();
+        $first = WebhookEndpoint::factory()->for($workspace)->create();
+        $second = WebhookEndpoint::factory()->for($workspace)->create();
+        // Neither of these was owed the event: one filters it out, one is disabled.
+        WebhookEndpoint::factory()->for($workspace)->create(['event_filter' => ['envelope.completed']]);
+        WebhookEndpoint::factory()->for($workspace)->create(['disabled_at' => CarbonImmutable::now()]);
+
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-09-08 12:05:00'));
+
+        // The previous release committed each endpoint's attempt on its own and stopped
+        // after the first.
+        $partial = $this->event($workspace);
+        $this->firstAttempt($partial, $first);
+
+        // Every endpoint that wanted it has its attempt.
+        $complete = $this->event($workspace);
+        $this->firstAttempt($complete, $first);
+        $this->firstAttempt($complete, $second);
+
+        DB::table('outbox_events')->update(['fanned_out_at' => null]);
+
+        $this->backfill();
+
+        $this->assertNull($this->stamp($partial));
+        $this->assertSame('2026-09-08 12:05:00', $this->stamp($complete));
+
+        // The relay's fan-out fills in the missing endpoint only.
+        Queue::fake();
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-09-08 13:00:00'));
+        app(DeliveryRelay::class)->run();
+
+        $this->assertNotNull($this->stamp($partial));
+        $this->assertSame(1, WebhookDelivery::query()->where('outbox_event_id', $partial->getKey())->where('webhook_endpoint_id', $first->getKey())->count());
+        $this->assertSame(1, WebhookDelivery::query()->where('outbox_event_id', $partial->getKey())->where('webhook_endpoint_id', $second->getKey())->count());
+        $this->assertSame(2, WebhookDelivery::query()->where('outbox_event_id', $partial->getKey())->count());
+    }
+
+    public function test_an_event_no_endpoint_wanted_is_settled(): void
+    {
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-09-08 12:00:00'));
+        $workspace = Workspace::factory()->create();
+        WebhookEndpoint::factory()->for($workspace)->create(['event_filter' => ['envelope.completed']]);
+
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-09-08 12:05:00'));
+        $unwanted = $this->event($workspace);
+        DB::table('outbox_events')->update(['fanned_out_at' => null]);
+
+        $this->backfill();
+
+        $this->assertSame('2026-09-08 12:05:00', $this->stamp($unwanted));
+    }
+
+    private function firstAttempt(OutboxEvent $event, WebhookEndpoint $endpoint): void
+    {
+        WebhookDelivery::create([
+            'outbox_event_id' => $event->getKey(),
+            'webhook_endpoint_id' => $endpoint->getKey(),
+            'attempt' => 1,
+            'state' => DeliveryState::Succeeded,
+            'next_attempt_at' => CarbonImmutable::now(),
+        ]);
     }
 
     private function backfill(): void
