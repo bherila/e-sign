@@ -4,7 +4,7 @@
     "title": "BWH eSign native API",
     "version": "1.0.0",
     "summary": "Prepare, send, track, and retrieve signed PDF agreements.",
-    "description": "The native HTTP surface of BWH eSign. It and the Firma-compatible facade under `/functions/v1/signing-request-api` call the same domain services; signing rules live in the state machine and never in an HTTP controller.\n\n**Tenancy.** There is no workspace parameter anywhere in this API. The credential presented in `Authorization` belongs to exactly one workspace, and that is the tenant for every lookup. An id belonging to another workspace answers `404`, identical to an id that does not exist, so a caller cannot probe for the existence of another tenant's records.\n\n**Errors.** Every failure is `{\"error\": {\"code\", \"message\", \"details\"}}`. Switch on `code`; the message is for a human reading a log. Codes are stable and renaming one is a breaking change.\n\n**Honest language.** Humans provide electronic signatures and assent; the service seals the finished PDF under its own certificate. Nothing here is a per-signer certificate, and no assurance level beyond the PAdES baselines named in `assurance_level` is claimed.",
+    "description": "The native HTTP surface of BWH eSign. It and the Firma-compatible facade under `/functions/v1/signing-request-api` call the same domain services; signing rules live in the state machine and never in an HTTP controller.\n\n**Authentication.** Two kinds of credential, both in `Authorization`: a service credential (`serviceCredential`), issued by a workspace owner for an integration, or an OAuth access token (`agentOAuth`) that a person granted an agent for one of their workspaces. An OAuth token is accepted only when it was issued for this API's own resource (`<origin>/api/v1`); a token for the MCP endpoint is refused here. Its scopes count only as far as the person's role in that workspace allows, checked on every request.\n\n**Tenancy.** There is no workspace parameter anywhere in this API. The credential presented in `Authorization` belongs to exactly one workspace (for an OAuth token, the one its person chose when they approved it), and that is the tenant for every lookup. An id belonging to another workspace answers `404`, identical to an id that does not exist, so a caller cannot probe for the existence of another tenant's records.\n\n**Errors.** Every failure is `{\"error\": {\"code\", \"message\", \"details\"}}`. Switch on `code`; the message is for a human reading a log. Codes are stable and renaming one is a breaking change.\n\n**Honest language.** Humans provide electronic signatures and assent; the service seals the finished PDF under its own certificate. Nothing here is a per-signer certificate, and no assurance level beyond the PAdES baselines named in `assurance_level` is claimed.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -19,6 +19,9 @@
   "security": [
     {
       "serviceCredential": []
+    },
+    {
+      "agentOAuth": []
     }
   ],
   "tags": [
@@ -85,11 +88,11 @@
           "Principal"
         ],
         "operationId": "getPrincipal",
-        "summary": "The credential, its workspace, and its scopes.",
-        "description": "Requires authentication and no scope: every credential may ask what it is, and the answer contains nothing the caller did not already hold. This is how an integration confirms which workspace it is talking to, since the workspace is never a parameter.",
+        "summary": "The credential or OAuth connection, its workspace, and its scopes.",
+        "description": "Requires authentication and no scope: every credential may ask what it is, an OAuth connection included, and the answer contains nothing the caller did not already hold. This is how an integration confirms which workspace it is talking to, since the workspace is never a parameter.",
         "responses": {
           "200": {
-            "description": "The authenticated service principal.",
+            "description": "The authenticated principal: a service credential, or an agent's OAuth connection.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3482,6 +3485,26 @@
         "type": "http",
         "scheme": "bearer",
         "description": "A service credential in `Authorization`. Both syntaxes authenticate and are equivalent:\n\n    Authorization: esk_<prefix>_<secret>\n    Authorization: Bearer esk_<prefix>_<secret>\n\nThe raw form is accepted because the API this application is compatible with sends its key with no scheme. Native callers should use `Bearer`. Credentials are issued, rotated, and revoked from the console (`docs/operations/service-credentials.md`); there is no self-service route and no way to read a secret back."
+      },
+      "agentOAuth": {
+        "type": "oauth2",
+        "description": "A person's OAuth 2.1 access token, held by an agent they connected to one of their workspaces (docs/api/native-v1.md \"Authentication\"). Discovery: `/.well-known/oauth-protected-resource/api/v1` names this resource and its authorization server; clients register themselves at `/oauth/register` (public clients, S256 PKCE). Request tokens with `resource=<origin>/api/v1`: a token issued for the MCP endpoint is refused here. The person picks the workspace on the consent screen, and every request is also limited to what their role there allows. Available only where the deployment has turned the OAuth server on.",
+        "flows": {
+          "authorizationCode": {
+            "authorizationUrl": "/oauth/authorize",
+            "tokenUrl": "/oauth/token",
+            "refreshUrl": "/oauth/token",
+            "scopes": {
+              "envelopes:read": "Read envelopes, recipients, fields, and downloads",
+              "envelopes:write": "Create, send, patch, and cancel envelopes",
+              "templates:read": "Read templates and template versions",
+              "templates:write": "Create and version templates",
+              "contracts:read": "Read contracts and their instruments",
+              "contracts:write": "Record contract terms",
+              "webhooks:manage": "Administer webhook endpoints and inspect deliveries"
+            }
+          }
+        }
       }
     },
     "schemas": {
@@ -3565,7 +3588,10 @@
         ],
         "properties": {
           "credential": {
-            "type": "object",
+            "type": [
+              "object",
+              "null"
+            ],
             "properties": {
               "prefix": {
                 "type": "string",
@@ -3596,7 +3622,52 @@
                 ],
                 "format": "date-time"
               }
+            },
+            "description": "The service credential; null for an OAuth connection."
+          },
+          "connection": {
+            "type": "object",
+            "description": "Present only for an OAuth connection: the client the person authorized, and the resource its token was issued for (`rest` for this API, `mcp` for the MCP endpoint).",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "oauth"
+                ]
+              },
+              "client_id": {
+                "type": "string"
+              },
+              "client_name": {
+                "type": "string"
+              },
+              "resource": {
+                "type": "string",
+                "enum": [
+                  "rest",
+                  "mcp"
+                ]
+              }
             }
+          },
+          "person": {
+            "type": "object",
+            "description": "Present only for an OAuth connection: the person the agent acts for.",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            }
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "owner",
+              "admin",
+              "sender",
+              "auditor"
+            ],
+            "description": "Present only for an OAuth connection: the person's role in the workspace right now, which bounds every scope."
           },
           "workspace": {
             "type": "object",
@@ -3628,9 +3699,10 @@
                 "mcp:use"
               ]
             },
-            "description": "Exactly what was granted. Nothing is implied: `envelopes:write` does not grant `envelopes:read`."
+            "description": "Exactly what was granted. Nothing is implied: `envelopes:write` does not grant `envelopes:read`. For an OAuth connection, the token's scopes that the person's role in the workspace allows."
           }
-        }
+        },
+        "description": "What authenticated this request. For a service credential, `credential` describes it. For an agent holding a person's OAuth token, `credential` is null and `connection`, `person` and `role` say which client it is, whom it acts for, and their role in the workspace."
       },
       "Template": {
         "type": "object",

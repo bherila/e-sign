@@ -3,6 +3,7 @@
 namespace App\Http\Csp;
 
 use App\Domain\Identity\Enums\AuthMode;
+use App\Http\Middleware\OAuth\PrepareAgentAuthorization;
 use Spatie\Csp\Directive;
 use Spatie\Csp\Keyword;
 use Spatie\Csp\Policy;
@@ -32,7 +33,24 @@ final class ApplicationPolicy implements Preset
             ->add(Directive::OBJECT, [Keyword::NONE])
             ->add(Directive::BASE, [Keyword::NONE])
             ->add(Directive::FRAME_ANCESTORS, [Keyword::NONE])
-            ->add(Directive::FORM_ACTION, [Keyword::SELF, ...$this->signOutHandOff()]);
+            ->add(Directive::FORM_ACTION, [Keyword::SELF, ...$this->signOutHandOff(), ...$this->agentConsentRedirect()]);
+    }
+
+    /**
+     * On the OAuth consent page only, the origin of the connecting client's registered
+     * redirect URI: approving or cancelling posts to this application, which answers with a
+     * redirect to the client, and `form-action` governs that hop too (see
+     * {@see signOutHandOff()}). App\Http\Middleware\OAuth\PrepareAgentAuthorization decides
+     * the value, and only from a redirect URI the client registered.
+     *
+     * @return list<string>
+     */
+    private function agentConsentRedirect(): array
+    {
+        $request = app()->bound('request') ? app('request') : null;
+        $source = $request?->attributes->get(PrepareAgentAuthorization::FORM_ACTION_ATTRIBUTE);
+
+        return is_string($source) && $source !== '' ? [$source] : [];
     }
 
     /**

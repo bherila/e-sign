@@ -78,6 +78,7 @@ class EnvelopeController extends ApiController
             $request->workspace(),
             $request->envelopeInput(),
             $request->credential(),
+            $request->person(),
         );
 
         return $this->item(
@@ -103,6 +104,7 @@ class EnvelopeController extends ApiController
             $request->prefills(),
             $request->recipientCorrections(),
             $request->credential(),
+            $request->person(),
             contract: $request->contractLink(),
             contractSpecified: $request->contractSpecified(),
             title: $request->title(),
@@ -120,7 +122,7 @@ class EnvelopeController extends ApiController
      */
     public function send(EnvelopeRequest $request): JsonResponse
     {
-        $envelope = $this->envelopes->send($request->envelope(), $request->credential());
+        $envelope = $this->envelopes->send($request->envelope(), $request->credential(), $request->person());
 
         return $this->item(EnvelopeResource::make($envelope)->resolve($request));
     }
@@ -136,7 +138,7 @@ class EnvelopeController extends ApiController
      */
     public function cancel(CancelEnvelopeRequest $request): JsonResponse
     {
-        $envelope = $this->envelopes->cancel($request->envelope(), $request->reason(), $request->credential());
+        $envelope = $this->envelopes->cancel($request->envelope(), $request->reason(), $request->credential(), $request->person());
 
         return $this->item(EnvelopeResource::make($envelope)->resolve($request));
     }
@@ -150,7 +152,7 @@ class EnvelopeController extends ApiController
      */
     public function resendInvitation(ResendInvitationRequest $request): JsonResponse
     {
-        $envelope = $this->envelopes->resendInvitation($request->envelope(), $request->recipientId(), $request->credential());
+        $envelope = $this->envelopes->resendInvitation($request->envelope(), $request->recipientId(), $request->credential(), $request->person());
 
         return $this->item(EnvelopeResource::make($envelope)->resolve($request));
     }

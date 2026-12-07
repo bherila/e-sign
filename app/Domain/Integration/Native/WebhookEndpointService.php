@@ -9,6 +9,7 @@ use App\Domain\Delivery\Webhooks\WebhookEndpointManager;
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Credentials\ServiceCredential;
 use App\Domain\Identity\Models\Workspace;
+use App\Models\User;
 
 /**
  * Webhook endpoint administration for an API caller.
@@ -77,8 +78,9 @@ final readonly class WebhookEndpointService
         ?string $description,
         ?array $eventFilter,
         ?ServiceCredential $credential,
+        ?User $person = null,
     ): array {
-        return $this->manager->create($workspace, $url, $description, $eventFilter, $this->actor($credential));
+        return $this->manager->create($workspace, $url, $description, $eventFilter, $this->actor($credential, $person));
     }
 
     /**
@@ -89,8 +91,9 @@ final readonly class WebhookEndpointService
         array $changes,
         ?bool $enabled,
         ?ServiceCredential $credential,
+        ?User $person = null,
     ): WebhookEndpoint {
-        $actor = $this->actor($credential);
+        $actor = $this->actor($credential, $person);
 
         $endpoint = $this->manager->update($endpoint, $changes, $actor);
 
@@ -105,10 +108,10 @@ final readonly class WebhookEndpointService
         return $endpoint->refresh();
     }
 
-    public function retire(WebhookEndpoint $endpoint, ?ServiceCredential $credential): WebhookEndpoint
+    public function retire(WebhookEndpoint $endpoint, ?ServiceCredential $credential, ?User $person = null): WebhookEndpoint
     {
         if ($endpoint->isEnabled()) {
-            $this->manager->disable($endpoint, self::RETIRED_REASON, $this->actor($credential));
+            $this->manager->disable($endpoint, self::RETIRED_REASON, $this->actor($credential, $person));
         }
 
         return $endpoint->refresh();
@@ -121,16 +124,22 @@ final readonly class WebhookEndpointService
         WebhookEndpoint $endpoint,
         ?int $graceHours,
         ?ServiceCredential $credential,
+        ?User $person = null,
     ): string {
-        return $this->manager->rotateSecret($endpoint, $graceHours, $this->actor($credential));
+        return $this->manager->rotateSecret($endpoint, $graceHours, $this->actor($credential, $person));
     }
 
     /**
-     * The credential's prefix, never its secret. The prefix is the public half of the key
-     * and is safe in an audit payload (docs/operations/service-credentials.md).
+     * The person an agent acts for (issue #242), or the credential's prefix, never its secret.
+     * The prefix is the public half of the key and is safe in an audit payload
+     * (docs/operations/service-credentials.md).
      */
-    private function actor(?ServiceCredential $credential): AuditActor
+    private function actor(?ServiceCredential $credential, ?User $person = null): AuditActor
     {
+        if ($person !== null) {
+            return AuditActor::user($person);
+        }
+
         return AuditActor::system(
             $credential === null
                 ? 'integration.native'

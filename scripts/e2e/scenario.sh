@@ -15,6 +15,9 @@
 #      is then killed with SIGKILL. The profile's own recovery must complete it exactly once.
 #   4. The sealed PDF downloaded through the facade must hash to the published artifact's digest,
 #      and `esign:artifacts:verify` must re-read every artifact and validate its seal.
+#   5. The owner connects an MCP client with OAuth (issue #242): discovery from the endpoint's
+#      challenge, self-registration, sign-in and consent for the workspace, the PKCE exchange, and
+#      calls with the issued token. Proves the profile's Passport keys sign and verify tokens.
 #
 # Hooks the profile defines before calling e2e_run:
 #
@@ -37,6 +40,8 @@ E2E_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 E2E_DRIVE="${E2E_DIR}/drive.py"
 E2E_PDF="${E2E_DIR}/../../tests/Fixtures/pdf/single-page-letter.pdf"
 E2E_SIGNER=signer@e2e.example.test
+E2E_OWNER=owner@e2e.example.test
+E2E_OWNER_PASSWORD=synthetic-e2e-password
 
 log() { printf '\n==> %s\n' "$*"; }
 die() { echo "$*" >&2; exit 1; }
@@ -50,8 +55,8 @@ envelope_artifacts() {
 }
 
 e2e_identities() {
-    artisan esign:create-user --name='E2E Owner' --email=owner@e2e.example.test --password='synthetic-e2e-password' >/dev/null
-    artisan esign:bootstrap-owner --user=owner@e2e.example.test --workspace=e2e --name='E2E Workspace' >/dev/null
+    artisan esign:create-user --name='E2E Owner' --email="$E2E_OWNER" --password="$E2E_OWNER_PASSWORD" >/dev/null
+    artisan esign:bootstrap-owner --user="$E2E_OWNER" --workspace=e2e --name='E2E Workspace' >/dev/null
     API_KEY=$(artisan esign:credential:issue --workspace=e2e --label='end-to-end smoke' \
         --scope=compat:firma-v1 --scope=envelopes:read --scope=envelopes:write \
         | grep -oE 'esk_[A-Za-z0-9]+_[A-Za-z0-9]+' | head -1)
@@ -136,6 +141,11 @@ e2e_download() {
     drive download --key "$API_KEY" --envelope "$ENVELOPE" --sha256 "$DIGEST"
 }
 
+e2e_oauth() {
+    log "Connecting an MCP client as the owner, with OAuth"
+    drive oauth --email "$E2E_OWNER" --password "$E2E_OWNER_PASSWORD" --workspace e2e
+}
+
 e2e_run() {
     log "Creating the owner, workspace and API credential"
     e2e_identities
@@ -152,4 +162,6 @@ e2e_run() {
     e2e_download
     log "Re-reading and re-validating every artifact"
     verify_artifacts
+
+    e2e_oauth
 }

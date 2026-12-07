@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Integration\Native;
 
+use App\Domain\Identity\Credentials\Scope;
 use App\Domain\Integration\Native\ErrorCode;
 use App\Domain\Integration\Native\OpenApiDocument;
 use Illuminate\Routing\Route as RoutingRoute;
@@ -65,7 +66,16 @@ class OpenApiContractTest extends TestCase
 
         $this->assertSame('3.1.0', $document['openapi']);
         $this->assertSame('/api/v1', $document['servers'][0]['url']);
-        $this->assertSame([['serviceCredential' => []]], $document['security']);
+        // Either a service credential or a person's OAuth connection (issue #242), and the
+        // OAuth scheme offers only what a person can grant an agent on this resource.
+        $this->assertSame([['serviceCredential' => []], ['agentOAuth' => []]], $document['security']);
+        $flow = $document['components']['securitySchemes']['agentOAuth']['flows']['authorizationCode'];
+        $this->assertSame('/oauth/authorize', $flow['authorizationUrl']);
+        $this->assertSame('/oauth/token', $flow['tokenUrl']);
+        $this->assertSame(
+            array_map(static fn (Scope $scope): string => $scope->value, Scope::modules()),
+            array_keys($flow['scopes']),
+        );
     }
 
     /**

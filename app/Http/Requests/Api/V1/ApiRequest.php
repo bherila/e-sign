@@ -7,6 +7,7 @@ namespace App\Http\Requests\Api\V1;
 use App\Domain\Identity\Credentials\CurrentPrincipal;
 use App\Domain\Identity\Credentials\ServiceCredential;
 use App\Domain\Identity\Models\Workspace;
+use App\Models\User;
 use Illuminate\Foundation\Http\FormRequest;
 
 /**
@@ -47,10 +48,19 @@ class ApiRequest extends FormRequest
         return $this->principal ??= app(CurrentPrincipal::class);
     }
 
-    /** The credential that authenticated this request. */
-    public function credential(): ServiceCredential
+    /** The service credential that authenticated this request; null for an agent's OAuth token. */
+    public function credential(): ?ServiceCredential
     {
-        return $this->principal()->credentialOrFail();
+        return $this->principal()->credential();
+    }
+
+    /**
+     * The person an agent acts for, when an OAuth token authenticated this request (issue
+     * #242); null for a service credential. Services audit them as the actor.
+     */
+    public function person(): ?User
+    {
+        return $this->principal()->person();
     }
 
     /** The one tenant this request may see. */

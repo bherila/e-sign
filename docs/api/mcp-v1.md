@@ -1,12 +1,12 @@
 # The MCP endpoint (`/api/v1/mcp`)
 
 An [MCP](https://modelcontextprotocol.io) server over the native API, so an agent can read a
-workspace's envelopes, templates and contracts, prepare drafts, and record contract changes
-with the same service credential an integration uses. Every tool is one call of
-[the native API](native-v1.md), run in-process with the caller's own credential; nothing here can
-see or do anything that REST call cannot.
+workspace's envelopes, templates and contracts, prepare drafts, and record contract changes,
+either with the same service credential an integration uses or as a person, through OAuth, in one
+of their workspaces. Every tool is one call of [the native API](native-v1.md), run in-process with
+the caller's own credential; nothing here can see or do anything that REST call cannot.
 
-Implements issues #240 (reads) and #241 (writes), parts 1 and 2 of #239.
+Implements issues #240 (reads), #241 (writes) and #242 (per-person OAuth), parts 1 to 3 of #239.
 
 | | |
 |---|---|
@@ -14,15 +14,15 @@ Implements issues #240 (reads) and #241 (writes), parts 1 and 2 of #239.
 | Tool catalog | `app/Domain/Integration/Mcp/McpToolCatalog.php` (declared once; everything else is derived) |
 | Server | `app/Domain/Integration/Mcp`, `app/Http/Controllers/Api/V1/McpController.php` |
 | Libraries | [`mcp/sdk`](https://github.com/modelcontextprotocol/php-sdk) for the protocol, [`bherila/mcp-laravel-bridge`](https://github.com/bherila/mcp-laravel-bridge) for the operation registry, schemas, HTTP edge and in-process transport |
-| Configuration | `esign.mcp` in `config/esign.php` |
-| Tests | `tests/Feature/Integration/Mcp` |
+| Configuration | `esign.mcp` in `config/esign.php`; OAuth: `bherila-auth.oauth_server` in `config/bherila-auth.php` ([docs/operations/agent-oauth.md](../operations/agent-oauth.md)) |
+| Tests | `tests/Feature/Integration/Mcp`, `tests/Feature/Integration/OAuth` |
 
 ---
 
 ## The rules
 
-- **One workspace.** The credential belongs to exactly one workspace and every tool sees that
-  workspace and no other. There is no workspace argument. An id from another workspace is
+- **One workspace.** The credential, or the person's OAuth connection, belongs to exactly one
+  workspace and every tool sees that workspace and no other. There is no workspace argument. An id from another workspace is
   `not_found`, exactly like an id that does not exist, as on REST.
 - **The REST route decides.** A tool call is the REST request: authentication, the scope check,
   tenancy, validation, and the response are the route's. A tool's output schema *is* the REST
@@ -41,7 +41,56 @@ Implements issues #240 (reads) and #241 (writes), parts 1 and 2 of #239.
 
 ## Connecting
 
-### 1. A credential
+Two ways: [sign in with OAuth](#with-oauth-as-a-person) as yourself, which is what a chat client
+does when you add the server by its URL alone, or [a service credential](#with-a-service-credential)
+for an agent that runs unattended.
+
+### With OAuth, as a person
+
+Where the deployment has turned the OAuth server on (`OAUTH_SERVER_ENABLED=true`,
+[docs/operations/agent-oauth.md](../operations/agent-oauth.md)), a chat client connects with
+nothing but the URL:
+
+1. **Add the server by URL.** For example, in Claude Code:
+
+   ```sh
+   claude mcp add --transport http esign https://esign.example.com/api/v1/mcp
+   ```
+
+   or, in a client with a connector screen, add a custom connector with the URL
+   `https://esign.example.com/api/v1/mcp` and no header.
+2. **The client discovers the rest.** Its first request is answered `401` with
+   `resource_metadata="https://esign.example.com/.well-known/oauth-protected-resource/api/v1/mcp"`.
+   From there it reads the authorization server's metadata and registers itself at
+   `/oauth/register`; you do nothing.
+3. **Sign in and approve.** Your browser opens e-sign. Sign in as usual. The consent screen names
+   the client, lists what it asks for, and asks **which workspace** it may act in: pick one of
+   yours. Your role in each is shown beside it, because the connection can never do more than your
+   role there allows.
+4. **Use it.** The client receives its tokens and calls the tools. Ask it to run `whoami` to see the
+   workspace, your role, and the scopes in effect.
+
+What that connection may do:
+
+- **Only the workspace you picked.** To use another workspace, connect again and pick it.
+- **At most what your role allows**, checked on every call (the map is in
+  [native-v1.md](native-v1.md#scopes-and-roles)). An `auditor` sees only read tools. If your role
+  changes the next call follows it; if you are removed from the workspace, the connection's tokens
+  are revoked.
+- **Sending waits for the workspace**, exactly as for a credential: see [Sending](#sending).
+- **Its writes are yours.** The audit trail names you as the actor, with the client's id and name
+  (`oauth_client`) and `via: "mcp"`.
+- **Only this endpoint.** The token is issued for `/api/v1/mcp` and is refused by the REST API; a
+  client that wants REST asks for `resource=<origin>/api/v1` instead
+  ([native-v1.md](native-v1.md#oauth-for-a-persons-agent)).
+
+Access tokens last 15 minutes and the client refreshes them by itself for up to 30 days of
+inactivity. To disconnect, remove the server from the client; an operator can also revoke every
+token at once by turning the OAuth server off.
+
+### With a service credential
+
+#### 1. A credential
 
 The endpoint needs a service credential holding **`mcp:use`**, and each tool needs the scope its
 REST route needs. `mcp:use` is an admission ticket, like `compat:firma-v1`: it grants no data by
@@ -57,7 +106,7 @@ An agent that also prepares drafts and keeps contracts up to date adds `envelope
 ([docs/operations/service-credentials.md](../operations/service-credentials.md)). Grant only what
 the agent needs: a credential without `contracts:read` never sees the contract tools.
 
-### 2. The client
+#### 2. The client
 
 Any MCP client that speaks Streamable HTTP and can send a header. For example, Claude Code:
 
@@ -80,16 +129,16 @@ or a client's JSON configuration:
 }
 ```
 
-There is no OAuth: the service credential is the only way in.
+A client that offers OAuth by itself does not need to: the header is used and no browser opens.
 
-### 3. What the client sees
+### What the client sees
 
 `initialize` returns `serverInfo` (`name` `esign`, `title`, and `version`), the instructions,
-and the names of the tools this credential may use. `serverInfo.version` is `1.0.0+` a
+and the names of the tools this connection may use. `serverInfo.version` is `1.0.0+` a
 fingerprint of every tool definition, so it changes exactly when a release changes a tool; a
 client that caches the tool list per version picks up the change. `tools/list` returns only the
-tools whose scopes the credential holds, less the send tools while the workspace does not let
-agents send.
+tools whose scopes the connection holds (for OAuth, after the role ceiling), less the send tools
+while the workspace does not let agents send.
 
 ---
 
@@ -142,7 +191,7 @@ that do not match the tool's input schema (an extra property, an id that is not 
 `-32602`, with the failing JSON pointer in `error.data.validation_errors`.
 
 **Before MCP is reached**, the endpoint answers like the REST API: `401 invalid_credential` with
-no or a bad credential, `403 insufficient_scope` (`details.required_scope: "mcp:use"`) for a
+no or a bad credential or token (with the `resource_metadata` challenge while OAuth is on), `403 insufficient_scope` (`details.required_scope: "mcp:use"`) for a
 credential without `mcp:use`, and `404 not_found` when the endpoint is switched off. A refused
 `Origin` or `Host`, an oversized body and a batch are answered by the HTTP edge, in front of the
 REST error boundary, with a plain `{"message": ...}` or a JSON-RPC error.
@@ -156,7 +205,7 @@ excepted) and the result the REST response, checked against its schema like any 
 
 **`idempotency_key`.** Every write takes one; `send_envelope` and `cancel_envelope` require it.
 It is the REST `Idempotency-Key` header and uses the same store (`api_idempotency_keys`, kept 24
-hours, per credential). Use a new key for each new action and the same key, with the same
+hours, per credential, or per person, workspace and client for OAuth). Use a new key for each new action and the same key, with the same
 arguments, to retry one whose result you did not get: the retry returns the first result and does
 nothing again. The same key with different arguments, on any tool, is `idempotency_key_reused`;
 a retry while the first is still running is `idempotency_key_in_flight`. The body is sent with its
@@ -175,7 +224,8 @@ signed `upload_url`; the PDF is PUT there directly (raw bytes, no `Authorization
 `record_contract_notice`.
 
 **Audit.** A write is recorded as the REST call records it, with the service credential as the
-actor, and every audit row written while an MCP tool runs carries `via: "mcp"` in its payload.
+actor, or for an OAuth connection the person with `oauth_client` (the client's id and name), and
+every audit row written while an MCP tool runs carries `via: "mcp"` in its payload.
 Rows written by REST calls are unchanged.
 
 ---
@@ -183,8 +233,8 @@ Rows written by REST calls are unchanged.
 ## Sending
 
 `send_envelope`, `cancel_envelope` and `resend_invitation` email people. They are offered only
-while the workspace's **Agents may send envelopes** setting is on, and the credential holds
-`envelopes:write`:
+while the workspace's **Agents may send envelopes** setting is on, and the connection holds
+`envelopes:write` (a service credential, or a person's OAuth connection whose role allows it):
 
 - The setting is off for every workspace until an owner or administrator turns it on, under
   Settings in the workspace. Each change is audited (`identity.workspace_agent_send_changed`, with
@@ -197,7 +247,8 @@ while the workspace's **Agents may send envelopes** setting is on, and the crede
 - It is read on every request; a client sees a change on its next call. There is no
   `notifications/tools/list_changed`, because the server keeps no session to send it on.
 - It governs MCP only. A service credential calling the REST API sends as it always has: that is
-  an integration a person wrote and configured.
+  an integration a person wrote and configured. So does a person's OAuth connection to the REST
+  API, which can do only what that person could do in the console.
 
 `resend_invitation` keeps the console's limits: only a recipient being waited on, and not within
 `esign.signing.resend_cooldown_minutes` of their last invitation or reminder.

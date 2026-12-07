@@ -11,6 +11,7 @@ use App\Domain\Identity\Enums\WorkspaceRole;
 use App\Domain\Identity\Models\Workspace;
 use App\Domain\Identity\Models\WorkspaceInvitation;
 use App\Domain\Identity\Models\WorkspaceMembership;
+use App\Domain\Identity\OAuth\AgentTokens;
 use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Collection;
@@ -36,8 +37,9 @@ use Illuminate\Support\Facades\DB;
  *   finish a change on the authority they just lost, and two changes cannot each see another
  *   owner and leave none. One lock order everywhere is what keeps that from deadlocking: an
  *   invitation row, when one is involved, always comes before any membership row.
- * - **Removing access removes only access.** A membership row is deleted and nothing else;
- *   the schema's RESTRICT foreign keys keep every envelope, artifact and audit event.
+ * - **Removing access removes only access.** A membership row is deleted, and with it the OAuth
+ *   credentials the person's agents hold for this workspace (issue #242) are revoked; nothing
+ *   else. The schema's RESTRICT foreign keys keep every envelope, artifact and audit event.
  * - **Every change is audited**, once, and a change that changes nothing writes nothing.
  *
  * Identity never comes from an email address. A person joins by redeeming an invitation while
@@ -48,7 +50,10 @@ final readonly class WorkspaceMembers
     /** How long an invitation link works. */
     public const INVITATION_LIFETIME_DAYS = 7;
 
-    public function __construct(private AuditRecorder $audit) {}
+    public function __construct(
+        private AuditRecorder $audit,
+        private AgentTokens $agentTokens,
+    ) {}
 
     /**
      * The workspace's members, most senior role first, then by name.
@@ -365,11 +370,16 @@ final readonly class WorkspaceMembers
 
             $locked->delete();
 
+            // Every agent request re-checks membership, so the person's agents stop now either
+            // way; revoking makes it durable, so rejoining later needs fresh consent.
+            $person = User::query()->whereKey($locked->user_id)->first();
+            $revoked = $person instanceof User ? $this->agentTokens->revokeFor($person, $workspace) : 0;
+
             $this->audit->record(AuditActor::user($actor), 'identity.member_removed', $workspace, [
                 ...$context,
                 'user_id' => $locked->user_id,
                 'role' => $locked->role->value,
-            ]);
+            ] + ($revoked > 0 ? ['agent_tokens_revoked' => $revoked] : []));
         });
     }
 

@@ -47,7 +47,7 @@ class McpEndpointTest extends TestCase
         $this->assertMatchesRegularExpression('/^1\.0\.0\+[0-9a-f]{12}$/', $initialize->json('result.serverInfo.version'));
         $this->assertSame(['tools' => []], $initialize->json('result.capabilities'));
         $this->assertStringContainsString(
-            'Tools available to this credential: whoami, list_envelopes, get_envelope, get_envelope_events, get_envelope_download_links.',
+            'Tools available to this connection: whoami, list_envelopes, get_envelope, get_envelope_events, get_envelope_download_links.',
             (string) $initialize->json('result.instructions'),
         );
 

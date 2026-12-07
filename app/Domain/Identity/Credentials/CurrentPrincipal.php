@@ -5,14 +5,19 @@ declare(strict_types=1);
 namespace App\Domain\Identity\Credentials;
 
 use App\Domain\Identity\Models\Workspace;
+use App\Domain\Identity\OAuth\AgentGrant;
+use App\Models\User;
 use RuntimeException;
 
 /**
- * The service principal acting in the current request.
+ * The principal acting in the current request: a service credential, or an agent holding a
+ * person's OAuth token for one workspace (an {@see AgentGrant}, issue #242). At most one of the
+ * two is bound, and either way there is exactly one workspace.
  *
  * Registered as a scoped binding in AppServiceProvider, so there is one instance per request
  * and per queue job and never a value left over from the previous caller.
- * App\Http\Middleware\AuthenticateServiceCredential is the only thing that binds it.
+ * App\Http\Middleware\AuthenticateServiceCredential binds a credential and
+ * App\Http\Middleware\AuthenticateApiCaller an agent grant; nothing else binds it.
  *
  * Downstream code asks this object for the workspace *before* it looks a resource up:
  *
@@ -35,17 +40,51 @@ final class CurrentPrincipal
 {
     private ?ServiceCredential $credential = null;
 
+    private ?AgentGrant $grant = null;
+
     /**
      * Called once, by the authentication middleware, after the secret has been verified.
      */
     public function bind(ServiceCredential $credential): void
     {
         $this->credential = $credential;
+        $this->grant = null;
+    }
+
+    /**
+     * Called once, by the authentication middleware, after the token, its workspace and the
+     * person's membership have been verified.
+     */
+    public function bindAgentGrant(AgentGrant $grant): void
+    {
+        $this->grant = $grant;
+        $this->credential = null;
+    }
+
+    public function isAuthenticated(): bool
+    {
+        return $this->credential !== null || $this->grant !== null;
     }
 
     public function isServiceCredential(): bool
     {
         return $this->credential !== null;
+    }
+
+    public function isAgentGrant(): bool
+    {
+        return $this->grant !== null;
+    }
+
+    public function agentGrant(): ?AgentGrant
+    {
+        return $this->grant;
+    }
+
+    /** The person an agent acts for; null for a service credential. */
+    public function person(): ?User
+    {
+        return $this->grant?->person;
     }
 
     public function credential(): ?ServiceCredential
@@ -63,11 +102,15 @@ final class CurrentPrincipal
 
     public function workspace(): ?Workspace
     {
-        return $this->credential?->workspace;
+        return $this->grant?->workspace ?? $this->credential?->workspace;
     }
 
     public function workspaceOrFail(): Workspace
     {
+        if ($this->grant !== null) {
+            return $this->grant->workspace;
+        }
+
         $workspace = $this->credentialOrFail()->workspace;
 
         if (! $workspace instanceof Workspace) {
@@ -79,24 +122,42 @@ final class CurrentPrincipal
 
     public function workspaceId(): ?int
     {
+        if ($this->grant !== null) {
+            return (int) $this->grant->workspace->getKey();
+        }
+
         return $this->credential?->workspace_id;
     }
 
     public function workspaceIdOrFail(): int
     {
+        if ($this->grant !== null) {
+            return (int) $this->grant->workspace->getKey();
+        }
+
         return $this->credentialOrFail()->workspace_id;
     }
 
     /**
+     * For an agent grant, the token's scopes that the person's role also allows.
+     *
      * @return list<Scope>
      */
     public function grantedScopes(): array
     {
+        if ($this->grant !== null) {
+            return $this->grant->scopes;
+        }
+
         return $this->credential?->grantedScopes() ?? [];
     }
 
     public function hasScope(Scope $scope): bool
     {
+        if ($this->grant !== null) {
+            return $this->grant->hasScope($scope);
+        }
+
         return $this->credential !== null && $this->credential->hasScope($scope);
     }
 

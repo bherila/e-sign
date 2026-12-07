@@ -19,6 +19,7 @@ use App\Http\Middleware\Api\ApiErrorBoundary;
 use App\Http\Middleware\Api\ApiIdempotency;
 use App\Http\Middleware\Api\EnsureMcpEnabled;
 use Bherila\McpLaravelBridge\Http\McpHttpSecurityMiddleware;
+use BWH\Auth\Http\Middleware\ExpectOAuthResource;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -48,10 +49,14 @@ use Illuminate\Support\Facades\Route;
 | Read docs/api/native-v1.md for the contract this file implements. Four things
 | about it are decided here, in the route definitions, rather than anywhere else:
 |
-| 1. **Who the caller is.** `service-credential` authenticates a service
+| 1. **Who the caller is.** `api-caller` authenticates either a service
 |    principal from its API key, in either the raw or the Bearer syntax
-|    (docs/operations/service-credentials.md). There is no session, no user, and
-|    no membership on this surface.
+|    (docs/operations/service-credentials.md), or an agent holding a person's
+|    OAuth access token for one workspace (issue #242, docs/api/native-v1.md
+|    "Authentication"). `ExpectOAuthResource:rest` before it names this
+|    surface's audience, so a token issued for the MCP endpoint is refused here.
+|    There is no session on this surface; an OAuth caller's person and their
+|    membership are re-read on every request.
 |
 | 2. **What it may do.** `require-scope` names the scope beside the route that
 |    needs it, so an endpoint's authority is readable here instead of inside a
@@ -59,8 +64,9 @@ use Illuminate\Support\Facades\Route;
 |    grant `envelopes:read`, and a route that reads and writes names both.
 |
 | 3. **Which tenant it sees.** Nowhere in this file is there a workspace
-|    parameter, and no request body carries one. The credential's workspace is
-|    the tenant for every lookup, and every lookup is constrained by it *before*
+|    parameter, and no request body carries one. The credential's workspace (for
+|    an OAuth token, the one its person chose when they consented) is the tenant
+|    for every lookup, and every lookup is constrained by it *before*
 |    the identifier from the URL is used (docs/HANDOFF.md section 10). That is
 |    why another tenant's id is a 404 here and never a 403.
 |
@@ -87,8 +93,9 @@ use Illuminate\Support\Facades\Route;
 |--------------------------------------------------------------------------
 |
 | An MCP server over the routes below: every tool is one of their GET operations, run
-| in-process with the caller's own credential. Declared before the native API's group so that
-| its own order of middleware holds rather than that group's:
+| in-process with the caller's own credential: a service credential, or a person's OAuth token
+| (issue #242) bound to this endpoint's own audience. Declared before the native API's group so
+| that its own order of middleware holds rather than that group's:
 |
 |   EnsureMcpEnabled           the kill switch, first, so a switched-off endpoint is a 404 like
 |                              any address that does not exist
@@ -97,7 +104,9 @@ use Illuminate\Support\Facades\Route;
 |                              response including the refusals after it. Outside the error
 |                              boundary so its JSON-RPC refusal keeps its shape
 |   ApiErrorBoundary           so a 401 or 403 below reads like the native API's
-|   service-credential         the same middleware, and so the same failure throttling, as REST
+|   ExpectOAuthResource:mcp    this endpoint's OAuth audience: a token for the REST API is
+|                              refused here, and a 401 names this endpoint's resource metadata
+|   api-caller                 the same middleware, and so the same failure throttling, as REST
 |   require-scope:mcp:use      admission to the endpoint; each tool also needs its own scope
 |
 | GET and DELETE reach the SDK, which answers 405: the server keeps no session, so there is no
@@ -114,7 +123,8 @@ Route::prefix('v1')
                 EnsureMcpEnabled::class,
                 McpHttpSecurityMiddleware::class,
                 ApiErrorBoundary::class,
-                'service-credential',
+                ExpectOAuthResource::class.':mcp',
+                'api-caller',
                 'require-scope:mcp:use',
             ]);
 
@@ -167,7 +177,7 @@ Route::prefix('v1')
             // A contract with App\Domain\Integration\Native\EnvelopeDownloadLinks::ROUTE.
             ->name('downloads.show');
 
-        Route::middleware(['service-credential', ApiIdempotency::class])->group(function (): void {
+        Route::middleware([ExpectOAuthResource::class.':rest', 'api-caller', ApiIdempotency::class])->group(function (): void {
 
             // No scope. Every credential may ask what it is; requiring a resource scope to
             // answer "which workspace is this" would leave a webhooks-only credential unable

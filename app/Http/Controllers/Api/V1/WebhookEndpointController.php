@@ -57,6 +57,7 @@ class WebhookEndpointController extends ApiController
             $request->validated('description') === null ? null : (string) $request->validated('description'),
             $request->eventFilter(),
             $request->credential(),
+            $request->person(),
         );
 
         return $this->item(
@@ -75,6 +76,7 @@ class WebhookEndpointController extends ApiController
             $request->changes(),
             $request->enabled(),
             $request->credential(),
+            $request->person(),
         );
 
         return $this->item(WebhookEndpointResource::make($endpoint)->resolve($request));
@@ -82,7 +84,7 @@ class WebhookEndpointController extends ApiController
 
     public function destroy(ShowWebhookEndpointRequest $request): JsonResponse
     {
-        $endpoint = $this->endpoints->retire($request->endpoint(), $request->credential());
+        $endpoint = $this->endpoints->retire($request->endpoint(), $request->credential(), $request->person());
 
         return $this->item(WebhookEndpointResource::make($endpoint)->resolve($request));
     }
@@ -95,6 +97,7 @@ class WebhookEndpointController extends ApiController
             $endpoint,
             $request->graceHours(),
             $request->credential(),
+            $request->person(),
         );
 
         return $this->item(

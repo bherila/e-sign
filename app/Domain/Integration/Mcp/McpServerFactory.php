@@ -6,8 +6,7 @@ namespace App\Domain\Integration\Mcp;
 
 use App\Domain\Identity\Agents\AgentSendSetting;
 use App\Domain\Identity\Audit\AuditChannel;
-use App\Domain\Identity\Credentials\ServiceCredential;
-use App\Http\Middleware\AuthenticateServiceCredential;
+use App\Domain\Identity\Credentials\CurrentPrincipal;
 use Bherila\McpLaravelBridge\Http\InternalAgentApiTransport;
 use Bherila\McpLaravelBridge\Mcp\ValidatedCallToolHandler;
 use Illuminate\Contracts\Debug\ExceptionHandler;
@@ -27,12 +26,14 @@ use Mcp\Server\Server;
 use Psr\Log\NullLogger;
 
 /**
- * Builds the MCP server for one authenticated request to `/api/v1/mcp`.
+ * Builds the MCP server for one authenticated request to `/api/v1/mcp`, for a service
+ * credential or an agent holding a person's OAuth token (issue #242) alike.
  *
  * Only the tools this credential may use are registered, so `tools/list` is exactly its share
  * of the catalog, and a call to any other tool is refused before anything runs
  * ({@see WithheldToolHandler}). Each registered tool runs its REST operation in-process with
- * the same credential ({@see RestToolCaller}), and its result is checked against its output
+ * the same credential ({@see RestToolCaller}; for an OAuth token, under the grant already
+ * verified here, {@see GrantedAgentApiTransport}), and its result is checked against its output
  * schema before it leaves ({@see ValidatedCallToolHandler}). The send tools are offered only
  * while the workspace lets agents send ({@see AgentSendPolicy}), read once per request.
  *
@@ -49,9 +50,9 @@ final readonly class McpServerFactory
     private const INSTRUCTIONS = <<<'TEXT'
 Access to one BWH eSign workspace: its envelopes (agreements out for signature, or completed), templates, and contracts.
 
-The credential this connection uses belongs to exactly one workspace, and every tool sees that workspace and no other. There is no workspace argument anywhere. An id that does not exist and an id from another workspace give the same `not_found`.
+This connection belongs to exactly one workspace, and every tool sees that workspace and no other: a service credential's own workspace, or, for a connection a person authorized with OAuth, the workspace they chose when they approved it. There is no workspace argument anywhere. An id that does not exist and an id from another workspace give the same `not_found`.
 
-What a tool may do is what the credential's scopes allow. Write tools prepare drafts from templates and record contract changes. Sending an envelope, cancelling one and resending an invitation reach people by email: those tools exist only when the workspace's owner or an administrator has turned on "Agents may send envelopes" (whoami's `agents_may_send`); otherwise prepare a draft and give the person its `console_url`, where they review and send it. Signing is never something an agent does: a recipient signs, as a person, in the signing ceremony.
+What a tool may do is what the connection's scopes allow; for a person's connection, only as far as their role in the workspace also allows. Write tools prepare drafts from templates and record contract changes. Sending an envelope, cancelling one and resending an invitation reach people by email: those tools exist only when the workspace's owner or an administrator has turned on "Agents may send envelopes" (whoami's `agents_may_send`); otherwise prepare a draft and give the person its `console_url`, where they review and send it. Signing is never something an agent does: a recipient signs, as a person, in the signing ceremony.
 
 Every write tool takes an `idempotency_key`; send_envelope and cancel_envelope require one. Use a new key for each new action and the same key, with the same arguments, to retry one whose result you did not get: the retry returns the first result and does nothing twice. The same key with different arguments is refused with `idempotency_key_reused`.
 
@@ -70,25 +71,34 @@ TEXT;
 
     public function make(Request $request): Server
     {
-        $credential = $request->attributes->get(AuthenticateServiceCredential::CREDENTIAL_ATTRIBUTE);
+        $principal = $this->app->make(CurrentPrincipal::class);
+        $workspaceId = $principal->workspaceId();
 
-        if (! $credential instanceof ServiceCredential) {
-            throw new LogicException('The MCP server is built only behind the service-credential middleware.');
+        if (! $principal->isAuthenticated() || $workspaceId === null) {
+            throw new LogicException('The MCP server is built only behind the API caller middleware.');
         }
 
-        $principal = new CredentialPrincipal($credential, $this->agentSend->allows($credential->workspace_id));
         $availability = $this->catalog->availability();
-        $report = $availability->evaluate($principal);
+        $caller = CredentialPrincipal::of($principal, $this->agentSend->allows($workspaceId));
+        $report = $availability->evaluate($caller);
 
-        $caller = new RestToolCaller(
-            new InternalAgentApiTransport(
-                router: $this->app->make(Router::class),
-                exceptions: $this->app->make(ExceptionHandler::class),
-                outerRequest: $request,
-                application: $this->app,
-                apiPrefix: '/api/v1',
-                allowedHeaders: [McpTool::IDEMPOTENCY_HEADER],
-            ),
+        $transport = new InternalAgentApiTransport(
+            router: $this->app->make(Router::class),
+            exceptions: $this->app->make(ExceptionHandler::class),
+            outerRequest: $request,
+            application: $this->app,
+            apiPrefix: '/api/v1',
+            allowedHeaders: [McpTool::IDEMPOTENCY_HEADER],
+        );
+        $grant = $principal->agentGrant();
+        $token = $request->bearerToken();
+
+        if ($grant !== null && is_string($token)) {
+            $transport = new GrantedAgentApiTransport($transport, $this->app->make(ToolCallGrant::class), $grant, $token);
+        }
+
+        $tools = new RestToolCaller(
+            $transport,
             $this->app->make(AuditChannel::class),
             // True exactly when this connection is offered send_envelope: the setting is on and the
             // credential holds the scope.
@@ -109,10 +119,10 @@ TEXT;
             $available[] = $name;
             $registry->registerTool(
                 $this->catalog->definition($tool),
-                static function (RequestContext $context) use ($caller, $tool): CallToolResult {
+                static function (RequestContext $context) use ($tools, $tool): CallToolResult {
                     $request = $context->getRequest();
 
-                    return $caller->call($tool, $request instanceof CallToolRequest ? self::arguments($request->arguments) : []);
+                    return $tools->call($tool, $request instanceof CallToolRequest ? self::arguments($request->arguments) : []);
                 },
             );
         }
@@ -121,7 +131,7 @@ TEXT;
 
         return Server::builder()
             ->setServerInfo(name: self::NAME, version: $version, title: self::TITLE)
-            ->setInstructions(self::INSTRUCTIONS."\n\nTools available to this credential: ".($available === [] ? 'none.' : implode(', ', $available).'.'))
+            ->setInstructions(self::INSTRUCTIONS."\n\nTools available to this connection: ".($available === [] ? 'none.' : implode(', ', $available).'.'))
             ->setCapabilities(new ServerCapabilities(
                 tools: true,
                 toolsListChanged: false,
@@ -147,7 +157,7 @@ TEXT;
                 ),
                 $this->catalog,
                 $availability,
-                $principal,
+                $caller,
             ))
             ->build();
     }

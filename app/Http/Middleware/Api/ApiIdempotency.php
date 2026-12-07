@@ -4,12 +4,12 @@ declare(strict_types=1);
 
 namespace App\Http\Middleware\Api;
 
-use App\Domain\Identity\Credentials\ServiceCredential;
+use App\Domain\Identity\Credentials\CurrentPrincipal;
 use App\Domain\Integration\Native\ApiException;
 use App\Domain\Integration\Native\ErrorCode;
+use App\Domain\Integration\Native\IdempotencyOwner;
 use App\Domain\Integration\Native\IdempotencyStore;
 use App\Domain\Integration\Native\Models\IdempotencyKey;
-use App\Http\Middleware\AuthenticateServiceCredential;
 use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -28,9 +28,9 @@ use Throwable;
  * break the first call every integrator writes; making it advisory and ignoring it would be
  * worse, because a client that sends one is entitled to assume it means something.
  *
- * Runs *inside* the credential middleware, because a key is scoped to the credential that
- * presented it: see {@see IdempotencyKey} for why not
- * to the workspace. It runs *inside* {@see ApiErrorBoundary} too, so a refusal raised here
+ * Runs *inside* the authentication middleware, because a key is scoped to the caller that
+ * presented it — a service credential, or an agent's OAuth grant ({@see IdempotencyOwner}):
+ * see {@see IdempotencyKey} for why not to the workspace. It runs *inside* {@see ApiErrorBoundary} too, so a refusal raised here
  * gets the same error envelope as everything else.
  *
  * Only 2xx responses are recorded. {@see IdempotencyStore} explains why replaying a failure
@@ -41,14 +41,17 @@ class ApiIdempotency
     /** The methods a key is honoured on. A GET is already idempotent by definition. */
     public const METHODS = ['POST', 'PATCH', 'PUT', 'DELETE'];
 
-    public function __construct(private readonly IdempotencyStore $store) {}
+    public function __construct(
+        private readonly IdempotencyStore $store,
+        private readonly CurrentPrincipal $principal,
+    ) {}
 
     public function handle(Request $request, Closure $next): Response
     {
         $key = $this->key($request);
-        $credential = $request->attributes->get(AuthenticateServiceCredential::CREDENTIAL_ATTRIBUTE);
+        $owner = $this->owner();
 
-        if ($key === null || ! $credential instanceof ServiceCredential) {
+        if ($key === null || $owner === null) {
             return $next($request);
         }
 
@@ -62,7 +65,7 @@ class ApiIdempotency
             (string) $request->getQueryString(),
         );
 
-        $replay = $this->store->claim($credential, $key, $hash);
+        $replay = $this->store->claim($owner, $key, $hash);
 
         if ($replay !== null) {
             return response($replay->body, $replay->status, [
@@ -77,19 +80,32 @@ class ApiIdempotency
         } catch (Throwable $exception) {
             // The request produced no response at all. Release the claim so the client's
             // retry is a real attempt rather than a permanent 409.
-            $this->store->release($credential, $key);
+            $this->store->release($owner, $key);
 
             throw $exception;
         }
 
         $this->store->complete(
-            $credential,
+            $owner,
             $key,
             $response->getStatusCode(),
             (string) $response->getContent(),
         );
 
         return $response;
+    }
+
+    private function owner(): ?IdempotencyOwner
+    {
+        $grant = $this->principal->agentGrant();
+
+        if ($grant !== null) {
+            return IdempotencyOwner::agent($grant);
+        }
+
+        $credential = $this->principal->credential();
+
+        return $credential === null ? null : IdempotencyOwner::credential($credential);
     }
 
     /**

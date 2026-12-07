@@ -42,6 +42,14 @@ return [
             'driver' => 'session',
             'provider' => 'users',
         ],
+
+        // A person's OAuth access token, presented by an agent they connected (issue #242).
+        // Read only by App\Http\Middleware\AuthenticateApiCaller, which also binds the token
+        // to its workspace and the person's role there; never used to sign in to the console.
+        'api' => [
+            'driver' => 'passport',
+            'provider' => 'users',
+        ],
     ],
 
     /*

@@ -80,15 +80,23 @@ sha256sum -c bwh-esign-<version>.tar.gz.sha256
    provider client incomplete); fix `.env` before bringing the site up. The GitHub deployment
    runs it from `scripts/deploy/verify-candidate.sh` before selecting a release
    ([provider-identity.md](provider-identity.md)).
-5. **Bootstrap the first owner.** There is no default administrator and the first person to
+5. **Optional: OAuth for agents.** To let people connect a chat client to one of their
+   workspaces ([agent-oauth.md](agent-oauth.md)), generate the token signing pair once, into the
+   shared `storage/`, and turn the server on:
+
+   ```bash
+   php artisan passport:keys
+   # then OAUTH_SERVER_ENABLED=true in .env
+   ```
+6. **Bootstrap the first owner.** There is no default administrator and the first person to
    sign in is never promoted automatically — see
    [`docs/operations/bootstrap.md`](bootstrap.md) for the full SSO/standalone walkthrough:
 
    ```bash
    php artisan esign:bootstrap-owner --help
    ```
-6. **Cron** — see below.
-7. **Smoke test** — see below.
+7. **Cron** — see below.
+8. **Smoke test** — see below.
 
 ### What `esign:doctor` cannot detect
 
@@ -138,7 +146,8 @@ The previous three releases are kept.
 What persists across releases:
 
 - `storage/`, shared by every release (`persistent-paths: storage`): uploaded documents
-  (`storage/app/documents`), logs and framework caches.
+  (`storage/app/documents`), the OAuth token signing pair if `passport:keys` made one
+  (`storage/oauth-*.key`), logs and framework caches.
 - `.env`, installed into each candidate from a server-owned file (it is never uploaded).
 - Outside the application directory and so untouched: the seal certificate and key
   (`~/.config/esign/keys`), the delegated-access public key and `.env` backups (`~/.config/e-sign`),

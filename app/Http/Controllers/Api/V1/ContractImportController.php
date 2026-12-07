@@ -40,7 +40,7 @@ class ContractImportController extends ApiController
     public function store(ImportContractDocumentRequest $request): JsonResponse
     {
         $workspace = $request->workspace();
-        $outcome = $this->imports->import($workspace, $request->importInput(), $request->credential());
+        $outcome = $this->imports->import($workspace, $request->importInput(), $request->credential(), $request->person());
 
         return $this->item(
             ImportOutcomeResource::payload($this->catalog, $workspace, $outcome, $request),
@@ -53,7 +53,7 @@ class ContractImportController extends ApiController
     {
         $results = array_map(
             static fn (ManifestLineResult $result): array => ContractImportService::presentLine($result),
-            $this->imports->manifest($request->workspace(), $request->lines(), $request->credential()),
+            $this->imports->manifest($request->workspace(), $request->lines(), $request->credential(), $request->person()),
         );
 
         $summary = ['created' => 0, 'attached' => 0, 'already_imported' => 0, 'error' => 0];

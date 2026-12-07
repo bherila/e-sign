@@ -48,7 +48,7 @@ class McpScopeTest extends TestCase
 
         $this->assertSame(['whoami'], $this->mcpToolNames($credential));
         $this->assertStringContainsString(
-            'Tools available to this credential: whoami.',
+            'Tools available to this connection: whoami.',
             (string) $this->mcpInitialize($credential)->json('result.instructions'),
         );
     }

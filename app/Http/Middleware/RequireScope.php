@@ -14,8 +14,9 @@ use InvalidArgumentException;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
- * Route-level scope enforcement for the authenticated service principal.
- * Alias: `require-scope`.
+ * Route-level scope enforcement for the authenticated principal — a service credential, or an
+ * agent's OAuth grant, whose scopes are already narrowed to what its person's role allows
+ * (App\Domain\Identity\OAuth\AgentScopeCeiling). Alias: `require-scope`.
  *
  *     Route::middleware(['service-credential', 'require-scope:envelopes:read'])->get(...);
  *     Route::middleware(['service-credential', 'require-scope:envelopes:read,envelopes:write'])->patch(...);
@@ -40,7 +41,7 @@ class RequireScope
     {
         $required = $this->required($scopes);
 
-        if (! $this->principal->isServiceCredential()) {
+        if (! $this->principal->isAuthenticated()) {
             return response()->json([
                 'message' => 'No API credential was presented.',
                 'error' => 'invalid_credential',
@@ -80,8 +81,12 @@ class RequireScope
 
     private function forbid(Scope $scope): JsonResponse
     {
+        $message = $this->principal->isAgentGrant()
+            ? "This connection is not granted '{$scope->value}', or your role in this workspace does not allow it."
+            : "This API credential is not granted '{$scope->value}'.";
+
         return response()->json([
-            'message' => "This API credential is not granted '{$scope->value}'.",
+            'message' => $message,
             'error' => 'insufficient_scope',
             'required_scope' => $scope->value,
         ], Response::HTTP_FORBIDDEN, [

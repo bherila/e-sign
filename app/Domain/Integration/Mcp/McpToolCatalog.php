@@ -22,7 +22,6 @@ use Bherila\McpLaravelBridge\Capabilities\WriteSafety;
 use Bherila\McpLaravelBridge\OpenApi\SchemaCatalog;
 use Bherila\McpLaravelBridge\Schema\SchemaTraversal;
 use Mcp\Schema\Tool;
-use Mcp\Schema\ToolAnnotations;
 use stdClass;
 
 /**
@@ -135,25 +134,15 @@ final class McpToolCatalog
         return $this->definitions[$tool->name()] ??= $this->define($tool);
     }
 
+    /**
+     * The bridge's tool, which carries `securitySchemes` (and its `_meta` mirror): the OAuth
+     * scopes a client needs for this tool, `mcp:use` included, so a client connecting with
+     * OAuth (issue #242) can ask for exactly what the tools it will call require.
+     */
     private function define(McpTool $tool): Tool
     {
-        $factory = new OperationToolFactory($this->schemas, connectionScopes: [self::CONNECTION_SCOPE]);
-        $operation = $tool->operation;
-
-        return new Tool(
-            name: $tool->name(),
-            title: $operation->title,
-            inputSchema: $factory->inputSchema($operation),
-            description: $operation->description,
-            annotations: new ToolAnnotations(
-                title: $operation->title,
-                readOnlyHint: $operation->effect->readOnly(),
-                destructiveHint: $operation->effect->readOnly() ? null : $operation->effect->destructive(),
-                idempotentHint: $operation->effect->readOnly() ? null : $operation->isIdempotent(),
-                openWorldHint: $operation->effect->openWorld(),
-            ),
-            outputSchema: $factory->outputSchema($operation),
-        );
+        return (new OperationToolFactory($this->schemas, connectionScopes: [self::CONNECTION_SCOPE]))
+            ->tool($tool->operation);
     }
 
     /**

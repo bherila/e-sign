@@ -54,6 +54,10 @@ php artisan bherila-auth:provider-identity-cutover check
 The check passes while no provider identity cutover is recorded; once one is, it fails when the
 configuration disagrees with it. See `docs/operations/provider-identity.md`.
 
+Optional: to let people connect agents to their workspaces with OAuth, run `php artisan
+passport:keys` once and set `OAUTH_SERVER_ENABLED=true` in `.env`
+(`docs/operations/agent-oauth.md`).
+
 ## 6. Bootstrap the first owner
 
 ```bash
