@@ -17,9 +17,11 @@ use App\Http\Controllers\Api\V1\UnknownEndpointController;
 use App\Http\Controllers\Api\V1\WebhookEndpointController;
 use App\Http\Middleware\Api\ApiErrorBoundary;
 use App\Http\Middleware\Api\ApiIdempotency;
+use App\Http\Middleware\Api\AssignRequestId;
 use App\Http\Middleware\Api\EnsureAgentMaySend;
 use App\Http\Middleware\Api\EnsureMcpEnabled;
 use App\Http\Middleware\Api\EnsureWorkspaceMcpEnabled;
+use App\Http\Middleware\Api\LogAgentRequest;
 use App\Http\Middleware\Api\RequireScopeForField;
 use Bherila\McpLaravelBridge\Http\McpHttpSecurityMiddleware;
 use BWH\Auth\Http\Middleware\ExpectOAuthResource;
@@ -74,7 +76,9 @@ use Illuminate\Support\Facades\Route;
 |    why another tenant's id is a 404 here and never a 403.
 |
 | 4. **What a failure looks like.** `ApiErrorBoundary` is the outermost
-|    middleware, so every error — including the 401 and 403 raised by the shared
+|    middleware but for `AssignRequestId` (the request id, and `X-Request-Id` on
+|    the way out) and `LogAgentRequest` (one line per OAuth caller's request,
+|    outside the boundary so it logs the status the caller got), so every error — including the 401 and 403 raised by the shared
 |    credential middleware — leaves as `{"error": {"code", "message", "details"}}`
 |    with a stable machine code. It is a middleware rather than a change to
 |    bootstrap/app.php's handler because the facade owes different error bodies
@@ -107,6 +111,9 @@ use Illuminate\Support\Facades\Route;
 | (issue #242) bound to this endpoint's own audience. Declared before the native API's group so
 | that its own order of middleware holds rather than that group's:
 |
+|   AssignRequestId            the request id on every line it logs and in `X-Request-Id`,
+|                              first so every answer carries it; a tool's in-process REST
+|                              request keeps it
 |   EnsureMcpEnabled           the kill switch, first, so a switched-off endpoint is a 404 like
 |                              any address that does not exist
 |   McpHttpSecurityMiddleware  the bridge's HTTP edge: exact Host, allow-listed browser Origin,
@@ -132,6 +139,7 @@ Route::prefix('v1')
     ->group(function (): void {
         Route::match(['GET', 'POST', 'DELETE'], '/mcp', McpController::class)
             ->middleware([
+                AssignRequestId::class,
                 EnsureMcpEnabled::class,
                 McpHttpSecurityMiddleware::class,
                 ApiErrorBoundary::class,
@@ -148,7 +156,7 @@ Route::prefix('v1')
 
 Route::prefix('v1')
     ->name('api.v1.')
-    ->middleware([ApiErrorBoundary::class])
+    ->middleware([AssignRequestId::class, LogAgentRequest::class, ApiErrorBoundary::class])
     ->group(function (): void {
 
         /*

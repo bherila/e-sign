@@ -25,6 +25,9 @@ final readonly class AgentGrant
      * @param  list<Scope>  $scopes  The token's scopes that the role also allows ({@see AgentScopeCeiling}).
      * @param  bool  $maySend  Whether the person's agent permissions let their agents send, cancel and
      *                         resend invitations (App\Domain\Identity\Agents\MemberAgentPermissions).
+     * @param  string|null  $connectionId  The public id of the {@see AgentConnection} for this person, client and
+     *                                     workspace, for log lines; null for a token issued before that
+     *                                     record existed. Never read to authorize anything.
      */
     public function __construct(
         public User $person,
@@ -36,6 +39,7 @@ final readonly class AgentGrant
         public string $resource,
         public array $scopes,
         public bool $maySend,
+        public ?string $connectionId = null,
     ) {}
 
     public function hasScope(Scope $scope): bool
@@ -57,6 +61,31 @@ final readonly class AgentGrant
             (string) $this->workspace->getKey(),
             $this->clientId,
         ]));
+    }
+
+    /**
+     * How a log line names this grant: identifiers only, never the person's name or email
+     * address and never the token.
+     *
+     * - `person_ref`: the person, as an opaque keyed reference ({@see LogPseudonym::person()}).
+     * - `connection_id`: the connection (this person, this client, this workspace), the public id
+     *   the Connected agents page and the `identity.agent_connection_disconnected` audit event use.
+     *   It survives every refresh, so it is the grant's family: every token the connection was
+     *   ever issued carries it.
+     * - `token_ref`: the one access token used ({@see LogPseudonym::token()}), which changes on
+     *   every refresh, so a call made with a token issued before a disconnect can be told from one
+     *   made after a fresh consent.
+     *
+     * @return array{oauth_client_id: string, person_ref: string, connection_id: string|null, token_ref: string}
+     */
+    public function logContext(): array
+    {
+        return [
+            'oauth_client_id' => $this->clientId,
+            'person_ref' => LogPseudonym::person((int) $this->person->getKey()),
+            'connection_id' => $this->connectionId,
+            'token_ref' => LogPseudonym::token($this->tokenId),
+        ];
     }
 
     /**

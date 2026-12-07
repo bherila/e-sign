@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\Integration\Mcp;
 
 use App\Domain\Identity\Credentials\CurrentPrincipal;
+use App\Domain\Identity\OAuth\AgentGrant;
 use LogicException;
 
 /**
@@ -16,7 +17,9 @@ use LogicException;
  *   prefix (`esk_…`), which docs/operations/service-credentials.md already calls safe to log.
  * - An agent holding a person's **OAuth** token spends that **person's** allowance, shared by every
  *   client they have connected, so connecting a second client buys a runaway agent nothing. It is
- *   named in logs by the OAuth client's id. Never by the person's name or email address.
+ *   named in logs by the OAuth client's id, an opaque reference to the person, the connection's
+ *   public id and an opaque reference to the access token ({@see AgentGrant::logContext()}).
+ *   Never by the person's name or email address, and never by the token.
  */
 final readonly class McpCaller
 {
@@ -26,13 +29,14 @@ final readonly class McpCaller
 
     /**
      * @param  self::SERVICE_CREDENTIAL|self::OAUTH  $kind
+     * @param  array{oauth_client_id: string, person_ref: string, connection_id: string|null, token_ref: string}|null  $grant
      */
     private function __construct(
         public string $kind,
         public string $allowance,
         public int $workspaceId,
         public ?string $credentialPrefix,
-        public ?string $oauthClientId,
+        private ?array $grant,
     ) {}
 
     public static function of(CurrentPrincipal $principal): self
@@ -45,7 +49,7 @@ final readonly class McpCaller
                 'person:'.$grant->person->getKey(),
                 (int) $grant->workspace->getKey(),
                 null,
-                $grant->clientId,
+                $grant->logContext(),
             );
         }
 
@@ -73,7 +77,7 @@ final readonly class McpCaller
     /**
      * How a log line names this caller. Identifiers only.
      *
-     * @return array{caller_kind: string, workspace_id: int, credential_prefix?: string, oauth_client_id?: string}
+     * @return array<string, string|int|null>
      */
     public function logContext(): array
     {
@@ -81,7 +85,7 @@ final readonly class McpCaller
             'caller_kind' => $this->kind,
             'workspace_id' => $this->workspaceId,
             ...($this->credentialPrefix !== null ? ['credential_prefix' => $this->credentialPrefix] : []),
-            ...($this->oauthClientId !== null ? ['oauth_client_id' => $this->oauthClientId] : []),
+            ...($this->grant ?? []),
         ];
     }
 }

@@ -10,6 +10,8 @@ use App\Domain\Integration\Native\ErrorCode;
 use App\Domain\Integration\Native\IdempotencyOwner;
 use App\Domain\Integration\Native\IdempotencyStore;
 use App\Domain\Integration\Native\Models\IdempotencyKey;
+use App\Domain\Integration\Observability\IdempotencyOutcome;
+use App\Domain\Integration\Observability\RequestCorrelation;
 use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -43,23 +45,44 @@ use Throwable;
  *
  * Only 2xx responses are recorded. {@see IdempotencyStore} explains why replaying a failure
  * would be worse than re-running it.
+ *
+ * What it did with each write is reported for the log lines ({@see IdempotencyOutcome}): on the
+ * request's attributes under {@see self::OUTCOME_ATTRIBUTE}, for that request's own line, and on
+ * {@see RequestCorrelation}, for the line of the MCP tool call that made it. Never the key.
  */
 class ApiIdempotency
 {
     /** The methods a key is honoured on. A GET is already idempotent by definition. */
     public const METHODS = ['POST', 'PATCH', 'PUT', 'DELETE'];
 
+    /** The request attribute holding this request's {@see IdempotencyOutcome}. */
+    public const OUTCOME_ATTRIBUTE = 'idempotency_outcome';
+
     public function __construct(
         private readonly IdempotencyStore $store,
         private readonly CurrentPrincipal $principal,
+        private readonly RequestCorrelation $correlation,
     ) {}
 
     public function handle(Request $request, Closure $next): Response
     {
-        $key = $this->key($request);
+        if (! in_array($request->getMethod(), self::METHODS, true)) {
+            return $next($request);
+        }
+
+        try {
+            $key = $this->key($request);
+        } catch (ApiException $exception) {
+            $this->record($request, IdempotencyOutcome::Refused);
+
+            throw $exception;
+        }
+
         $owner = $this->owner();
 
         if ($key === null || $owner === null) {
+            $this->record($request, IdempotencyOutcome::None);
+
             return $next($request);
         }
 
@@ -73,15 +96,25 @@ class ApiIdempotency
             (string) $request->getQueryString(),
         );
 
-        $replay = $this->store->claim($owner, $key, $hash);
+        try {
+            $replay = $this->store->claim($owner, $key, $hash);
+        } catch (ApiException $exception) {
+            $this->record($request, IdempotencyOutcome::Refused);
+
+            throw $exception;
+        }
 
         if ($replay !== null) {
+            $this->record($request, IdempotencyOutcome::Replayed);
+
             return response($replay->body, $replay->status, [
                 'Content-Type' => 'application/json',
                 // So a client can tell a replay from a fresh result without diffing bodies.
                 ApiErrorBoundary::REPLAY_HEADER => 'true',
             ]);
         }
+
+        $this->record($request, IdempotencyOutcome::First);
 
         try {
             $response = $next($request);
@@ -103,6 +136,12 @@ class ApiIdempotency
         return $response;
     }
 
+    private function record(Request $request, IdempotencyOutcome $outcome): void
+    {
+        $request->attributes->set(self::OUTCOME_ATTRIBUTE, $outcome);
+        $this->correlation->recordIdempotency($outcome);
+    }
+
     private function owner(): ?IdempotencyOwner
     {
         $grant = $this->principal->agentGrant();
@@ -121,10 +160,6 @@ class ApiIdempotency
      */
     private function key(Request $request): ?string
     {
-        if (! in_array($request->getMethod(), self::METHODS, true)) {
-            return null;
-        }
-
         $key = trim((string) $request->header(IdempotencyStore::HEADER, ''));
 
         if ($key === '') {
