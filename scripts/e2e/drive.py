@@ -391,10 +391,11 @@ def oauth(args) -> None:
         }, {**mcp_headers, **bearer})
         return status, (body or {}).get("result") or {}, payload
 
-    # 8. Reads: the workspace's contracts (none yet; the call itself is the point).
+    # 8. Reads: the workspace's contracts, which include the agreement signed above.
     status, result, payload = tool("list_contracts", {})
-    if status != 200 or result.get("isError") or "contracts" not in (result.get("structuredContent") or {}):
-        fail(f"list_contracts answered {status}", payload)
+    contracts = (result.get("structuredContent") or {}).get("data")
+    if status != 200 or result.get("isError") or not isinstance(contracts, list) or not contracts:
+        fail(f"list_contracts answered {status} without the signed agreement's contract", payload)
 
     # 9. The person publishes a template in the console, as they would before asking an agent.
     with open(args.template_pdf, "rb") as handle:
