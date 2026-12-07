@@ -16,7 +16,15 @@
  *    lie.
  * 2. **`reviewed` only ever comes from the server.** It is refreshed by a successful save and
  *    by nothing else. Recomputing it on the client would satisfy the staleness check and
- *    defeat its entire purpose.
+ *    defeat its entire purpose. A save the server refuses as a stale review (the agreement
+ *    changed since the page loaded) leaves it untouched and marks the page `stale`: the page
+ *    must reload and show the current terms, never adopt a review of terms it has not shown.
+ *
+ * And one about saves racing edits. Inputs stay editable while a save is in flight, so a field
+ * can be changed again before the server acknowledges the value that was sent. Every edit
+ * bumps that field's `generations` counter, the save records the generation it sent, and an
+ * acknowledgement clears a field's dirty mark only if its generation has not moved since. An
+ * acknowledgement of `1000` must not mark a field now showing `10000` as saved.
  */
 
 import type { FieldValue, ReviewedState } from "./types";
@@ -28,16 +36,26 @@ export interface FieldEntryState {
   ownFieldIds: readonly string[];
   /** Own fields edited since the last successful save, in the order they were first edited. */
   dirty: readonly string[];
+  /** Per field, how many edits it has had on this page. Only ever increases. */
+  generations: Readonly<Record<string, number>>;
+  /** The generation of each field the in-flight save sent; `null` when nothing is in flight. */
+  inFlight: Readonly<Record<string, number>> | null;
   saving: boolean;
   error: string | null;
+  /**
+   * The server refused a save because the agreement changed after this page loaded. Nothing
+   * on the page may be saved or signed until it is reloaded and the current terms are shown.
+   */
+  stale: boolean;
   reviewed: ReviewedState;
 }
 
 export type FieldEntryAction =
   | { type: "set"; fieldId: string; value: FieldValue }
-  | { type: "save_started" }
+  | { type: "save_started"; generations: Readonly<Record<string, number>> }
   | { type: "save_succeeded"; fieldIds: readonly string[]; reviewed: ReviewedState }
   | { type: "save_failed"; message: string }
+  | { type: "save_stale"; message: string }
   | { type: "dismiss_error" };
 
 export function initialFieldEntryState(
@@ -49,8 +67,11 @@ export function initialFieldEntryState(
     values: { ...values },
     ownFieldIds: [...ownFieldIds],
     dirty: [],
+    generations: {},
+    inFlight: null,
     saving: false,
     error: null,
+    stale: false,
     reviewed,
   };
 }
@@ -83,25 +104,36 @@ export function fieldEntryReducer(
         dirty: state.dirty.includes(action.fieldId)
           ? state.dirty
           : [...state.dirty, action.fieldId],
+        generations: {
+          ...state.generations,
+          [action.fieldId]: (state.generations[action.fieldId] ?? 0) + 1,
+        },
         // An edit invalidates the last failure: the signer has done something about it.
         error: null,
       };
     }
 
     case "save_started":
-      return { ...state, saving: true, error: null };
+      return { ...state, saving: true, error: null, inFlight: { ...action.generations } };
 
     case "save_succeeded": {
-      // Only the fields the server confirms are cleared. An edit made *while* the request was
-      // in flight is still unsaved, and dropping it from `dirty` here is exactly how a page
+      // Only fields the server confirms, *and* that have not been edited since they were sent,
+      // are cleared. An edit made while the request was in flight — to another field or to the
+      // same one — is still unsaved, and dropping it from `dirty` here is exactly how a page
       // comes to believe it has persisted something it has not.
-      const saved = new Set(action.fieldIds);
+      const confirmed = new Set(action.fieldIds);
+      const sent = state.inFlight ?? {};
+      const saved = (fieldId: string): boolean =>
+        confirmed.has(fieldId) &&
+        sent[fieldId] !== undefined &&
+        sent[fieldId] === (state.generations[fieldId] ?? 0);
 
       return {
         ...state,
         saving: false,
+        inFlight: null,
         error: null,
-        dirty: state.dirty.filter((fieldId) => !saved.has(fieldId)),
+        dirty: state.dirty.filter((fieldId) => !saved(fieldId)),
         reviewed: action.reviewed,
       };
     }
@@ -109,7 +141,12 @@ export function fieldEntryReducer(
     case "save_failed":
       // `dirty` is untouched: the values are still only in the browser, and the next save has
       // to send them again.
-      return { ...state, saving: false, error: action.message };
+      return { ...state, saving: false, inFlight: null, error: action.message };
+
+    case "save_stale":
+      // Nothing was written and no review came back. `reviewed` stays what the page displayed,
+      // and `stale` holds the page closed until it is reloaded with the current terms.
+      return { ...state, saving: false, inFlight: null, error: action.message, stale: true };
 
     case "dismiss_error":
       return { ...state, error: null };
@@ -152,7 +189,12 @@ export function readyToSign(
   state: FieldEntryState,
   requiredFieldIds: readonly string[],
 ): boolean {
-  return state.dirty.length === 0 && missingFieldIds(state, requiredFieldIds).length === 0;
+  return (
+    !state.stale &&
+    !state.saving &&
+    state.dirty.length === 0 &&
+    missingFieldIds(state, requiredFieldIds).length === 0
+  );
 }
 
 /**
@@ -169,4 +211,27 @@ export function pendingValues(state: FieldEntryState): Record<string, FieldValue
   }
 
   return pending;
+}
+
+/**
+ * Everything one save sends, captured from one state: the changed values, the generation of
+ * each, and the review the page is displaying.
+ *
+ * Taken together so the generations recorded by `save_started` describe exactly the values in
+ * the request, and the review is the one the request quotes back to the server.
+ */
+export interface PendingSave {
+  values: Record<string, FieldValue>;
+  generations: Record<string, number>;
+  reviewed: ReviewedState;
+}
+
+export function pendingSave(state: FieldEntryState): PendingSave {
+  const generations: Record<string, number> = {};
+
+  for (const fieldId of state.dirty) {
+    generations[fieldId] = state.generations[fieldId] ?? 0;
+  }
+
+  return { values: pendingValues(state), generations, reviewed: state.reviewed };
 }

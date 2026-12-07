@@ -75,4 +75,54 @@ trait InteractsWithSigningSession
             ->withCredentials()
             ->withUnencryptedCookies([SigningCookie::NAME => $cookie]);
     }
+
+    /**
+     * The payload the signing page renders, exactly as the browser receives it.
+     *
+     * @return array<string, mixed>
+     */
+    protected function signingPagePayload(GuestSigningScenario $scenario, string $cookie): array
+    {
+        $page = $this->asSigner($cookie)->get(GuestSigningScenario::sessionUrl($scenario->envelope));
+        $page->assertOk();
+
+        $matched = preg_match('/data-signing="(.*?)"/s', (string) $page->getContent(), $matches);
+
+        Assert::assertSame(1, $matched, 'The signing page carried no payload attribute.');
+
+        /** @var array<string, mixed> $decoded */
+        $decoded = json_decode(html_entity_decode($matches[1], ENT_QUOTES), true, 512, JSON_THROW_ON_ERROR);
+
+        return $decoded;
+    }
+
+    /**
+     * The review the signing page displayed, as a values save quotes it back.
+     *
+     * Read from the rendered page rather than computed, for the same reason the page does
+     * not compute it: a review is a statement about what was shown.
+     *
+     * @return array{reviewed_material_sha256: string, reviewed_envelope_version: int}
+     */
+    protected function displayedReview(GuestSigningScenario $scenario, string $cookie): array
+    {
+        /** @var array{material_values_sha256: string, envelope_version: int} $reviewed */
+        $reviewed = $this->signingPagePayload($scenario, $cookie)['reviewed'];
+
+        return self::reviewFrom($reviewed);
+    }
+
+    /**
+     * A save's request fields from a `reviewed` object (the page's or a previous save's).
+     *
+     * @param  array{material_values_sha256: string, envelope_version: int}  $reviewed
+     * @return array{reviewed_material_sha256: string, reviewed_envelope_version: int}
+     */
+    protected static function reviewFrom(array $reviewed): array
+    {
+        return [
+            'reviewed_material_sha256' => (string) $reviewed['material_values_sha256'],
+            'reviewed_envelope_version' => (int) $reviewed['envelope_version'],
+        ];
+    }
 }
