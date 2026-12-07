@@ -8,6 +8,8 @@ use App\Domain\Contracts\Lifecycle\ContractChangeRefused;
 use App\Domain\Contracts\Lifecycle\EnvelopeContractLinks;
 use App\Domain\Contracts\Lifecycle\EnvelopeLinkRequest;
 use App\Domain\Contracts\Lifecycle\InvalidContractChange;
+use App\Domain\Delivery\Events\Exceptions\InvitationResendRefused;
+use App\Domain\Delivery\Events\InvitationResender;
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditRecorder;
 use App\Domain\Identity\Credentials\ServiceCredential;
@@ -66,6 +68,7 @@ final readonly class EnvelopeService
         private EnvelopeStateMachine $machine,
         private AuditRecorder $audit,
         private EnvelopeContractLinks $links,
+        private InvitationResender $resender,
     ) {}
 
     /**
@@ -196,6 +199,8 @@ final readonly class EnvelopeService
      *                                               `restates`, `effective_date`. Null clears it.
      * @param  bool  $contractSpecified  Whether the request said anything about the contract; when
      *                                   false, `$contract` is ignored and the link is left alone.
+     * @param  string|null  $title  A new title; null leaves it alone. Drafts only, like the rest
+     *                              ({@see EnvelopeStateMachine::retitle()}).
      *
      * @throws ApiException|IllegalTransition|ContractChangeRefused|InvalidContractChange
      */
@@ -207,6 +212,7 @@ final readonly class EnvelopeService
         ?User $person = null,
         ?array $contract = null,
         bool $contractSpecified = false,
+        ?string $title = null,
     ): Envelope {
         if ($envelope->state !== EnvelopeState::Draft) {
             throw IllegalTransition::envelope('update', $envelope->state);
@@ -214,8 +220,9 @@ final readonly class EnvelopeService
 
         $link = $contract === null ? null : EnvelopeLinkRequest::fromInput($contract);
 
-        return DB::transaction(function () use ($envelope, $values, $recipients, $credential, $person, $link, $contractSpecified): Envelope {
+        return DB::transaction(function () use ($envelope, $values, $recipients, $credential, $person, $link, $contractSpecified, $title): Envelope {
             $changed = $this->correctRecipients($envelope, $recipients);
+            $retitled = $title !== null && $this->machine->retitle($envelope, $title);
 
             if ($values !== []) {
                 $this->machine->setSenderValues($envelope, $values);
@@ -228,7 +235,7 @@ final readonly class EnvelopeService
                 $this->links->unlink($envelope, $this->actor($credential, $person));
             }
 
-            if ($changed !== [] || $values !== []) {
+            if ($changed !== [] || $values !== [] || $retitled) {
                 $this->audit->record(
                     $this->actor($credential, $person),
                     'integration.native.envelope_updated',
@@ -237,7 +244,7 @@ final readonly class EnvelopeService
                         'envelope' => $envelope->public_id,
                         'prefilled_fields' => array_keys($values),
                         'recipients_corrected' => $changed,
-                    ],
+                    ] + ($retitled ? ['title' => $title] : []),
                 );
             }
 
@@ -289,21 +296,65 @@ final readonly class EnvelopeService
     }
 
     /**
+     * Send, through the state machine. With a credential — the native API — the send is also
+     * audited with the credential as the actor, as creation and correction are; the sender's
+     * pages and the facade keep their own trails.
+     *
      * @throws SendPreconditionsFailed|IllegalTransition
      */
-    public function send(Envelope $envelope): Envelope
+    public function send(Envelope $envelope, ?ServiceCredential $credential = null): Envelope
     {
         $this->machine->send($envelope);
+
+        if ($credential !== null) {
+            $this->audit->record($this->actor($credential), 'integration.native.envelope_sent', $envelope, [
+                'envelope' => $envelope->public_id,
+            ]);
+        }
 
         return $this->reload($envelope);
     }
 
     /**
+     * Cancel, through the state machine; audited like {@see send()}.
+     *
      * @throws IllegalTransition
      */
-    public function cancel(Envelope $envelope, ?string $reason): Envelope
+    public function cancel(Envelope $envelope, ?string $reason, ?ServiceCredential $credential = null): Envelope
     {
         $this->machine->cancel($envelope, $reason);
+
+        if ($credential !== null) {
+            $this->audit->record($this->actor($credential), 'integration.native.envelope_cancelled', $envelope, [
+                'envelope' => $envelope->public_id,
+                'reason' => $reason,
+            ]);
+        }
+
+        return $this->reload($envelope);
+    }
+
+    /**
+     * "Resend invitation" for one recipient, exactly as the sender's button and the facade's
+     * resend do it ({@see InvitationResender}): a fresh signing link, the previous one revoked, a
+     * new invitation message, and the same refusals — the agreement is not out for signature,
+     * this recipient is not the one being waited on, or the cooldown since their last message has
+     * not passed. Nothing in the signing state machine moves.
+     *
+     * The recipient is looked up inside the envelope, which was itself looked up inside the
+     * workspace, so another envelope's recipient is a 404 like any other id.
+     *
+     * @throws ApiException|InvitationResendRefused
+     */
+    public function resendInvitation(Envelope $envelope, string $recipientPublicId, ServiceCredential $credential): Envelope
+    {
+        $recipient = $envelope->recipients()->where('public_id', $recipientPublicId)->first();
+
+        if (! $recipient instanceof EnvelopeRecipient) {
+            throw ApiException::notFound('recipient');
+        }
+
+        $this->resender->resend($recipient, $this->actor($credential));
 
         return $this->reload($envelope);
     }

@@ -421,6 +421,39 @@ final readonly class EnvelopeStateMachine
     }
 
     /**
+     * Rename a draft (`update`, drafts only).
+     *
+     * The title is what invitations and the completion report call the agreement, not part of
+     * what anyone assents to, and it is not a snapshot column; but once an invitation has gone
+     * out it names the agreement in someone's inbox, so it is corrected only while the envelope
+     * is a draft. The state check is made under the envelope lock, so a rename racing a send
+     * lands before it or is refused after it.
+     *
+     * @return bool Whether the title changed.
+     *
+     * @throws IllegalTransition|StaleEnvelope
+     */
+    public function retitle(Envelope $envelope, string $title, ?int $expectedVersion = null): bool
+    {
+        return $this->withLockedEnvelope(
+            $envelope,
+            $expectedVersion,
+            function (Envelope $locked) use ($envelope, $title): bool {
+                $this->assertLegal('update', $locked);
+
+                if ($locked->title === $title) {
+                    return false;
+                }
+
+                $this->commitEnvelope($locked, ['title' => $title]);
+                $this->syncBack($envelope, $locked);
+
+                return true;
+            },
+        );
+    }
+
+    /**
      * Correct the name or address of one recipient after send, before they have acted.
      *
      * The draft path above is `update`; this is the narrower one for an agreement that is

@@ -40,8 +40,10 @@ Two rules, both deliberate:
   `--scope=compat:firma-v1 --scope=envelopes:read --scope=envelopes:write`. `mcp:use` is the
   same kind of ticket for the MCP endpoint: each tool still needs its route's scope, so a
   read-only agent looks like `--scope=mcp:use --scope=envelopes:read --scope=templates:read
-  --scope=contracts:read`. The endpoint can be switched off for every credential at once with
-  `ESIGN_MCP_ENABLED=false`.
+  --scope=contracts:read`. An agent with `envelopes:write` prepares drafts; it also sends,
+  cancels and resends invitations only once the workspace's owner or an administrator turns on
+  **Agents may send envelopes** ([workspace-settings.md](workspace-settings.md)). The endpoint can
+  be switched off for every credential at once with `ESIGN_MCP_ENABLED=false`.
 
 An unknown scope is rejected at issue time and the whole command fails; it is never silently
 dropped. `App\Domain\Identity\Credentials\Scope` is the authority.

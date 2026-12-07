@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Domain\Identity\Audit\AuditChannel;
 use App\Domain\Identity\Auth\EsignLocalCredentialPolicy;
 use App\Domain\Identity\Auth\EsignUserPolicy;
 use App\Domain\Identity\Auth\IdentityBindingResolver;
@@ -42,6 +43,10 @@ class AppServiceProvider extends ServiceProvider
         // long-lived worker can never serve one caller's request with the credential bound
         // by the previous one.
         $this->app->scoped(CurrentPrincipal::class);
+
+        // The front door an audited action came through (`via: mcp`), set around one in-process
+        // call and never from a client. Scoped for the same reason as the principal.
+        $this->app->scoped(AuditChannel::class);
 
         // Caches each workspace's resolved brand for one request or job, so a page that names the
         // brand in its header, footer and title reads the row once.

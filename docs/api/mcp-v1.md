@@ -1,11 +1,12 @@
 # The MCP endpoint (`/api/v1/mcp`)
 
 An [MCP](https://modelcontextprotocol.io) server over the native API, so an agent can read a
-workspace's envelopes, templates and contracts with the same service credential an
-integration uses. Every tool is one `GET` of [the native API](native-v1.md), run in-process
-with the caller's own credential; nothing here can see or do anything that REST call cannot.
+workspace's envelopes, templates and contracts, prepare drafts, and record contract changes
+with the same service credential an integration uses. Every tool is one call of
+[the native API](native-v1.md), run in-process with the caller's own credential; nothing here can
+see or do anything that REST call cannot.
 
-Implements issue #240, part 1 of #239. Read-only: write tools come with #241.
+Implements issues #240 (reads) and #241 (writes), parts 1 and 2 of #239.
 
 | | |
 |---|---|
@@ -27,10 +28,14 @@ Implements issue #240, part 1 of #239. Read-only: write tools come with #241.
   tenancy, validation, and the response are the route's. A tool's output schema *is* the REST
   response schema from [`resources/api/openapi-v1.json`](../../resources/api/openapi-v1.json),
   and every result is checked against it before it is sent.
-- **Read-only.** Every tool carries `readOnlyHint: true`. Nothing sends, signs, cancels or
-  changes anything; `whoami` reports `agents_may_send: false`.
-- **No bytes.** Documents are never returned through MCP. `get_envelope_download_links` returns
-  short-lived signed links instead.
+- **A person decides what reaches people.** An agent can prepare drafts and record contract
+  changes with the scopes for them. Sending, cancelling and resending an invitation email people,
+  so those tools are offered only when the workspace allows it ([Sending](#sending)).
+- **Nobody signs but a person.** No tool signs or accepts anything: a recipient signs, as a
+  person, in the signing ceremony.
+- **Retries do nothing twice.** Every write takes an `idempotency_key` ([Writing](#writing)).
+- **No bytes.** Documents never pass through MCP. `get_envelope_download_links` returns
+  short-lived signed links, and a PDF to import is PUT to a signed upload URL.
 
 ---
 
@@ -47,9 +52,10 @@ php artisan esign:credential:issue --workspace=<slug> --label="Agent (read-only)
   --scope=mcp:use --scope=envelopes:read --scope=templates:read --scope=contracts:read
 ```
 
-The secret is printed once ([docs/operations/service-credentials.md](../operations/service-credentials.md)).
-Grant only what the agent needs: a credential without `contracts:read` never sees the contract
-tools.
+An agent that also prepares drafts and keeps contracts up to date adds `envelopes:write` and
+`contracts:write`. The secret is printed once
+([docs/operations/service-credentials.md](../operations/service-credentials.md)). Grant only what
+the agent needs: a credential without `contracts:read` never sees the contract tools.
 
 ### 2. The client
 
@@ -82,7 +88,8 @@ There is no OAuth: the service credential is the only way in.
 and the names of the tools this credential may use. `serverInfo.version` is `1.0.0+` a
 fingerprint of every tool definition, so it changes exactly when a release changes a tool; a
 client that caches the tool list per version picks up the change. `tools/list` returns only the
-tools whose scopes the credential holds.
+tools whose scopes the credential holds, less the send tools while the workspace does not let
+agents send.
 
 ---
 
@@ -124,9 +131,11 @@ error body, unchanged:
 ```
 
 Act on `error.code`, exactly as an integration would: `not_found`, `insufficient_scope`,
-`not_completed`, `unsupported`, `validation_failed`, `invalid_cursor`. A tool the credential lacks
-the scope for is not listed; called by name anyway, it answers `insufficient_scope` with
-`details.required_scope`, as the REST route would.
+`not_completed`, `unsupported`, `validation_failed`, `invalid_cursor`, `illegal_transition`,
+`send_preconditions_failed`, `idempotency_key_reused`, `idempotency_key_in_flight`. A tool the
+credential lacks the scope for is not listed; called by name anyway, it answers
+`insufficient_scope` with `details.required_scope`, as the REST route would. A send tool the
+workspace has not allowed answers `agent_send_disabled`, the one code that exists only here.
 
 **A request that is not a valid call** is a JSON-RPC error: an unknown tool name, or arguments
 that do not match the tool's input schema (an extra property, an id that is not a ULID) are
@@ -137,6 +146,61 @@ no or a bad credential, `403 insufficient_scope` (`details.required_scope: "mcp:
 credential without `mcp:use`, and `404 not_found` when the endpoint is switched off. A refused
 `Origin` or `Host`, an oversized body and a batch are answered by the HTTP edge, in front of the
 REST error boundary, with a plain `{"message": ...}` or a JSON-RPC error.
+
+---
+
+## Writing
+
+Write tools are one `POST` or `PATCH` each, with the arguments as the JSON body (path ids
+excepted) and the result the REST response, checked against its schema like any other.
+
+**`idempotency_key`.** Every write takes one; `send_envelope` and `cancel_envelope` require it.
+It is the REST `Idempotency-Key` header and uses the same store (`api_idempotency_keys`, kept 24
+hours, per credential). Use a new key for each new action and the same key, with the same
+arguments, to retry one whose result you did not get: the retry returns the first result and does
+nothing again. The same key with different arguments, on any tool, is `idempotency_key_reused`;
+a retry while the first is still running is `idempotency_key_in_flight`. The body is sent with its
+keys sorted, so the same arguments in another order are the same request.
+
+**Drafts.** `create_draft_from_template` copies a published template version; `get_template`
+lists each version's roles (`recipients`) and the fields only the sender can fill
+(`sender_fields`). The draft comes back with `console_url`, where a person in the workspace
+reviews it and sends it. `contract` sends the agreement against an existing contract (an
+amendment, renewal, termination or notice of it) and needs `contracts:write` too; when the
+envelope completes it lands on that contract, as on REST.
+
+**Documents.** No PDF passes through MCP. `request_upload_url` returns a `document_id` and a
+signed `upload_url`; the PDF is PUT there directly (raw bytes, no `Authorization`), and the
+`document_id` is named once, within 24 hours, in `import_agreement` or as the letter of
+`record_contract_notice`.
+
+**Audit.** A write is recorded as the REST call records it, with the service credential as the
+actor, and every audit row written while an MCP tool runs carries `via: "mcp"` in its payload.
+Rows written by REST calls are unchanged.
+
+---
+
+## Sending
+
+`send_envelope`, `cancel_envelope` and `resend_invitation` email people. They are offered only
+while the workspace's **Agents may send envelopes** setting is on, and the credential holds
+`envelopes:write`:
+
+- The setting is off for every workspace until an owner or administrator turns it on, under
+  Settings in the workspace. Each change is audited (`identity.workspace_agent_send_changed`, with
+  the value before and after and who changed it).
+- While it is off, the three tools are not in `tools/list` and a call by name is refused with
+  `agent_send_disabled`. Drafts, and every other write, are unaffected: an agent prepares the
+  draft and a person sends it from `console_url`.
+- `whoami` reports `agents_may_send`: true exactly when `send_envelope` is offered to this
+  connection.
+- It is read on every request; a client sees a change on its next call. There is no
+  `notifications/tools/list_changed`, because the server keeps no session to send it on.
+- It governs MCP only. A service credential calling the REST API sends as it always has: that is
+  an integration a person wrote and configured.
+
+`resend_invitation` keeps the console's limits: only a recipient being waited on, and not within
+`esign.signing.resend_cooldown_minutes` of their last invitation or reminder.
 
 ---
 
@@ -182,33 +246,44 @@ is checked against the router. To update it after changing a tool:
 UPDATE_MCP_CATALOG=1 php artisan test --filter=McpCatalogDocumentTest
 ```
 
-Every tool is `readOnlyHint: true` and `openWorldHint: false`. The full input and output JSON
-Schemas are what `tools/list` returns.
+Reads are `readOnlyHint: true`. A write says whether it is destructive and whether it reaches
+people (`openWorldHint`); only the send tools do. `idempotentHint` is true where a repeat with
+the same arguments does nothing more even without a key. The full input and output JSON Schemas
+are what `tools/list` returns.
 
 <!-- mcp-tool-catalog:start (generated; edit app/Domain/Integration/Mcp/McpToolCatalog.php, then run the test with UPDATE_MCP_CATALOG=1) -->
 
-| Tool | Scope | Calls |
-|---|---|---|
-| [`whoami`](#whoami) | `mcp:use` | `GET /api/v1/me` |
-| [`list_envelopes`](#list_envelopes) | `envelopes:read` | `GET /api/v1/envelopes` |
-| [`get_envelope`](#get_envelope) | `envelopes:read` | `GET /api/v1/envelopes/{envelope}`<br>`GET /api/v1/envelopes/{envelope}/values` |
-| [`get_envelope_events`](#get_envelope_events) | `envelopes:read` | `GET /api/v1/envelopes/{envelope}/events` |
-| [`get_envelope_download_links`](#get_envelope_download_links) | `envelopes:read` | `GET /api/v1/envelopes/{envelope}/download-links` |
-| [`list_templates`](#list_templates) | `templates:read` | `GET /api/v1/templates` |
-| [`get_template`](#get_template) | `templates:read` | `GET /api/v1/templates/{template}` |
-| [`list_contracts`](#list_contracts) | `contracts:read` | `GET /api/v1/contracts` |
-| [`get_contract`](#get_contract) | `contracts:read` | `GET /api/v1/contracts/{contract}` |
-| [`get_contract_history`](#get_contract_history) | `contracts:read` | `GET /api/v1/contracts/{contract}/history` |
+| Tool | Scope | Kind | Calls |
+|---|---|---|---|
+| [`whoami`](#whoami) | `mcp:use` | read | `GET /api/v1/me` |
+| [`list_envelopes`](#list_envelopes) | `envelopes:read` | read | `GET /api/v1/envelopes` |
+| [`get_envelope`](#get_envelope) | `envelopes:read` | read | `GET /api/v1/envelopes/{envelope}`<br>`GET /api/v1/envelopes/{envelope}/values` |
+| [`get_envelope_events`](#get_envelope_events) | `envelopes:read` | read | `GET /api/v1/envelopes/{envelope}/events` |
+| [`get_envelope_download_links`](#get_envelope_download_links) | `envelopes:read` | read | `GET /api/v1/envelopes/{envelope}/download-links` |
+| [`list_templates`](#list_templates) | `templates:read` | read | `GET /api/v1/templates` |
+| [`get_template`](#get_template) | `templates:read` | read | `GET /api/v1/templates/{template}` |
+| [`list_contracts`](#list_contracts) | `contracts:read` | read | `GET /api/v1/contracts` |
+| [`get_contract`](#get_contract) | `contracts:read` | read | `GET /api/v1/contracts/{contract}` |
+| [`get_contract_history`](#get_contract_history) | `contracts:read` | read | `GET /api/v1/contracts/{contract}/history` |
+| [`create_draft_from_template`](#create_draft_from_template) | `envelopes:write` | write | `POST /api/v1/envelopes` |
+| [`update_draft`](#update_draft) | `envelopes:write` | write | `PATCH /api/v1/envelopes/{envelope}` |
+| [`send_envelope`](#send_envelope) | `envelopes:write` | write, **send** | `POST /api/v1/envelopes/{envelope}/send` |
+| [`cancel_envelope`](#cancel_envelope) | `envelopes:write` | write, **send** | `POST /api/v1/envelopes/{envelope}/cancel` |
+| [`resend_invitation`](#resend_invitation) | `envelopes:write` | write, **send** | `POST /api/v1/envelopes/{envelope}/recipients/{recipient}/resend` |
+| [`set_contract_terms`](#set_contract_terms) | `contracts:write` | write | `POST /api/v1/contracts/{contract}/instruments/{instrument}/terms` |
+| [`record_contract_notice`](#record_contract_notice) | `contracts:write` | write | `POST /api/v1/contracts/{contract}/notices` |
+| [`request_upload_url`](#request_upload_url) | `contracts:write` | write | `POST /api/v1/contracts/import/uploads` |
+| [`import_agreement`](#import_agreement) | `contracts:write` | write | `POST /api/v1/contracts/import` |
 
 ### whoami
 
 **Who am I.** Scope `mcp:use`. REST operation `getPrincipal`.
 
-Describe the credential this connection uses: the one workspace it belongs to (every other tool sees that workspace and no other), its label and expiry, the scopes it holds, and `agents_may_send`, whether this connection may send envelopes for signature. It is always false: every tool here only reads. Call it first to learn which workspace you are in and which tools your scopes allow.
+Describe the credential this connection uses: the one workspace it belongs to (every other tool sees that workspace and no other), its label and expiry, the scopes it holds, and `agents_may_send`, whether this connection may send envelopes, cancel them and resend invitations. When it is false, prepare drafts and a person sends them. Call it first to learn which workspace you are in and which tools your scopes allow.
 
 No arguments: send `{}`.
 
-Returns the JSON of `GET /api/v1/me` (OpenAPI `getPrincipal`), with `agents_may_send`, always `false`.
+Returns the JSON of `GET /api/v1/me` (OpenAPI `getPrincipal`), with `agents_may_send` (Whether send_envelope is offered to this connection: the workspace setting is on and the credential holds `envelopes:write`).
 
 ### list_envelopes
 
@@ -304,7 +379,7 @@ List the workspace's contracts, newest first. A contract is the agreement as it 
 | `status` | list of `pending`, `active`, `expiring`, `expired`, `terminated`, `superseded` | no | Only contracts with one of these statuses. `pending` has not taken effect yet; `active` is in force; `expiring` is in force and ends or reaches its notice deadline soon; `expired` reached its end; `terminated` was ended by notice. `superseded` is reserved and matches nothing yet. |
 | `reference` | string | no | The workspace's own reference for the contract, matched exactly. |
 | `counterparty` | string | no | Text to find in a counterparty's name or email address, as a case-insensitive substring. |
-| `expiring_before` | ULID | no | A date, YYYY-MM-DD, inclusive: contracts that have not ended and either end on or before it, or have a notice deadline between today and it. Use it to find renewals and notice deadlines coming up. |
+| `expiring_before` | date | no | A date, YYYY-MM-DD, inclusive: contracts that have not ended and either end on or before it, or have a notice deadline between today and it. Use it to find renewals and notice deadlines coming up. |
 | `cursor` | string | no | Omit for the first page. To get the next one, pass `meta.next_cursor` from the previous result unchanged, with the same filters. A value this API did not issue is `invalid_cursor`. |
 | `limit` | integer, 1 to 100 | no | How many to return in this page, 1 to 100. Defaults to 25. |
 
@@ -335,10 +410,179 @@ Every change to one contract, oldest first: instruments added or moved, terms re
 | `limit` | integer, 1 to 100 | no | How many to return in this page, 1 to 100. Defaults to 25. |
 
 Returns the JSON of `GET /api/v1/contracts/{contract}/history` (OpenAPI `getContractHistory`), unchanged.
+
+### create_draft_from_template
+
+**Create a draft from a template.** Scope `envelopes:write`. REST operation `createEnvelope`.
+
+Prepare a draft envelope from a published template version: who signs in each role, the values the sender fills in, and a title. Nothing is sent and nobody is emailed. The result is the draft, with `console_url`, where a person in the workspace reviews it and sends it. Get the version id, its roles (`recipients[].id`) and the fields you may fill (`sender_fields`) from get_template. To send the agreement against an existing contract (an amendment, renewal, termination or notice of it) rather than start a new contract when it completes, give `contract`, which needs `contracts:write` too.
+
+Write: not destructive; changes only this workspace's records; retried safely with the same `idempotency_key`.
+
+| Argument | Type | Required | Meaning |
+|---|---|---|---|
+| `template_version_id` | ULID | yes | A published template version's id, from get_template (`versions[].id`) or list_templates. The draft copies that version's document, fields and roles. |
+| `title` | string | no | Defaults to the template's name. Recipients see it in their invitation. |
+| `recipients` | list of object | no | The person in each role: one entry per role, with their name and email address. A role left out keeps what the template or the draft already has. |
+| `values` | object | no | Values the sender fills in, keyed by field id: text as a string, a checkbox as true or false, a date as YYYY-MM-DD. get_template lists under `sender_fields` the fields only the sender can fill; sending refuses a `required` one left empty. Signatures, initials and dates signed are never the sender's to fill. |
+| `contract` | object | no | Send the envelope against an existing contract in the workspace. Requires `contracts:write` as well as `envelopes:write`. Set, changed or cleared only while the envelope is a draft. |
+| `expires_in_hours` | integer, 1 to 87600 or null | no | How long the envelope stays open for signing once sent, in hours. Omit for seven days; null for an envelope that never expires. |
+| `idempotency_key` | string | no | Optional; recommended. A key of your choosing, new for each new action, such as a UUID. Retrying with the same key and the same arguments returns the first result and does nothing again; the same key with different arguments is `idempotency_key_reused`. A key is remembered for 24 hours. |
+
+Returns the JSON of `POST /api/v1/envelopes` (OpenAPI `createEnvelope`), unchanged.
+
+### update_draft
+
+**Update a draft.** Scope `envelopes:write`. REST operation `updateEnvelope`.
+
+Change a draft envelope before it is sent: its title, who signs in each role (name and email), the values the sender fills in, and the contract it is sent against. Only what you pass changes. An envelope that has been sent cannot be changed (`illegal_transition`); cancel it and prepare a new draft instead.
+
+Write: not destructive; changes only this workspace's records; retried safely with the same `idempotency_key`.
+
+| Argument | Type | Required | Meaning |
+|---|---|---|---|
+| `envelope` | ULID | yes | The envelope's id, a 26-character ULID exactly as a list or another tool returned it. An id that does not exist, or that belongs to another workspace, is `not_found`: the two are the same answer on purpose. |
+| `title` | string | no | The new title. Recipients see it in their invitation. |
+| `recipients` | list of object | no | The person in each role: one entry per role, with their name and email address. A role left out keeps what the template or the draft already has. |
+| `values` | object | no | Values the sender fills in, keyed by field id: text as a string, a checkbox as true or false, a date as YYYY-MM-DD. get_template lists under `sender_fields` the fields only the sender can fill; sending refuses a `required` one left empty. Signatures, initials and dates signed are never the sender's to fill. |
+| `contract` | object or null | no | An object sets or replaces the contract the draft is sent against; null clears it; leave it out to keep it. Needs `contracts:write`. |
+| `idempotency_key` | string | no | Optional; recommended. A key of your choosing, new for each new action, such as a UUID. Retrying with the same key and the same arguments returns the first result and does nothing again; the same key with different arguments is `idempotency_key_reused`. A key is remembered for 24 hours. |
+
+Returns the JSON of `PATCH /api/v1/envelopes/{envelope}` (OpenAPI `updateEnvelope`), unchanged.
+
+### send_envelope
+
+**Send an envelope.** Scope `envelopes:write`. REST operation `sendEnvelope`.
+
+Send a draft for signature: the first recipients in signing order are emailed an invitation at once, and the rest as their turn comes. This reaches people and cannot be taken back, only cancelled; send only what the person asked you to send. Every problem that stops it (a missing email, a required value not filled) comes back at once under `details.problems`. The result is the sent envelope: who it went to, in which order, and each recipient's state. Requires `idempotency_key`: retrying with the same key returns the first result and never sends twice.
+
+Write: destructive; reaches people outside the workspace; retried safely with the same `idempotency_key`. **Send**: offered only while the workspace lets agents send envelopes; otherwise not listed, and a call is refused with `agent_send_disabled`.
+
+| Argument | Type | Required | Meaning |
+|---|---|---|---|
+| `envelope` | ULID | yes | The envelope's id, a 26-character ULID exactly as a list or another tool returned it. An id that does not exist, or that belongs to another workspace, is `not_found`: the two are the same answer on purpose. |
+| `idempotency_key` | string | yes | Required. A key of your choosing, new for each new action, such as a UUID. Retrying with the same key and the same arguments returns the first result and does nothing again; the same key with different arguments is `idempotency_key_reused`. A key is remembered for 24 hours. |
+
+Returns the JSON of `POST /api/v1/envelopes/{envelope}/send` (OpenAPI `sendEnvelope`), unchanged.
+
+### cancel_envelope
+
+**Cancel an envelope.** Scope `envelopes:write`. REST operation `cancelEnvelope`.
+
+Withdraw an envelope that is a draft or out for signature. Recipients who were invited are told it was cancelled, with the reason, and their signing links stop working. A completed envelope cannot be cancelled (`illegal_transition`). Requires a reason and `idempotency_key`.
+
+Write: destructive; reaches people outside the workspace; retried safely with the same `idempotency_key`. **Send**: offered only while the workspace lets agents send envelopes; otherwise not listed, and a call is refused with `agent_send_disabled`.
+
+| Argument | Type | Required | Meaning |
+|---|---|---|---|
+| `envelope` | ULID | yes | The envelope's id, a 26-character ULID exactly as a list or another tool returned it. An id that does not exist, or that belongs to another workspace, is `not_found`: the two are the same answer on purpose. |
+| `reason` | string | yes | Why it is cancelled. Recipients who were invited read it, and it is kept on the envelope and in its history. At most 500 characters. |
+| `idempotency_key` | string | yes | Required. A key of your choosing, new for each new action, such as a UUID. Retrying with the same key and the same arguments returns the first result and does nothing again; the same key with different arguments is `idempotency_key_reused`. A key is remembered for 24 hours. |
+
+Returns the JSON of `POST /api/v1/envelopes/{envelope}/cancel` (OpenAPI `cancelEnvelope`), unchanged.
+
+### resend_invitation
+
+**Resend an invitation.** Scope `envelopes:write`. REST operation `resendEnvelopeInvitation`.
+
+Email one recipient a fresh signing link, for an envelope out for signature whose turn it is: a link that was lost or went to spam. The link sent before stops working. Refused within a few minutes of the last invitation or reminder to them (`too_many_requests`, with `details.retry_after_seconds`), and for a recipient who is not being waited on (`conflict`). Take the recipient id from get_envelope (`recipients[].id`).
+
+Write: destructive; reaches people outside the workspace; retried safely with the same `idempotency_key`. **Send**: offered only while the workspace lets agents send envelopes; otherwise not listed, and a call is refused with `agent_send_disabled`.
+
+| Argument | Type | Required | Meaning |
+|---|---|---|---|
+| `envelope` | ULID | yes | The envelope's id, a 26-character ULID exactly as a list or another tool returned it. An id that does not exist, or that belongs to another workspace, is `not_found`: the two are the same answer on purpose. |
+| `recipient` | ULID | yes | The recipient's id, a 26-character ULID exactly as a list or another tool returned it. An id that does not exist, or that belongs to another workspace, is `not_found`: the two are the same answer on purpose. |
+| `idempotency_key` | string | no | Optional; recommended. A key of your choosing, new for each new action, such as a UUID. Retrying with the same key and the same arguments returns the first result and does nothing again; the same key with different arguments is `idempotency_key_reused`. A key is remembered for 24 hours. |
+
+Returns the JSON of `POST /api/v1/envelopes/{envelope}/recipients/{recipient}/resend` (OpenAPI `resendEnvelopeInvitation`), unchanged.
+
+### set_contract_terms
+
+**Set a contract's terms.** Scope `contracts:write`. REST operation `setContractTerms`.
+
+Record terms on one instrument of a contract (its original, an amendment, a renewal): the effective date, term end, auto-renewal, renewal term, notice period, or termination date. A term left out is left alone; null is a value. Earlier instruments' terms stay in the history, and the contract's status and dates are worked out again. A note saying why is required. Take the instrument id from get_contract (`instruments[].id`).
+
+Write: not destructive; changes only this workspace's records; retried safely with the same `idempotency_key`.
+
+| Argument | Type | Required | Meaning |
+|---|---|---|---|
+| `contract` | ULID | yes | The contract's id, a 26-character ULID exactly as a list or another tool returned it. An id that does not exist, or that belongs to another workspace, is `not_found`: the two are the same answer on purpose. |
+| `instrument` | ULID | yes | The instrument's id, a 26-character ULID exactly as a list or another tool returned it. An id that does not exist, or that belongs to another workspace, is `not_found`: the two are the same answer on purpose. |
+| `terms` | object | yes | The fields to set on this instrument, each a value or `null`. A field left out is left alone; `null` is a value (`term_end: null` means no fixed end) and overrides earlier instruments. Dates are `YYYY-MM-DD`. `termination_effective_date` only on a `termination` instrument. Checked as a whole: the term cannot end before it takes effect, a termination cannot take effect before the contract does, and `auto_renew: true` needs a `renewal_term_months` and a `term_end`. |
+| `note` | string | yes | Why, for example where in the document the term is found. Kept with every entry and in the audit trail. |
+| `idempotency_key` | string | no | Optional; recommended. A key of your choosing, new for each new action, such as a UUID. Retrying with the same key and the same arguments returns the first result and does nothing again; the same key with different arguments is `idempotency_key_reused`. A key is remembered for 24 hours. |
+
+Returns the JSON of `POST /api/v1/contracts/{contract}/instruments/{instrument}/terms` (OpenAPI `setContractTerms`), unchanged.
+
+### record_contract_notice
+
+**Record a contract notice.** Scope `contracts:write`. REST operation `recordContractNotice`.
+
+Record a notice that was given outside this service: a termination, a notice of non-renewal, or another notice. It is added to the contract's history as "Recorded, not signed" on the day it was given; a termination ends the contract on its effective date, and a non-renewal notice stops it renewing. To keep the letter with it, upload it first with request_upload_url and pass its `document_id`.
+
+Write: not destructive; changes only this workspace's records; retried safely with the same `idempotency_key`.
+
+| Argument | Type | Required | Meaning |
+|---|---|---|---|
+| `contract` | ULID | yes | The contract's id, a 26-character ULID exactly as a list or another tool returned it. An id that does not exist, or that belongs to another workspace, is `not_found`: the two are the same answer on purpose. |
+| `kind` | `termination`, `non_renewal_notice`, `notice` | yes | `termination` ends the contract on `effective_date`; `non_renewal_notice` stops it renewing at the end of the term that date falls in; `notice` is any other notice, kept in the history and changing no term. |
+| `effective_date` | date | yes | `YYYY-MM-DD`: the day the notice takes effect. For a `termination`, recorded as the contract's `termination_effective_date` term, so the contract ends that day; for a `non_renewal_notice`, the contract stops renewing at the end of the term it falls in. |
+| `given_date` | date or null | no | `YYYY-MM-DD`: the day the notice was given, which places it in the history. Defaults to today in the contracts timezone. |
+| `reason` | string | yes | Why the notice was given. Kept on the instrument as `note` and shown in the history. |
+| `document_id` | ULID | no | The letter, a PDF uploaded through request_upload_url. Optional. The `document_id` request_upload_url returned, after the PDF was PUT to its `upload_url`. Used once; an unknown, expired or used upload is `not_found`. |
+| `idempotency_key` | string | no | Optional; recommended. A key of your choosing, new for each new action, such as a UUID. Retrying with the same key and the same arguments returns the first result and does nothing again; the same key with different arguments is `idempotency_key_reused`. A key is remembered for 24 hours. |
+
+Returns the JSON of `POST /api/v1/contracts/{contract}/notices` (OpenAPI `recordContractNotice`), unchanged.
+
+### request_upload_url
+
+**Get an upload URL for a PDF.** Scope `contracts:write`. REST operation `requestContractImportUpload`.
+
+The first step of importing an agreement or attaching a notice letter: returns a `document_id` and a signed `upload_url`. The PDF's bytes never pass through this connection: whoever holds the file PUTs it to `upload_url` (the raw bytes, `Content-Type: application/pdf`, no Authorization header, exactly `file_size` bytes) before it expires. Then name the `document_id` in import_agreement or record_contract_notice, once, within 24 hours.
+
+Write: not destructive; changes only this workspace's records; retried safely with the same `idempotency_key`.
+
+| Argument | Type | Required | Meaning |
+|---|---|---|---|
+| `file_name` | string | yes | The PDF's file name, kept with the document. |
+| `file_size` | integer, 1 to 52428800 | yes | The exact size in bytes; the PUT must send exactly this many. |
+| `idempotency_key` | string | no | Optional; recommended. A key of your choosing, new for each new action, such as a UUID. Retrying with the same key and the same arguments returns the first result and does nothing again; the same key with different arguments is `idempotency_key_reused`. A key is remembered for 24 hours. |
+
+Returns the JSON of `POST /api/v1/contracts/import/uploads` (OpenAPI `requestContractImportUpload`), unchanged.
+
+### import_agreement
+
+**Import a signed agreement.** Scope `contracts:write`. REST operation `importContractDocument`.
+
+Add an agreement executed elsewhere to the workspace's contracts: an original starts a contract, and an amendment, renewal, termination or notice joins the contract named by `contract_id` or `contract_reference`. Upload the PDF first with request_upload_url and pass its `document_id`. Idempotent on `source_system` and `source_id`: importing the same source id again with the same details changes nothing and says `already_imported`. Optionally record the terms it sets, exactly as set_contract_terms would.
+
+Write: not destructive; changes only this workspace's records; retried safely with the same `idempotency_key`.
+
+| Argument | Type | Required | Meaning |
+|---|---|---|---|
+| `kind` | `original`, `amendment`, `renewal`, `termination`, `non_renewal_notice`, `notice`, `other` | yes | What the document is: `original` starts a contract (give `title`) unless the contract named has no original yet; every other kind joins the contract named by `contract_id` or `contract_reference`. |
+| `restates` | boolean | no | Only on an `amendment`: it restates the whole agreement. |
+| `executed_date` | date | yes | The day it was executed. Places it in the contract's history. |
+| `effective_date` | date or null | no | The day it took effect, if different. Independent of the `effective_date` term. |
+| `contract_id` | ULID or null | no | The contract's id, a 26-character ULID exactly as a list or another tool returned it. An id that does not exist, or that belongs to another workspace, is `not_found`: the two are the same answer on purpose. |
+| `contract_reference` | string or null | no | The contract's reference, unique in the workspace. Names an existing contract or gives a new one its reference. |
+| `title` | string or null | no | For a new contract. |
+| `counterparties` | list of object | no | For a new contract. |
+| `document_id` | ULID | yes | The agreement, a PDF uploaded through request_upload_url. The `document_id` request_upload_url returned, after the PDF was PUT to its `upload_url`. Used once; an unknown, expired or used upload is `not_found`. |
+| `source_system` | string | yes | Where it came from: letters, digits and `. _ : / @ -` and spaces. |
+| `source_id` | string | yes | Its id there. The import is idempotent on (`source_system`, `source_id`) in the workspace. |
+| `source_hash` | string or null | no | The digest the source system gave, hex. |
+| `source_hash_algorithm` | `md5`, `sha1`, `sha224`, `sha256`, `sha384`, `sha512`, `sha3-256`, `sha3-512` or null | no | Required with `source_hash`. |
+| `terms` | object | no | Optional: terms this document sets, recorded on its instrument exactly as `POST /contracts/{contract}/instruments/{instrument}/terms` would, with the note. Checked as a whole; a refusal imports nothing. |
+| `note` | string or null | no | Anything worth keeping with it, for example that one scan holds several documents. Not part of the idempotency comparison. |
+| `idempotency_key` | string | no | Optional; recommended. A key of your choosing, new for each new action, such as a UUID. Retrying with the same key and the same arguments returns the first result and does nothing again; the same key with different arguments is `idempotency_key_reused`. A key is remembered for 24 hours. |
+
+Returns the JSON of `POST /api/v1/contracts/import` (OpenAPI `importContractDocument`), unchanged.
 <!-- mcp-tool-catalog:end -->
 
 ### Not in this release
 
-- **The fields a sender fills, on a template.** `get_template` returns each version's recipient
-  roles and `term_roles`, which is what the REST resource carries; the field schema itself is not
-  on the native API yet. It belongs with the write tools in #241, where a sender would fill them.
+- **A new document for signature.** Uploading an arbitrary PDF to send needs its fields placed,
+  which belongs in the editor; drafts start from published templates.
+- **Template editing, webhook endpoints, members.** Managed by people, in the application.

@@ -229,6 +229,12 @@ Route::prefix('v1')
                     Route::patch('/{envelope}', [EnvelopeController::class, 'update'])->name('update');
                     Route::post('/{envelope}/send', [EnvelopeController::class, 'send'])->name('send');
                     Route::post('/{envelope}/cancel', [EnvelopeController::class, 'cancel'])->name('cancel');
+                    // The sender's "Resend invitation" (InvitationResender), for one recipient, with
+                    // its rules: only the recipient being waited on, and not again inside the
+                    // cooldown since their last invitation or reminder.
+                    Route::post('/{envelope}/recipients/{recipient}/resend', [EnvelopeController::class, 'resendInvitation'])
+                        ->whereUlid('recipient')
+                        ->name('recipients.resend');
                 });
             });
 

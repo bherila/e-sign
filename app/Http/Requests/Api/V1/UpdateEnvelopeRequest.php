@@ -9,8 +9,8 @@ use App\Http\Requests\Api\V1\Concerns\SendsAgainstContract;
 /**
  * `PATCH /api/v1/envelopes/{envelope}` — drafts only.
  *
- * Two things are correctable before an envelope goes out: what the sender prefilled, and who
- * the parties are. Neither is available afterwards, and that is the point — after send, an
+ * Three things are correctable before an envelope goes out: what the sender prefilled, who
+ * the parties are, and its title. Neither is available afterwards, and that is the point — after send, an
  * invitation has been addressed and material content is on its way to being signed, so a
  * correction is a new envelope with renewed signatures (docs/ARCHITECTURE.md invariant 4).
  * The service refuses a non-draft with `409 illegal_transition`.
@@ -29,6 +29,7 @@ class UpdateEnvelopeRequest extends EnvelopeRequest
     public function rules(): array
     {
         return [
+            'title' => ['sometimes', 'string', 'max:255', 'not_regex:/[\x00-\x1F\x7F]/'],
             'values' => ['sometimes', 'array'],
 
             'recipients' => ['sometimes', 'array'],
@@ -46,6 +47,14 @@ class UpdateEnvelopeRequest extends EnvelopeRequest
         $values = $this->validated('values');
 
         return is_array($values) ? $values : [];
+    }
+
+    /** The new title, trimmed; null when the body does not change it. */
+    public function title(): ?string
+    {
+        $title = $this->validated('title');
+
+        return is_string($title) && trim($title) !== '' ? trim($title) : null;
     }
 
     /**

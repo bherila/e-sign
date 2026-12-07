@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Resources\Api\V1;
 
+use App\Domain\Integration\Native\SenderFields;
 use App\Domain\Preparation\Templates\Models\TemplateVersion;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -19,6 +20,11 @@ use Illuminate\Http\Resources\Json\JsonResource;
  *
  * `recipients` is what a caller maps its own people onto when it creates an envelope: the
  * `id` here is the `recipients[].id` that `POST /envelopes` expects.
+ *
+ * `sender_fields` are the fields the sender has to fill in before sending ({@see SenderFields}):
+ * id, label, type, owner and whether required, and no geometry. The id is the key in `values`
+ * on `POST /envelopes`. Listed for the default sequential mode; in parallel mode every material
+ * field is the sender's.
  *
  * `term_roles` maps a field id to the contract term its value becomes when an envelope sent
  * from this version completes (issue #230, docs/contracts/README.md); `{}` when none. It names
@@ -54,6 +60,7 @@ class TemplateVersionSummaryResource extends JsonResource
             'field_schema_sha256' => $version->field_schema_sha256,
             'consent_policy_version' => $version->consent_policy_version,
             'recipients' => $version->recipients,
+            'sender_fields' => SenderFields::describe($version->fieldSchemaDocument()),
             'term_roles' => $version->termRoles()->toJson(),
         ];
     }

@@ -4,17 +4,26 @@ declare(strict_types=1);
 
 namespace App\Domain\Integration\Mcp;
 
+use App\Domain\Identity\Audit\AuditChannel;
 use Bherila\McpLaravelBridge\Http\AgentApiTransport;
 use Bherila\McpLaravelBridge\Http\AgentApiTransportResponse;
 use Mcp\Schema\Content\TextContent;
 use Mcp\Schema\Result\CallToolResult;
+use RuntimeException;
 use stdClass;
 
 /**
- * Runs a tool: the `GET` on `/api/v1` it is bound to, in-process, with the caller's own
- * credential and nothing else (the bridge's transport forwards `Authorization` and drops every
- * other header and the session). The REST route then does all of it, exactly as for a direct
- * call: authentication, the scope check, tenancy, validation, the response shape.
+ * Runs a tool: the call on `/api/v1` it is bound to, in-process, with the caller's own
+ * credential and nothing else (the bridge's transport forwards `Authorization` and
+ * `Idempotency-Key`, and drops every other header and the session). The REST route then does
+ * all of it, exactly as for a direct call: authentication, the scope check, tenancy,
+ * validation, replay protection, the response shape.
+ *
+ * A read's arguments are its query string. A write's are its JSON body, encoded with object keys
+ * sorted at every depth, so the same input is the same request body whatever order a client
+ * sent it in, and a retry with the same `idempotency_key` replays the first result rather than
+ * being taken for a different request. Everything a write records in the audit trail while it
+ * runs carries `via: mcp` ({@see AuditChannel}).
  *
  * A success is returned as the tool's structured result, with the same JSON as text for a
  * client that reads only text. A failure is a tool error (`isError: true`) carrying the REST
@@ -24,7 +33,17 @@ use stdClass;
  */
 final readonly class RestToolCaller
 {
-    public function __construct(private AgentApiTransport $transport) {}
+    /** Every fact a tool may add to its result ({@see McpTool::$facts}). */
+    public const FACTS = ['agents_may_send'];
+
+    /**
+     * @param  array<string, scalar|null>  $facts  This connection's value of each of {@see FACTS}.
+     */
+    public function __construct(
+        private AgentApiTransport $transport,
+        private AuditChannel $channel,
+        private array $facts = [],
+    ) {}
 
     /**
      * @param  array<string, mixed>  $arguments  Already validated against the tool's input schema.
@@ -34,12 +53,26 @@ final readonly class RestToolCaller
         $rest = $tool->rest();
         $path = $rest->path;
         $query = [];
+        $body = [];
+        $headers = [];
 
         foreach ($arguments as $name => $value) {
             if (in_array($name, $rest->pathParameters, true)) {
                 // The schema already holds it to a ULID; encoding it anyway means nothing but one
                 // path segment could ever be addressed, whatever a schema change lets through.
                 $path = str_replace('{'.$name.'}', rawurlencode(self::scalar($value)), $path);
+
+                continue;
+            }
+
+            if ($tool->writes() && $name === McpTool::IDEMPOTENCY_ARGUMENT) {
+                $headers[McpTool::IDEMPOTENCY_HEADER] = self::scalar($value);
+
+                continue;
+            }
+
+            if ($tool->writes()) {
+                $body[$name] = $value;
 
                 continue;
             }
@@ -54,7 +87,14 @@ final readonly class RestToolCaller
                 : self::scalar($value);
         }
 
-        $response = $this->transport->send('GET', $path, $query);
+        $response = $tool->writes()
+            ? $this->channel->within(AuditChannel::MCP, fn () => $this->transport->send(
+                $rest->method,
+                $path,
+                json: $body === [] ? null : self::sorted($body),
+                headers: $headers,
+            ))
+            : $this->transport->send('GET', $path, $query);
 
         if (! self::succeeded($response)) {
             return self::failure($response);
@@ -73,14 +113,33 @@ final readonly class RestToolCaller
             $result[$embed['property']] = $embedded->json['data'] ?? [];
         }
 
-        foreach ($tool->constants as $property => $constant) {
-            $result[$property] = $constant['value'];
+        foreach (array_keys($tool->facts) as $property) {
+            if (! array_key_exists($property, $this->facts)) {
+                throw new RuntimeException("The MCP connection was built without the fact [{$property}] the {$tool->name()} tool reports.");
+            }
+
+            $result[$property] = $this->facts[$property];
         }
 
         return new CallToolResult(
             [new TextContent(self::encode($result))],
             structuredContent: $result,
         );
+    }
+
+    /**
+     * Object keys sorted at every depth; a list keeps its order, which is its meaning.
+     *
+     * @param  array<array-key, mixed>  $value
+     * @return array<array-key, mixed>
+     */
+    private static function sorted(array $value): array
+    {
+        if (! array_is_list($value)) {
+            ksort($value, SORT_STRING);
+        }
+
+        return array_map(static fn (mixed $item): mixed => is_array($item) ? self::sorted($item) : $item, $value);
     }
 
     /**

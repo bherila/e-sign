@@ -33,20 +33,24 @@ final readonly class McpCatalogDocument
         $lines = [
             '',
             '',
-            '| Tool | Scope | Calls |',
-            '|---|---|---|',
+            '| Tool | Scope | Kind | Calls |',
+            '|---|---|---|---|',
         ];
 
         foreach ($this->catalog->tools() as $name => $tool) {
             $lines[] = sprintf(
-                '| [`%s`](#%s) | `%s` | %s |',
+                '| [`%s`](#%s) | `%s` | %s | %s |',
                 $name,
                 $name,
                 implode('`, `', $tool->operation->requirement->scopes),
-                implode('<br>', array_map(
-                    static fn (string $path): string => '`GET /api/v1'.$path.'`',
-                    [$tool->rest()->path, ...array_column($tool->embeds, 'path')],
-                )),
+                self::kind($tool),
+                implode('<br>', [
+                    '`'.$tool->rest()->method.' /api/v1'.$tool->rest()->path.'`',
+                    ...array_map(
+                        static fn (string $path): string => '`GET /api/v1'.$path.'`',
+                        array_column($tool->embeds, 'path'),
+                    ),
+                ]),
             );
         }
 
@@ -65,6 +69,12 @@ final readonly class McpCatalogDocument
             $lines[] = '';
             $lines[] = self::oneLine((string) $definition->description);
             $lines[] = '';
+
+            if ($tool->writes()) {
+                $lines[] = self::hints($tool);
+                $lines[] = '';
+            }
+
             $lines = [...$lines, ...self::arguments($definition->inputSchema)];
             $lines[] = '';
             $lines[] = self::result($tool);
@@ -125,12 +135,60 @@ final readonly class McpCatalogDocument
         return $lines;
     }
 
+    private static function kind(McpTool $tool): string
+    {
+        return match (true) {
+            ! $tool->writes() => 'read',
+            $tool->sends() => 'write, **send**',
+            default => 'write',
+        };
+    }
+
+    /**
+     * What a write tool's annotations tell a client, and whether the workspace setting gates it.
+     */
+    private static function hints(McpTool $tool): string
+    {
+        $effect = $tool->operation->effect;
+        $hints = [
+            $effect->destructive() ? 'destructive' : 'not destructive',
+            $effect->openWorld() ? 'reaches people outside the workspace' : 'changes only this workspace\'s records',
+            'retried safely with the same `idempotency_key`',
+        ];
+
+        $line = 'Write: '.implode('; ', $hints).'.';
+
+        if ($tool->sends()) {
+            $line .= ' **Send**: offered only while the workspace lets agents send envelopes; otherwise not listed, and a '
+                .'call is refused with `agent_send_disabled`.';
+        }
+
+        return $line;
+    }
+
     /**
      * @param  array<string, mixed>  $property
      */
     private static function type(array $property): string
     {
-        $type = (string) ($property['type'] ?? 'any');
+        if (isset($property['oneOf'])) {
+            return implode(' or ', array_map(static fn (mixed $option): string => self::type((array) $option), (array) $property['oneOf']));
+        }
+
+        $types = (array) ($property['type'] ?? 'any');
+
+        if (count($types) > 1) {
+            return implode(' or ', array_map(
+                static fn (mixed $type): string => self::type([...$property, 'type' => $type]),
+                $types,
+            ));
+        }
+
+        $type = (string) ($types[0] ?? 'any');
+
+        if ($type === 'null') {
+            return 'null';
+        }
 
         if ($type === 'array') {
             $items = (array) ($property['items'] ?? []);
@@ -145,8 +203,12 @@ final readonly class McpCatalogDocument
             return sprintf('integer, %d to %d', $property['minimum'], $property['maximum']);
         }
 
-        if (isset($property['pattern'])) {
-            return 'ULID';
+        if ($type === 'string' && isset($property['enum'])) {
+            return '`'.implode('`, `', array_filter((array) $property['enum'], is_string(...))).'`';
+        }
+
+        if ($type === 'string' && isset($property['pattern'])) {
+            return str_contains((string) $property['pattern'], '\\d{4}') ? 'date' : 'ULID';
         }
 
         return $type;
@@ -155,7 +217,8 @@ final readonly class McpCatalogDocument
     private static function result(McpTool $tool): string
     {
         $result = sprintf(
-            'Returns the JSON of `GET /api/v1%s` (OpenAPI `%s`)',
+            'Returns the JSON of `%s /api/v1%s` (OpenAPI `%s`)',
+            $tool->rest()->method,
             $tool->rest()->path,
             $tool->operation->id,
         );
@@ -170,13 +233,9 @@ final readonly class McpCatalogDocument
                 $tool->embeds,
             ),
             ...array_map(
-                static fn (string $property, array $constant): string => sprintf(
-                    '`%s`, always `%s`',
-                    $property,
-                    json_encode($constant['value'], JSON_THROW_ON_ERROR),
-                ),
-                array_keys($tool->constants),
-                array_values($tool->constants),
+                static fn (string $property, string $meaning): string => sprintf('`%s` (%s)', $property, rtrim($meaning, '.')),
+                array_keys($tool->facts),
+                array_values($tool->facts),
             ),
         ];
 

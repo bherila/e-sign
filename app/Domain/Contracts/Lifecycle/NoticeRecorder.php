@@ -36,7 +36,9 @@ use Illuminate\Support\Str;
  *
  * The instrument's source is `recorded` — neither signed here nor an agreement executed
  * elsewhere, and labelled "Recorded — not signed" — and its reason is the instrument's `note`. The
- * letter, when there is one, is kept exactly as an imported document is: byte for byte, under the
+ * letter, when there is one, arrives as bytes or as an upload received through the upload-first
+ * route (used once, inside the transaction, as an import uses one), and is kept exactly as an
+ * imported document is: byte for byte, under the
  * same content-addressed key, as an {@see ImportedRecord} the instrument names. That record's
  * source system is {@see self::SOURCE_SYSTEM}, which no import can use (an import's must start
  * with a letter or digit), and its source id the instrument's own id. So the download, retention
@@ -84,10 +86,16 @@ final readonly class NoticeRecorder
         $workspace = Workspace::query()->findOrFail($contract->workspace_id);
 
         // Stored before the transaction, under a content-addressed key: a rollback leaves at worst
-        // an object nothing names, which the next store of the same bytes reuses.
-        $stored = $request->documentBytes === null ? null : $this->documents->store($workspace, $request->documentBytes);
+        // an object nothing names, which the next store of the same bytes reuses. An upload's
+        // bytes are already stored; they are checked to still be there as received.
+        $upload = $request->documentId === null ? null : $this->documents->usableUpload($workspace, $request->documentId);
+        $stored = match (true) {
+            $upload !== null => $this->documents->storedUpload($upload),
+            $request->documentBytes !== null => $this->documents->store($workspace, $request->documentBytes),
+            default => null,
+        };
 
-        $instrument = $this->db->transaction(function () use ($contract, $request, $actor, $stored, $workspace): ContractInstrument {
+        $instrument = $this->db->transaction(function () use ($contract, $request, $actor, $stored, $upload, $workspace): ContractInstrument {
             /** @var Contract $locked */
             $locked = Contract::query()->whereKey($contract->getKey())->lockForUpdate()->firstOrFail();
             $now = CarbonImmutable::now();
@@ -96,6 +104,12 @@ final readonly class NoticeRecorder
 
             $record = null;
 
+            if ($upload !== null) {
+                // Used once: two notices racing for one upload cannot both have it, and a notice
+                // that rolls back leaves it usable.
+                $this->documents->consume($upload);
+            }
+
             if ($stored !== null) {
                 $record = new ImportedRecord([
                     'workspace_id' => $workspace->getKey(),
@@ -103,7 +117,7 @@ final readonly class NoticeRecorder
                     'path' => $stored->path,
                     'sha256' => $stored->sha256,
                     'bytes' => $stored->bytes,
-                    'file_name' => $request->fileName,
+                    'file_name' => $request->fileName ?? $upload?->file_name,
                     'source_system' => self::SOURCE_SYSTEM,
                     'source_id' => $publicId,
                     'verification' => SourceVerification::Unverifiable,
@@ -113,6 +127,7 @@ final readonly class NoticeRecorder
                         'recorded_notice' => $publicId,
                         'kind' => $request->kind->value,
                     ],
+                    'upload_id' => $upload?->public_id,
                     'imported_by_type' => $actor->type,
                     'imported_by_id' => $actor->id,
                     'imported_by_label' => $actor->label,
