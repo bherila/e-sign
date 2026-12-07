@@ -30,8 +30,6 @@ final class McpLimitsTest extends TestCase
     use InteractsWithMcp;
     use RefreshDatabase;
 
-    protected array $envOverrides = ['OAUTH_SERVER_ENABLED' => 'true'];
-
     private const BOGUS_ENVELOPE = '01J0000000000000000000000A';
 
     private const BOGUS_RECIPIENT = '01J0000000000000000000000B';
@@ -138,7 +136,6 @@ final class McpLimitsTest extends TestCase
 
     public function test_a_person_has_one_allowance_across_their_connections_apart_from_any_credential(): void
     {
-        $this->useAgentOAuthKeys();
         $person = User::factory()->create();
         $this->member($this->scenario->workspace, $person, WorkspaceRole::Owner);
         $credential = $this->credential();

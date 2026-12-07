@@ -28,8 +28,6 @@ final class McpObservabilityTest extends TestCase
     use InteractsWithMcp;
     use RefreshDatabase;
 
-    protected array $envOverrides = ['OAUTH_SERVER_ENABLED' => 'true'];
-
     /** Put into every argument below; must never reach a log. */
     private const SENTINEL = 'zq-sentinel-7f3a';
 
@@ -125,7 +123,6 @@ final class McpObservabilityTest extends TestCase
 
     public function test_an_oauth_caller_is_named_by_its_client_never_by_its_person(): void
     {
-        $this->useAgentOAuthKeys();
         $person = User::factory()->create(['name' => 'Person '.self::SENTINEL, 'email' => self::SENTINEL.'@person.test']);
         $this->member($this->scenario->workspace, $person, WorkspaceRole::Owner);
         $tokens = $this->connectAgent($person, $this->scenario->workspace, 'mcp:use envelopes:read');

@@ -44,7 +44,12 @@
 3. Installs `.env`, checks the required keys and `env-assert`, runs `migrate --force`, and caches
    config (Artisan under a 1G memory limit). `scripts/deploy/verify-candidate.sh` then refuses a
    candidate whose configuration disagrees with a recorded provider identity cutover
-   ([provider-identity.md](../../docs/operations/provider-identity.md)).
+   ([provider-identity.md](../../docs/operations/provider-identity.md)). The first deploy that
+   finds no agent OAuth signing keys (neither `storage/oauth-*.key` nor the key variables in
+   `.env`) generates the pair into the shared `storage/` and caches the config again, which turns
+   agent OAuth on ([agent-oauth.md](../../docs/operations/agent-oauth.md)); no deploy replaces an
+   existing pair, half a pair stops the deploy, and an `storage/oauth-keys.off` marker keeps it
+   from generating one.
 4. Selects the candidate, then runs `scripts/deploy/grant-web-server-read.sh` while still in
    maintenance: a release renamed into place carries none of nginx's ACLs, and without them nginx
    cannot stat `public/index.php` and every request fails.

@@ -276,8 +276,7 @@ for setting in \
     ESIGN_SEAL_KEY_ID=fixture-seal-2026-a "ESIGN_SEAL_CERTIFICATE_PATH=${KEYS}/seal.test.crt" \
     "ESIGN_SEAL_PRIVATE_KEY_PATH=${KEYS}/seal.test.pkey" "ESIGN_SEAL_CHAIN_PATH=${KEYS}/root.test.crt" \
     ESIGN_HEALTH_TOKEN=cpanel-e2e-synthetic-health-token \
-    ESIGN_FINALIZATION_RESUME_AFTER_MINUTES=1 ESIGN_QUEUE_MAX_TIME=20 ESIGN_QUEUE_LEASE_TTL=60 \
-    OAUTH_SERVER_ENABLED=true; do
+    ESIGN_FINALIZATION_RESUME_AFTER_MINUTES=1 ESIGN_QUEUE_MAX_TIME=20 ESIGN_QUEUE_LEASE_TTL=60; do
     set_env "$env_file" "${setting%%=*}" "${setting#*=}"
 done
 
@@ -286,7 +285,8 @@ artisan migrate --force --no-interaction
 artisan bherila-auth:provider-identity-cutover check
 
 # The OAuth server's token signing pair, as the runbook has it on shared hosting: generated once
-# into storage/, which every release shares (docs/operations/agent-oauth.md).
+# into storage/, which every release shares (docs/operations/agent-oauth.md). The pair is what
+# turns the server on; there is no other switch.
 artisan passport:keys --no-interaction >/dev/null
 [ -s "$APP/storage/oauth-private.key" ] && [ -s "$APP/storage/oauth-public.key" ] || die "passport:keys wrote no key pair"
 

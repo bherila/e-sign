@@ -73,7 +73,7 @@ attempt cost a query and a log line
 
 ### OAuth for a person's agent
 
-Where the deployment sets `OAUTH_SERVER_ENABLED=true`
+Where the deployment has configured its token signing keys
 ([docs/operations/agent-oauth.md](../operations/agent-oauth.md)), e-sign is also an OAuth 2.1
 authorization server, and an agent can act **for one person in one workspace** with a short-lived
 access token instead of a shared key (issue #242). The flow a client library runs by itself:

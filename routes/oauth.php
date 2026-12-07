@@ -33,7 +33,7 @@ use Laravel\Passport\Http\Controllers\DenyAuthorizationController;
 | have wrapped Passport's. Only the grants the preset uses are served: no device grant, no
 | transient-token refresh, no JSON management API.
 |
-| Every route in this file is a 404 while OAUTH_SERVER_ENABLED is off.
+| Every route in this file is a 404 where no signing keys are configured (config/bherila-auth.php).
 |
 | docs/api/mcp-v1.md "With OAuth, as a person" walks a client through them.
 |
