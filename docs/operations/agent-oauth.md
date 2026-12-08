@@ -67,6 +67,13 @@ and the compatibility facade whether the OAuth server is on or off.
   Expired and revoked rows are purged daily (`passport:purge`), and self-registered clients unused
   for 30 days are deleted with their tokens daily (`bherila-auth:prune-dynamic-clients`), both from
   `routes/console.php`.
+- **A refresh token works once.** Presenting one that rotation already consumed, including two
+  requests racing with the same token, revokes the whole grant: every token descended from that
+  consent, refused with `invalid_grant`, so the agent has to be connected again. Other connections
+  of the same person and client are untouched. This is the auth package's refresh-token reuse
+  detection (on in its agent preset); its records live in `oauth_refresh_token_families` and
+  `oauth_refresh_token_family_members` and are pruned daily past their tokens' expiry
+  (`bherila-auth:prune-refresh-token-families`, `routes/console.php`).
 
 There is no client secret anywhere: every client registers itself at `POST /oauth/register` as a
 public client and proves possession with S256 PKCE. `compat:firma-v1` is not an OAuth scope.

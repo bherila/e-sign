@@ -17,6 +17,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Laravel\Passport\Passport;
 use Tests\Support\InteractsWithAgentOAuth;
@@ -114,6 +115,23 @@ final class AgentOAuthTest extends TestCase
         $this->getJson('/api/v1/me', self::bearer((string) $refreshed['access_token']))
             ->assertOk()
             ->assertJsonPath('workspace.id', $scenario->workspace->public_id);
+    }
+
+    public function test_presenting_a_rotated_refresh_token_again_revokes_the_whole_grant(): void
+    {
+        $scenario = NativeApiScenario::create();
+        $user = User::factory()->create();
+        $this->member($scenario->workspace, $user, WorkspaceRole::Sender);
+
+        // Through this application's workspace-bound token repositories, on the tables its own
+        // migration creates after Passport's.
+        $this->assertTrue(Schema::connection(config('passport.connection'))->hasTable('oauth_refresh_token_family_members'));
+        $this->assertRefreshTokenReuseRevokesGrant($user, 'mcp:use envelopes:read', 'POST', '/api/v1/mcp');
+
+        $this->assertSame(1, DB::table('oauth_refresh_token_families')->whereNotNull('revoked_at')->count());
+        $this->artisan('schedule:list')
+            ->expectsOutputToContain('bherila-auth:prune-refresh-token-families')
+            ->assertSuccessful();
     }
 
     // ------------------------------------------------------------------ audience
