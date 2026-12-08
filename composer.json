@@ -19,7 +19,7 @@
         "ext-openssl": "*",
         "ext-zip": "*",
         "aws/aws-php-sns-message-validator": "^1.10",
-        "bherila/auth-laravel": "^0.32.9",
+        "bherila/auth-laravel": "^0.33.0",
         "bherila/mcp-laravel-bridge": "^0.7.0",
         "laravel/framework": "^13.44.1",
         "laravel/passport": "^13.12",

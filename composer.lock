@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "363ff6dbe3fc2171eb0c244f2248619d",
+    "content-hash": "b1c4a5ef7385652d3880ca343f3f5ea3",
     "packages": [
         {
             "name": "aws/aws-crt-php",
@@ -218,16 +218,16 @@
         },
         {
             "name": "bherila/auth-laravel",
-            "version": "v0.32.9",
+            "version": "v0.33.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/bherila/auth-laravel.git",
-                "reference": "e4a77a41040dfc60e878880a524d8ac472e76c09"
+                "reference": "26f60306555bf7a5cf7eb4ae147887836d2de36a"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/bherila/auth-laravel/zipball/e4a77a41040dfc60e878880a524d8ac472e76c09",
-                "reference": "e4a77a41040dfc60e878880a524d8ac472e76c09",
+                "url": "https://api.github.com/repos/bherila/auth-laravel/zipball/26f60306555bf7a5cf7eb4ae147887836d2de36a",
+                "reference": "26f60306555bf7a5cf7eb4ae147887836d2de36a",
                 "shasum": ""
             },
             "require": {
@@ -277,7 +277,7 @@
                 "issues": "https://github.com/bherila/auth-laravel/issues",
                 "source": "https://github.com/bherila/auth-laravel"
             },
-            "time": "2026-12-06T03:41:04+00:00"
+            "time": "2026-12-07T09:59:21+00:00"
         },
         {
             "name": "bherila/mcp-laravel-bridge",

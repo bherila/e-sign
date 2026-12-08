@@ -92,6 +92,16 @@ Schedule::command('bherila-auth:prune-dynamic-clients')
     ->name('oauth:prune-dynamic-clients');
 
 /*
+ * Refresh-token reuse detection's records (auth package v0.33.0): each token's family entry is
+ * kept until that token expires, so a replayed refresh token is still recognized after
+ * passport:purge removes its row. This deletes entries past their expiry and empty families.
+ */
+Schedule::command('bherila-auth:prune-refresh-token-families')
+    ->daily()
+    ->withoutOverlapping()
+    ->name('oauth:prune-refresh-token-families');
+
+/*
  * Re-read every published artifact once a week and check it still matches its row
  * (issue #40; docs/operations/retention.md).
  *
