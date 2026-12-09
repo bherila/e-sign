@@ -163,6 +163,47 @@ final class DraftRendererTest extends TestCase
         $this->assertSame([], glob($this->work.'/*') ?: []);
     }
 
+    public function test_a_read_the_kernel_refused_is_reported_in_the_drafts_terms(): void
+    {
+        // What pdfTeX under Landlock actually prints (staging, TeX Live 2026).
+        Process::fake(function (PendingProcess $process) {
+            file_put_contents($process->path.'/draft.log', "This is pdfTeX, Version 3.141592653-2.6-1.40.29 (TeX Live 2026)\n entering extended mode\n file:line:error style messages enabled.\n(./draft.tex\nLaTeX2e <2025-11-01>\n");
+
+            return Process::result(output: "(/etc/hostname\nf)/opt/toolchain/texlive/bin/x86_64-linux/pdflatex: /etc/hostname: Permission denied\n", exitCode: 1);
+        });
+
+        try {
+            $this->renderer()->render(DraftFormat::Latex, '\\input{/etc/hostname}', []);
+            $this->fail('Expected a refusal.');
+        } catch (DraftRenderFailed $e) {
+            $this->assertSame(DraftRenderFailed::RENDER_FAILED, $e->reason);
+            $this->assertSame(
+                ['Reading /etc/hostname is not allowed: a draft can use only its own text and the installed TeX packages.'],
+                $e->details['errors'],
+            );
+            $this->assertStringContainsString('Reading /etc/hostname is not allowed', $e->getMessage());
+            $this->assertStringNotContainsString('/opt/toolchain', $e->getMessage());
+        }
+    }
+
+    public function test_formats_are_offered_only_where_the_kernel_applies_the_rules_and_the_probe_is_cached(): void
+    {
+        $probes = 0;
+        Process::fake(function () use (&$probes) {
+            $probes++;
+
+            return Process::result(errorOutput: "setpriv: landlock_create_ruleset failed: Function not implemented\n", exitCode: 1);
+        });
+
+        $this->assertFalse($this->renderer()->supports(DraftFormat::Latex));
+        $this->assertFalse($this->renderer()->supports(DraftFormat::Markdown));
+        $this->assertSame(1, $probes, 'One probe, then the cached answer.');
+
+        cache()->flush();
+        Process::fake();
+        $this->assertTrue($this->renderer()->supports(DraftFormat::Latex));
+    }
+
     public function test_output_that_is_not_a_pdf_or_is_too_large_is_refused(): void
     {
         Process::fake(function (PendingProcess $process) {

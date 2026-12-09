@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Preparation\Drafting;
 
+use Illuminate\Contracts\Cache\Repository as Cache;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Process\Factory;
 use Throwable;
@@ -22,10 +23,13 @@ use Throwable;
  */
 final readonly class DraftRenderer
 {
+    private const int CONFINEMENT_PROBE_TTL_SECONDS = 300;
+
     public function __construct(
         private Repository $config,
         private Factory $processes,
         private DraftSandbox $sandbox,
+        private Cache $cache,
     ) {}
 
     /**
@@ -148,10 +152,16 @@ final readonly class DraftRenderer
             }
         }
 
-        return true;
+        // Last, so a deployment with drafting off or engines missing runs nothing. Cached: the
+        // compose page asks on every load, and a kernel does not gain or lose Landlock between.
+        return $this->cache->remember(
+            'esign:drafting:confines-files',
+            self::CONFINEMENT_PROBE_TTL_SECONDS,
+            fn (): bool => $this->sandbox->probeConfinement(),
+        );
     }
 
-    /** Whether this kernel applies the sandbox's Landlock rules. Runs `setpriv` once; renders nothing. */
+    /** Whether this kernel applies the sandbox's Landlock rules. Runs `setpriv` now; renders nothing. */
     public function confinesFiles(): bool
     {
         return $this->sandbox->probeConfinement();
