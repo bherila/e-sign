@@ -323,11 +323,22 @@ final readonly class DraftSandbox
         $text = str_replace([$dir.'/', $dir], ['', '.'], $log."\n".$output);
         $lines = preg_split('/\R/', $text) ?: [];
 
-        $lines = array_values(array_filter(array_map('trim', $lines), static fn (string $l): bool => $l !== ''));
+        $lines = array_values(array_filter(array_map('trim', $lines), static fn (string $l): bool => $l !== ''
+            // pdfTeX's banner under -file-line-error, which the "error" fallback below would pick.
+            && $l !== 'file:line:error style messages enabled.'));
+
+        // A read the kernel refused is fatal to pdfTeX, and it says so without `!`, naming its own
+        // binary: `<engine path>: /etc/passwd: Permission denied`. Say it in the draft's terms.
+        $denied = [];
+        foreach ($lines as $line) {
+            if (preg_match('/:\s+(\S+):\s+Permission denied$/', $line, $m) === 1) {
+                $denied[] = 'Reading '.$m[1].' is not allowed: a draft can use only its own text and the installed TeX packages.';
+            }
+        }
 
         // TeX marks an error with `!`, or `file:line:` under -file-line-error.
-        $errors = array_values(array_filter($lines, static fn (string $l): bool => str_starts_with($l, '!')
-            || preg_match('/^[^\s:]+\.(tex|md):\d+:/', $l) === 1));
+        $errors = [...$denied, ...array_values(array_filter($lines, static fn (string $l): bool => str_starts_with($l, '!')
+            || preg_match('/^[^\s:]+\.(tex|md):\d+:/', $l) === 1))];
 
         // Pandoc's own failures say "Error"; failing that, the last thing the engine said.
         if ($errors === []) {

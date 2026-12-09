@@ -83,6 +83,8 @@ final class DraftRenderingTest extends TestCase
                     $this->fail('Expected '.$read.' to be refused.');
                 } catch (DraftRenderFailed $e) {
                     $this->assertSame(DraftRenderFailed::RENDER_FAILED, $e->reason, $read);
+                    // Every target exists, so the only way this read fails is the kernel's denial.
+                    $this->assertStringContainsString('is not allowed', $e->getMessage(), $read);
                 }
             }
         }
