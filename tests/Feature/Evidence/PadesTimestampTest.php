@@ -59,6 +59,10 @@ final class PadesTimestampTest extends TestCase
                 break;
             } catch (TimestampTokenRejectedException $rejection) {
                 $refusals[] = $candidate.': '.$rejection->getMessage();
+            } catch (TimestampAuthorityUnreachableException $outage) {
+                // Reachable at the TCP probe but failing the request itself (an HTTP 5xx, a
+                // timeout): the authority's outage, not our request. The next one decides.
+                $refusals[] = $candidate.': '.$outage->getMessage();
             }
         }
 

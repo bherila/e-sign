@@ -42,6 +42,10 @@ class DraftingEnginesCommand extends Command
             ),
         );
 
+        $this->line($renderer->confinesFiles()
+            ? 'The renderer is confined by Landlock to its own install, the system libraries and its render directory.'
+            : 'The renderer cannot be confined here (setpriv from util-linux 2.40+ and a kernel with Landlock are needed), so nothing is rendered.');
+
         $this->line($renderer->capsFileSize()
             ? 'File sizes written by an engine are capped by prlimit.'
             : 'prlimit is not configured: only the deadline bounds how much an engine can write.');

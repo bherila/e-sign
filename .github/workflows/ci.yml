@@ -33,6 +33,7 @@ jobs:
       docker: ${{ github.event_name == 'schedule' && 'true' || steps.filter.outputs.docker }}
       licenses: ${{ github.event_name == 'schedule' && 'true' || steps.filter.outputs.licenses }}
       audit: ${{ github.event_name == 'schedule' && 'true' || steps.filter.outputs.licenses }}
+      drafting: ${{ github.event_name == 'schedule' && 'true' || steps.filter.outputs.drafting }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -88,6 +89,13 @@ jobs:
               - 'scripts/refresh-base-image-digests.sh'
               - 'scripts/e2e/**'
               - 'tests/EndToEnd/compose/**'
+            drafting:
+              - 'app/Domain/Preparation/Drafting/**'
+              - 'app/Providers/PreparationServiceProvider.php'
+              - 'config/esign.php'
+              - 'tests/Feature/Preparation/Drafting/**'
+              - 'composer.lock'
+              - '.github/workflows/ci.yml'
             licenses:
               - 'composer.json'
               - 'composer.lock'
@@ -481,6 +489,17 @@ jobs:
             exit 1
           fi
           grep -q "GET /sign/$envelope/session" <<<"$logs" || { echo "The signing session route is no longer logged"; exit 1; }
+          # The PDF viewer and field editor need the PDF.js worker served as JavaScript (a module
+          # worker under nosniff is refused otherwise) and its runtime files present.
+          worker=$(docker exec esign-smoke sh -c "grep -o 'assets/pdf\.worker[^\"]*' public/build/manifest.json | head -1")
+          test -n "$worker" || { echo "No PDF.js worker in the build manifest"; exit 1; }
+          type=$(curl -fsS -o /dev/null -w '%{content_type}' "http://localhost:8080/build/$worker")
+          case "$type" in
+            *javascript*) ;;
+            *) echo "The PDF.js worker $worker is served as '$type', not JavaScript"; exit 1 ;;
+          esac
+          curl -fsS -o /dev/null http://localhost:8080/vendor/pdfjs/standard_fonts/FoxitFixed.pfb \
+            || { echo "PDF.js runtime files are missing from the image"; exit 1; }
           docker rm -f esign-smoke >/dev/null
 
       - name: Smoke test document isolation under FPM
@@ -1015,9 +1034,45 @@ jobs:
           tail -n 200 storage/logs/laravel.log || true
           tail -n 200 auth-manager/storage/logs/laravel.log || true
 
+  drafting-engines:
+    name: Drafting confinement (real pdfTeX and Pandoc)
+    needs: changes
+    if: needs.changes.outputs.drafting == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    # Debian trixie, the production image's base: its util-linux (2.41) has setpriv's Landlock
+    # options, which the runner's own Ubuntu 24.04 (2.39) lacks. Without this job the real-engine
+    # tests skip everywhere, which is how TeX Live 2026 dropping openin_any went unnoticed.
+    container: php:8.5-cli-trixie
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the engines and PHP extensions
+        timeout-minutes: 8
+        run: |
+          set -eu
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            texlive-latex-base texlive-latex-recommended texlive-fonts-recommended lmodern \
+            pandoc poppler-utils util-linux unzip libpng-dev libzip-dev
+          docker-php-ext-install -j"$(nproc)" gd zip
+          curl -fsSLo /usr/local/bin/composer https://getcomposer.org/download/latest-2.x/composer.phar
+          chmod +x /usr/local/bin/composer
+          setpriv --version
+
+      - name: Install PHP dependencies
+        timeout-minutes: 4
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Prepare Laravel environment
+        run: cp .env.example .env && php artisan key:generate --no-interaction --force
+
+      - name: Real-engine drafting tests (no skips)
+        run: vendor/bin/phpunit --fail-on-skipped tests/Feature/Preparation/Drafting/DraftRenderingTest.php
+
   result:
     name: CI result
-    needs: [changes, test, database, auth-manager-integration, licenses, audit, image, compose-e2e, cpanel-e2e, seal-candidates, validation, pades-profile]
+    needs: [changes, test, database, drafting-engines, auth-manager-integration, licenses, audit, image, compose-e2e, cpanel-e2e, seal-candidates, validation, pades-profile]
     if: always()
     runs-on: ubuntu-24.04-arm
     steps:
@@ -1030,6 +1085,9 @@ jobs:
             exit 1
           fi
           if [[ "${{ needs.database.result }}" == "failure" || "${{ needs.database.result }}" == "cancelled" ]]; then
+            exit 1
+          fi
+          if [[ "${{ needs['drafting-engines'].result }}" == "failure" || "${{ needs['drafting-engines'].result }}" == "cancelled" ]]; then
             exit 1
           fi
           if [[ "${{ needs['auth-manager-integration'].result }}" == "failure" || "${{ needs['auth-manager-integration'].result }}" == "cancelled" ]]; then

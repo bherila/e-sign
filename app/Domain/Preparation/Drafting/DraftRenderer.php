@@ -136,7 +136,7 @@ final readonly class DraftRenderer
      */
     public function supports(DraftFormat $format): bool
     {
-        if (! $this->enabled()) {
+        if (! $this->enabled() || ! $this->sandbox->canConfine()) {
             return false;
         }
 
@@ -149,6 +149,12 @@ final readonly class DraftRenderer
         }
 
         return true;
+    }
+
+    /** Whether this kernel applies the sandbox's Landlock rules. Runs `setpriv` once; renders nothing. */
+    public function confinesFiles(): bool
+    {
+        return $this->sandbox->probeConfinement();
     }
 
     public function capsFileSize(): bool

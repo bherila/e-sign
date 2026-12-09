@@ -52,6 +52,8 @@ final class DraftHttpTest extends TestCase
             'esign.drafting.binaries.pandoc' => '/usr/bin/true',
             'esign.drafting.binaries.pdflatex' => '/usr/bin/true',
             'esign.drafting.binaries.prlimit' => '',
+            // Stands in for setpriv: the engines are faked, so nothing is confined or run.
+            'esign.drafting.binaries.setpriv' => '/usr/bin/true',
             'esign.drafting.latex_passes' => 1,
         ]);
 

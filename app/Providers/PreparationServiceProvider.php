@@ -71,6 +71,7 @@ class PreparationServiceProvider extends ServiceProvider
                 [
                     'env' => (string) $config->get('esign.drafting.binaries.env', '/usr/bin/env'),
                     'prlimit' => (string) $config->get('esign.drafting.binaries.prlimit', ''),
+                    'setpriv' => (string) $config->get('esign.drafting.binaries.setpriv', '/usr/bin/setpriv'),
                 ],
                 (int) $config->get('esign.drafting.timeout_seconds', 30),
                 (int) $config->get('esign.drafting.max_output_bytes', 20_971_520),

@@ -8,6 +8,7 @@ use App\Domain\Preparation\Drafting\DraftEngine;
 use App\Domain\Preparation\Drafting\DraftFormat;
 use App\Domain\Preparation\Drafting\DraftRenderer;
 use App\Domain\Preparation\Drafting\DraftRenderFailed;
+use App\Domain\Preparation\Drafting\DraftSandbox;
 use Illuminate\Process\PendingProcess;
 use Illuminate\Support\Facades\Process;
 use Tests\TestCase;
@@ -20,11 +21,17 @@ final class DraftRendererTest extends TestCase
 {
     private string $work;
 
+    /** A stand-in for util-linux's setpriv: an executable that succeeds. */
+    private string $setpriv;
+
     protected function setUp(): void
     {
         parent::setUp();
 
         $this->work = sys_get_temp_dir().'/esign-drafting-test-'.bin2hex(random_bytes(4));
+        $this->setpriv = sys_get_temp_dir().'/esign-fake-setpriv-'.bin2hex(random_bytes(4));
+        file_put_contents($this->setpriv, "#!/bin/sh\nexit 0\n");
+        chmod($this->setpriv, 0755);
 
         config([
             'esign.drafting.enabled' => true,
@@ -33,6 +40,7 @@ final class DraftRendererTest extends TestCase
             'esign.drafting.binaries.pdflatex' => '/usr/bin/true',
             'esign.drafting.binaries.env' => '/usr/bin/env',
             'esign.drafting.binaries.prlimit' => '/usr/bin/prlimit',
+            'esign.drafting.binaries.setpriv' => $this->setpriv,
             'esign.drafting.max_file_bytes' => 5_000_000,
         ]);
     }
@@ -40,6 +48,7 @@ final class DraftRendererTest extends TestCase
     protected function tearDown(): void
     {
         @rmdir($this->work);
+        @unlink($this->setpriv);
 
         parent::tearDown();
     }
@@ -68,10 +77,9 @@ final class DraftRendererTest extends TestCase
             $env = array_values(array_filter($argv, static fn (string $a): bool => preg_match('/^[A-Za-z_]+=/', $a) === 1));
             $names = array_map(static fn (string $a): string => strstr($a, '=', true), $env);
             $this->assertEqualsCanonicalizing(
-                ['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'openin_any', 'openout_any', 'shell_escape', 'TEXMFVAR', 'TEXMFCONFIG', 'TEXMFOUTPUT', 'max_print_line'],
+                ['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'openout_any', 'shell_escape', 'TEXMFVAR', 'TEXMFCONFIG', 'TEXMFOUTPUT', 'max_print_line'],
                 $names,
             );
-            $this->assertContains('openin_any=p', $argv);
             $this->assertContains('openout_any=p', $argv);
             $this->assertContains('shell_escape=f', $argv);
             $this->assertContains('HOME='.$process->path, $argv);
@@ -79,7 +87,8 @@ final class DraftRendererTest extends TestCase
 
             $prlimit = array_search('/usr/bin/prlimit', $argv, true);
             $this->assertIsInt($prlimit);
-            $this->assertSame(['/usr/bin/prlimit', '--fsize=5000000', '--', '/usr/bin/true', '-no-shell-escape'], array_slice($argv, $prlimit, 5));
+            $this->assertSame(['/usr/bin/prlimit', '--fsize=5000000', '--', $this->setpriv], array_slice($argv, $prlimit, 4));
+            $this->assertConfinedTo($argv, (string) $process->path, '/usr/bin/true');
             $this->assertContains('-halt-on-error', $argv);
             $this->assertStringStartsWith($this->work.'/render-', (string) $process->path);
 
@@ -111,7 +120,8 @@ final class DraftRendererTest extends TestCase
             array_slice($pandoc, $at - 1),
         );
         $this->assertEmpty(array_filter($pandoc, static fn (string $a): bool => str_starts_with($a, '--pdf-engine')));
-        $this->assertContains('openin_any=p', $pandoc, 'Pandoc runs inside the same confinement.');
+        $this->assertContains('openout_any=p', $pandoc, 'Pandoc runs inside the same confinement.');
+        $this->assertContains($this->setpriv, $pandoc, 'Pandoc runs under the same kernel rules.');
 
         foreach ([$commands[1], $commands[2]] as $pdftex) {
             $this->assertSame(['-no-shell-escape', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error', 'draft.tex'], array_slice($pdftex, -5));
@@ -173,6 +183,43 @@ final class DraftRendererTest extends TestCase
         $this->assertRefused(DraftRenderFailed::OUTPUT_INVALID, fn () => $this->renderer()->render(DraftFormat::Latex, 'x', []));
     }
 
+    public function test_nothing_renders_without_setpriv_or_where_the_kernel_refuses_the_rules(): void
+    {
+        Process::fake();
+        config(['esign.drafting.binaries.setpriv' => '/nonexistent/setpriv']);
+
+        $this->assertFalse($this->renderer()->supports(DraftFormat::Latex));
+        $this->assertRefused(DraftRenderFailed::ENGINE_UNAVAILABLE, fn () => $this->renderer()->render(DraftFormat::Latex, 'x', []));
+        Process::assertNothingRan();
+
+        config(['esign.drafting.binaries.setpriv' => $this->setpriv]);
+        Process::fake(fn () => Process::result(errorOutput: "setpriv: landlock_create_ruleset failed: Function not implemented\n", exitCode: 1));
+
+        $this->assertRefused(DraftRenderFailed::ENGINE_UNAVAILABLE, fn () => $this->renderer()->render(DraftFormat::Latex, 'x', []));
+        $this->assertFalse($this->renderer()->confinesFiles());
+    }
+
+    public function test_a_self_contained_install_is_readable_from_its_root_and_a_distribution_one_from_its_bin(): void
+    {
+        $root = sys_get_temp_dir().'/esign-texlive-'.bin2hex(random_bytes(4));
+        mkdir($root.'/bin/x86_64-linux', 0700, true);
+        touch($root.'/bin/x86_64-linux/pdftex');
+        symlink('pdftex', $root.'/bin/x86_64-linux/pdflatex');
+
+        try {
+            $real = (string) realpath($root);
+            $this->assertSame([$real.'/bin/x86_64-linux', $real], DraftSandbox::installTree($root.'/bin/x86_64-linux/pdflatex'));
+            $this->assertSame([(string) realpath('/usr/bin')], DraftSandbox::installTree('/usr/bin/env'), 'Never all of /usr.');
+            $this->assertSame([], DraftSandbox::installTree('/nonexistent/pdflatex'));
+        } finally {
+            @unlink($root.'/bin/x86_64-linux/pdflatex');
+            @unlink($root.'/bin/x86_64-linux/pdftex');
+            @rmdir($root.'/bin/x86_64-linux');
+            @rmdir($root.'/bin');
+            @rmdir($root);
+        }
+    }
+
     public function test_switched_off_or_missing_engines_render_nothing(): void
     {
         Process::fake();
@@ -208,6 +255,7 @@ final class DraftRendererTest extends TestCase
     {
         $this->artisan('esign:drafting:engines')
             ->expectsOutputToContain('Drafting is switched on.')
+            ->expectsOutputToContain('confined by Landlock')
             ->expectsOutputToContain('File sizes written by an engine are capped by prlimit.')
             ->assertSuccessful();
     }
@@ -215,6 +263,42 @@ final class DraftRendererTest extends TestCase
     private function renderer(): DraftRenderer
     {
         return $this->app->make(DraftRenderer::class);
+    }
+
+    /**
+     * The setpriv rules: every right Landlock's first ABI knows is handled, the render directory is
+     * the only place granted any write, and nothing above it is readable but the engine's own
+     * directory and the system paths.
+     *
+     * @param  list<string>  $argv
+     */
+    private function assertConfinedTo(array $argv, string $dir, string $engine): void
+    {
+        $at = array_search($this->setpriv, $argv, true);
+        $this->assertIsInt($at);
+        $this->assertSame(['--landlock-access', 'fs:execute,write-file,read-file,read-dir,remove-dir,remove-file,make-char,make-dir,make-reg,make-sock,make-fifo,make-block,make-sym'], array_slice($argv, $at + 1, 2));
+
+        $end = array_search('--', array_slice($argv, $at, preserve_keys: true), true);
+        $this->assertIsInt($end);
+        $this->assertSame($engine, $argv[$end + 1], 'The engine runs directly under setpriv.');
+
+        $rules = [];
+        for ($i = $at + 3; $i < $end; $i += 2) {
+            $this->assertSame('--landlock-rule', $argv[$i]);
+            [, $access, $path] = explode(':', $argv[$i + 1], 3);
+            $rules[$path] = $access;
+        }
+
+        $writable = array_keys(array_filter($rules, static fn (string $a): bool => str_contains($a, 'write')));
+        $this->assertSame(['/dev/null', $dir], $writable, 'The render directory is the only writable directory.');
+        $this->assertSame('read-file,write-file', $rules['/dev/null']);
+
+        $allowed = ['/usr/bin', '/usr/lib', '/usr/lib64', '/usr/share', '/etc/ld.so.cache', '/etc/texmf', '/var/lib/texmf', '/dev/null', (string) realpath(dirname($engine)), $dir];
+        foreach (array_keys($rules) as $path) {
+            $this->assertContains($path, $allowed, 'Unexpected readable path '.$path);
+        }
+        $this->assertArrayNotHasKey('/', $rules);
+        $this->assertArrayNotHasKey(base_path(), $rules);
     }
 
     private function assertRefused(string $reason, callable $render): void
