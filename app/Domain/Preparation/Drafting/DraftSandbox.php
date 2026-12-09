@@ -331,7 +331,7 @@ final readonly class DraftSandbox
         // binary: `<engine path>: /etc/passwd: Permission denied`. Say it in the draft's terms.
         $denied = [];
         foreach ($lines as $line) {
-            if (preg_match('/:\s+(\S+):\s+Permission denied$/', $line, $m) === 1) {
+            if (preg_match('/:\s+(\S+):\s+Permission denied$/D', $line, $m) === 1) {
                 $denied[] = 'Reading '.$m[1].' is not allowed: a draft can use only its own text and the installed TeX packages.';
             }
         }
