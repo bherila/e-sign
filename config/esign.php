@@ -27,13 +27,13 @@ return [
     'health' => [
         // Queue lag thresholds, in seconds, based on the oldest pending job's
         // available_at timestamp.
-        'queue_warn_seconds' => (int) env('ESIGN_HEALTH_QUEUE_WARN_SECONDS', 120),
-        'queue_fail_seconds' => (int) env('ESIGN_HEALTH_QUEUE_FAIL_SECONDS', 600),
+        'queue_warn_seconds' => 120,
+        'queue_fail_seconds' => 600,
 
         // Scheduler heartbeat thresholds, in seconds, based on a cache key a
         // scheduled task refreshes every minute (see routes/console.php).
-        'scheduler_warn_seconds' => (int) env('ESIGN_HEALTH_SCHEDULER_WARN_SECONDS', 180),
-        'scheduler_fail_seconds' => (int) env('ESIGN_HEALTH_SCHEDULER_FAIL_SECONDS', 600),
+        'scheduler_warn_seconds' => 180,
+        'scheduler_fail_seconds' => 600,
 
         // Signing certificate expiry threshold, in days, for the signing-material probe.
         'cert_warn_days' => (int) env('ESIGN_HEALTH_CERT_WARN_DAYS', 30),
@@ -332,9 +332,9 @@ return [
 
             // Bytes of a receiver's response body retained for diagnosis, after
             // redaction. Never the whole body.
-            'response_excerpt_bytes' => (int) env('ESIGN_WEBHOOK_RESPONSE_EXCERPT_BYTES', 1024),
+            'response_excerpt_bytes' => 1024,
 
-            'user_agent' => env('ESIGN_WEBHOOK_USER_AGENT', 'BWH-eSign-Webhooks/1'),
+            'user_agent' => 'BWH-eSign-Webhooks/1',
 
             // Age of the oldest overdue delivery, in seconds, at which the
             // webhook-backlog health probe warns and then fails.
@@ -1148,7 +1148,7 @@ return [
         // Uploaded workspace logos. PNG and JPEG only: SVG can carry script and
         // most mail clients will not render it. Small on purpose, since every
         // signing page and message carries it.
-        'logo_max_bytes' => (int) env('ESIGN_BRANDING_LOGO_MAX_BYTES', 524_288),
+        'logo_max_bytes' => 524_288,
         'logo_max_width' => 2000,
         'logo_max_height' => 1000,
     ],

@@ -138,7 +138,7 @@ from the database. See [`backups.md`](backups.md).
 | `OAUTH_PROVIDER`, `OAUTH_PROVIDER_URL` | Issuer. |
 | `OAUTH_CLIENT_ID` | Per-environment client id. |
 | `OAUTH_CLIENT_SECRET` | **Secret.** |
-| `OAUTH_REDIRECT_URI` | Must match the registered callback for `APP_URL`. |
+| `OAUTH_REDIRECT_URI` | Optional: defaults to `APP_URL` + `/auth/callback`. Set it only if the provider has a different callback registered. |
 
 ### OAuth for agents (optional — off unless set)
 
