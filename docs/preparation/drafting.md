@@ -50,9 +50,9 @@ Each route is under `/workspaces/{workspace}`, in `routes/drafting.php`. Every r
 
 Drafting is off by default (`ESIGN_DRAFTING_ENABLED=false`). Rendering runs a TeX engine over text a workspace member wrote, so a deployment opts in deliberately:
 
-1. Install the engines. On Debian or Ubuntu: `apt install pandoc texlive-latex-recommended texlive-latex-extra`. Add `util-linux` for `prlimit`; it is usually already present.
+1. Install the engines. On Debian or Ubuntu: `apt install pandoc texlive-latex-recommended texlive-latex-extra`. `util-linux` 2.40 or later provides `setpriv` (required: see the sandbox below) and `prlimit`; Debian 13 and the production image have it, Ubuntu 24.04 does not. The kernel needs Landlock (Linux 5.13 or later, with `landlock` in its LSM list), which most distribution kernels enable.
 2. Set `ESIGN_DRAFTING_ENABLED=true`, and point the `ESIGN_DRAFTING_*` binary settings at absolute paths if they are not in `/usr/bin`.
-3. Run `php artisan esign:drafting:engines`. It shows each engine's version, which formats render here, and whether file sizes are capped. It renders nothing.
+3. Run `php artisan esign:drafting:engines`. It shows each engine's version, which formats render here, whether the kernel applies the confinement, and whether file sizes are capped. It renders nothing.
 
 What renders is only what is installed. If a format's engine is missing, that format is refused with `engine_unavailable`, naming the engine. It is never rendered by something else. Packages work the same way: a LaTeX draft can `\usepackage` anything in the installed TeX trees, and a package that is not installed is a render error naming it.
 
@@ -118,9 +118,10 @@ No single escaping is right everywhere, so the variable has to move. Detection f
 Each render runs in `DraftSandbox`:
 
 - **A fresh directory** under `ESIGN_DRAFTING_WORK_PATH` (default `storage/app/drafting`). It holds only the source, and it is the engine's working directory, `HOME` and `TMPDIR`. It is removed afterwards, whatever happened.
+- **Kernel file confinement.** Each engine runs under Landlock rules applied by `setpriv`. It can read and execute its own install (the engine's directory, and for a self-contained install such as TeX Live's `<root>/bin/<platform>/pdftex` the whole `<root>`). It can read the system's shared libraries and data (`/usr/lib`, `/usr/lib64`, `/usr/share`, `/etc/ld.so.cache`, and a distribution TeX's `/etc/texmf` and `/var/lib/texmf`). It can read and write the render directory, and nothing else: not the application, its `.env` or config cache, `/etc`, or `/usr/local`. This is what refuses `\input{/etc/passwd}`, `\openin`, `\includegraphics` of an outside file and `..` paths. TeX itself no longer refuses them: TeX Live 2026 made kpathsea's `openin_any` a no-op. Where `setpriv` is missing, or the kernel cannot apply the rules, every render is refused with `engine_unavailable`, and the formats are not offered. Nothing renders unconfined.
 - **An empty environment** (`env -i`). No database password, mail key or app key is passed on. The variables that are set:
   - `PATH`.
-  - `openin_any=p` and `openout_any=p`. kpathsea's paranoid mode keeps every file pdfTeX opens inside the directory and the TeX trees: no absolute paths, no `..`, no dot files. This covers `\input`, `\openout` and image inclusion (`\includegraphics`, `\pdfximage`).
+  - `openout_any=p`. kpathsea's paranoid mode keeps what pdfTeX writes inside the directory. It does not confine reads (see above).
   - `shell_escape=f`, with `-no-shell-escape` as well, so `\write18` runs nothing.
   - `TEXMFVAR`, `TEXMFCONFIG` and `TEXMFOUTPUT`, inside the directory.
 - **A wall-clock deadline** (`ESIGN_DRAFTING_TIMEOUT_SECONDS`, 30 by default), after which the engine is killed (`timed_out`). This is what stops `\def\x{\x}\x`.
@@ -130,11 +131,11 @@ Each render runs in `DraftSandbox`:
 
 What the sandbox does not do:
 
-- It is not a container. The engine runs as the application's user, with that user's view of the filesystem through anything that does not go through kpathsea. That is why the engine list is closed.
+- It is not a container. The engine runs as the application's user, and can see what Landlock leaves readable: its own install and the system's shared libraries and data. Landlock does not confine reads of `/proc` entries the process already holds, or network sockets.
 - It is not a network boundary. Neither engine fetches anything as configured (Pandoc's `--sandbox` forbids it), but a deployment that wants a hard guarantee runs the application without outbound network access or puts the engines in a container of their own.
 - Memory is TeX's own fixed pools, and Pandoc's runtime. There is no separate cap.
 
-`tests/Feature/Preparation/Drafting/DraftRenderingTest.php` runs the real engines against these properties and is skipped where they are not installed. A deployment that switches drafting on can run it to see its own installation confine them. Each property was checked by switching it off and watching the test fail.
+`tests/Feature/Preparation/Drafting/DraftRenderingTest.php` runs the real engines against these properties and is skipped where they are not installed. CI runs it in a Debian 13 container with skips counted as failures (the `drafting-engines` job), so a change to the sandbox or the engines is tested against real pdfTeX and Pandoc. A deployment that switches drafting on can run it to see its own installation confine them. Each property was checked by switching it off and watching the test fail.
 
 ## Errors
 

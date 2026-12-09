@@ -647,6 +647,8 @@ return [
             'pdflatex' => (string) env('ESIGN_DRAFTING_PDFLATEX', '/usr/bin/pdflatex'),
             'env' => (string) env('ESIGN_DRAFTING_ENV', '/usr/bin/env'),
             'prlimit' => (string) env('ESIGN_DRAFTING_PRLIMIT', '/usr/bin/prlimit'),
+            // Landlock confinement (util-linux 2.40+). Required: nothing renders without it.
+            'setpriv' => '/usr/bin/setpriv',
         ],
 
         // PATH inside the sandbox: where pdfTeX finds its helpers (kpsewhich,

@@ -7,11 +7,12 @@ namespace App\Domain\Preparation\Drafting;
 /**
  * The programs a draft is rendered with, and only these.
  *
- * Each is one whose file access the sandbox can actually confine (docs/preparation/drafting.md,
- * "Engines"). pdfTeX opens every file through kpathsea, so `openin_any=p` and `openout_any=p`
- * keep it inside the render directory and the TeX trees, and `shell_escape=f` with
- * `-no-shell-escape` stops `\write18`. Pandoc runs with `--sandbox`, reads no file but its
- * input, and drives the same pdfTeX for its PDF.
+ * Each is one whose file access the sandbox has been tested to confine (docs/preparation/drafting.md,
+ * "Engines"). The kernel's Landlock rules (DraftSandbox) keep pdfTeX's reads to its own install,
+ * the system's shared data and the render directory, `openout_any=p` keeps its writes in the
+ * directory, and `shell_escape=f` with `-no-shell-escape` stops `\write18`. Pandoc runs with
+ * `--sandbox` under the same rules, reads no file but its input, and drives the same pdfTeX for
+ * its PDF.
  *
  * Left out on purpose:
  *
