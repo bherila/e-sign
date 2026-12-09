@@ -489,6 +489,17 @@ jobs:
             exit 1
           fi
           grep -q "GET /sign/$envelope/session" <<<"$logs" || { echo "The signing session route is no longer logged"; exit 1; }
+          # The PDF viewer and field editor need the PDF.js worker served as JavaScript (a module
+          # worker under nosniff is refused otherwise) and its runtime files present.
+          worker=$(docker exec esign-smoke sh -c "grep -o 'assets/pdf\.worker[^\"]*' public/build/manifest.json | head -1")
+          test -n "$worker" || { echo "No PDF.js worker in the build manifest"; exit 1; }
+          type=$(curl -fsS -o /dev/null -w '%{content_type}' "http://localhost:8080/build/$worker")
+          case "$type" in
+            *javascript*) ;;
+            *) echo "The PDF.js worker $worker is served as '$type', not JavaScript"; exit 1 ;;
+          esac
+          curl -fsS -o /dev/null http://localhost:8080/vendor/pdfjs/standard_fonts/FoxitFixed.pfb \
+            || { echo "PDF.js runtime files are missing from the image"; exit 1; }
           docker rm -f esign-smoke >/dev/null
 
       - name: Smoke test document isolation under FPM

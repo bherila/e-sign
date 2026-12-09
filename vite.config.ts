@@ -105,6 +105,16 @@ export default defineConfig({
   build: {
     rollupOptions: {
       external: (id) => /\.test\.[tj]sx?$/.test(id) || id.includes('/__tests__/'),
+      output: {
+        // PDF.js ships its worker as `.mjs`, and a `?url` import keeps the extension. Neither
+        // nginx's nor Apache's stock MIME maps know `.mjs`, so it is served as
+        // application/octet-stream, and under `nosniff` the browser refuses it as a module
+        // worker: no page renders in the viewer or the field editor. As `.js` it is
+        // JavaScript to every server.
+        assetFileNames: (asset) => (asset.names.some((name) => name.endsWith('.mjs'))
+          ? 'assets/[name]-[hash].js'
+          : 'assets/[name]-[hash][extname]'),
+      },
     }
   }
 });

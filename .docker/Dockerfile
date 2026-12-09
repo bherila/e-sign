@@ -144,6 +144,8 @@ COPY .docker/php/opcache-prod.ini /usr/local/etc/php/conf.d/zz-opcache-prod.ini
 COPY --chown=www-data:www-data . /var/www/html
 COPY --chown=www-data:www-data --from=vendor /app/vendor /var/www/html/vendor
 COPY --chown=www-data:www-data --from=assets /app/public/build /var/www/html/public/build
+# PDF.js fetches its fonts, cmaps, wasm and ICC profiles by path at runtime (vite.config.ts).
+COPY --chown=www-data:www-data --from=assets /app/public/vendor/pdfjs /var/www/html/public/vendor/pdfjs
 # LGPL notices obligation (THIRD_PARTY_NOTICES.md documents which dependency): ship the notices
 # and the application's own license alongside the code, not just inside the app tree.
 RUN mkdir -p /usr/share/doc/bwh-esign
