@@ -290,9 +290,10 @@ final class DraftRendererTest extends TestCase
         }
 
         $writable = array_keys(array_filter($rules, static fn (string $a): bool => str_contains($a, 'write')));
-        $this->assertSame([$dir], $writable);
+        $this->assertSame(['/dev/null', $dir], $writable, 'The render directory is the only writable directory.');
+        $this->assertSame('read-file,write-file', $rules['/dev/null']);
 
-        $allowed = ['/usr/lib', '/usr/lib64', '/usr/share', '/etc/ld.so.cache', '/etc/texmf', '/var/lib/texmf', (string) realpath(dirname($engine)), $dir];
+        $allowed = ['/usr/bin', '/usr/lib', '/usr/lib64', '/usr/share', '/etc/ld.so.cache', '/etc/texmf', '/var/lib/texmf', '/dev/null', (string) realpath(dirname($engine)), $dir];
         foreach (array_keys($rules) as $path) {
             $this->assertContains($path, $allowed, 'Unexpected readable path '.$path);
         }

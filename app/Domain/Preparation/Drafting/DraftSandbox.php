@@ -46,10 +46,15 @@ final readonly class DraftSandbox
 
     /**
      * Read-only for every engine, where they exist: shared libraries, shared data (fonts, a
-     * distribution's TeX trees under /usr/share), and a distribution TeX's configuration and
-     * generated formats. /usr/local is left out: PHP's own configuration lives there.
+     * distribution's TeX trees under /usr/share), a distribution TeX's configuration and
+     * generated formats, and the system's programs. kpathsea runs `mktexpk`, a shell script, to
+     * generate a bitmap font a document needs and the install lacks; whatever it runs inherits
+     * these same rules. /usr/local is left out: PHP's own configuration lives there.
      */
-    private const array SYSTEM_READ = ['/usr/lib', '/usr/lib64', '/usr/share', '/etc/ld.so.cache', '/etc/texmf', '/var/lib/texmf'];
+    private const array SYSTEM_READ = ['/usr/bin', '/usr/lib', '/usr/lib64', '/usr/share', '/etc/ld.so.cache', '/etc/texmf', '/var/lib/texmf'];
+
+    /** Files any engine may also write: `mktexpk` and kpathsea send output to /dev/null. */
+    private const array SYSTEM_WRITE = ['/dev/null'];
 
     /**
      * @param  array<string, string>  $binaries  Absolute paths: `env` and `setpriv`, and optionally
@@ -226,6 +231,12 @@ final readonly class DraftSandbox
         foreach ([...self::SYSTEM_READ, ...self::installTree($binary)] as $path) {
             if (file_exists($path)) {
                 $rules[$path] = is_dir($path) ? self::READ : 'read-file';
+            }
+        }
+
+        foreach (self::SYSTEM_WRITE as $path) {
+            if (file_exists($path)) {
+                $rules[$path] = 'read-file,write-file';
             }
         }
 
