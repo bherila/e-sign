@@ -19,9 +19,9 @@
         "ext-openssl": "*",
         "ext-zip": "*",
         "aws/aws-php-sns-message-validator": "^1.10",
-        "bherila/auth-laravel": "^0.33.0",
+        "bherila/auth-laravel": "^0.33.1",
         "bherila/mcp-laravel-bridge": "^0.7.0",
-        "laravel/framework": "^13.44.1",
+        "laravel/framework": "^13.46.0",
         "laravel/passport": "^13.12",
         "laravel/tinker": "^3.0",
         "league/flysystem-aws-s3-v3": "^3.0",
@@ -38,7 +38,7 @@
         "laravel/pint": "^1.32",
         "mockery/mockery": "^1.6",
         "nunomaduro/collision": "^8.6",
-        "phpunit/phpunit": "^13.4.8"
+        "phpunit/phpunit": "^13.5.1"
     },
     "autoload": {
         "psr-4": {

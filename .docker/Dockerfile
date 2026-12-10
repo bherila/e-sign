@@ -81,7 +81,7 @@ FROM base AS dev
 RUN apt-get update && apt-get install -y --no-install-recommends git \
     && curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
-    && corepack enable && corepack prepare pnpm@12.23.0 --activate \
+    && corepack enable && corepack prepare pnpm@12.26.0 --activate \
     && rm -rf /var/lib/apt/lists/*
 ENV APP_ENV=local
 # Runs as root so bind-mounted source owned by the host user stays writable; php-fpm workers still
@@ -108,7 +108,7 @@ RUN --mount=type=cache,target=/tmp/cache \
 # ---------- assets: compile the frontend bundle ----------
 FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:01d566e8d94d8c619591d78652babfccd3c6992a3dffa9ed5ab39e11cf6c70e9 AS assets
 WORKDIR /app
-RUN corepack enable && corepack prepare pnpm@12.23.0 --activate
+RUN corepack enable && corepack prepare pnpm@12.26.0 --activate
 # pnpm-workspace.yaml carries install policy (overrides, allowBuilds); it must be present before install.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY scripts/spotlight-noindex.mjs ./scripts/
