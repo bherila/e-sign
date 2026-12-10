@@ -62,37 +62,46 @@ use Illuminate\Support\Facades\Route;
 
 Route::middleware(['web', SigningSecurityHeaders::class])
     ->whereUlid(['envelope', 'recipient'])
-    ->where(['token' => '[A-Za-z0-9_-]{'.SigningToken::ENCODED_LENGTH.'}'])
     ->name('signing.')
     ->group(function (): void {
 
         /*
-        | The invitation link. Safe for a scanner: it renders the agreement's
-        | title, who sent it, and who is being asked to sign, and does nothing.
+        | The token constraint is a nested group, not a second `->where()` on the
+        | group above: a route registrar keeps one `where` attribute, so a second
+        | call replaced `whereUlid()` and left `{envelope}` and `{recipient}`
+        | unconstrained. Nested groups merge their constraints.
+        | tests/Feature/Signing/SigningRoutePatternsTest.php pins every one.
         */
-        Route::get('/sign/{envelope}/{token}', [SigningLandingController::class, 'show'])
-            ->name('landing');
+        Route::where(['token' => '[A-Za-z0-9_-]{'.SigningToken::ENCODED_LENGTH.'}'])->group(function (): void {
 
-        /*
-        | The Continue button. The only route that spends an invitation. When the
-        | envelope, its workspace, or the deployment asks for a mailed code, this
-        | endpoint serves both halves of that exchange — see the controller.
-        */
-        Route::post('/sign/{envelope}/{token}/start', [SigningLandingController::class, 'start'])
-            ->name('start');
+            /*
+            | The invitation link. Safe for a scanner: it renders the agreement's
+            | title, who sent it, and who is being asked to sign, and does nothing.
+            */
+            Route::get('/sign/{envelope}/{token}', [SigningLandingController::class, 'show'])
+                ->name('landing');
 
-        /*
-        | "Send me a code" on a refused invitation link, and the code it mails.
-        | Re-verifies the mailbox from a link that has already been spent, so the
-        | signer can carry on in another browser. The first answers every token
-        | with the same page and decides on the queue whether to mail anything —
-        | see App\Domain\Signing\Sessions\SpentLinkReverification.
-        */
-        Route::post('/sign/{envelope}/{token}/code', [SpentLinkReverifyController::class, 'request'])
-            ->name('reverify.request');
+            /*
+            | The Continue button. The only route that spends an invitation. When the
+            | envelope, its workspace, or the deployment asks for a mailed code, this
+            | endpoint serves both halves of that exchange — see the controller.
+            */
+            Route::post('/sign/{envelope}/{token}/start', [SigningLandingController::class, 'start'])
+                ->name('start');
 
-        Route::post('/sign/{envelope}/{token}/code/verify', [SpentLinkReverifyController::class, 'verify'])
-            ->name('reverify.verify');
+            /*
+            | "Send me a code" on a refused invitation link, and the code it mails.
+            | Re-verifies the mailbox from a link that has already been spent, so the
+            | signer can carry on in another browser. The first answers every token
+            | with the same page and decides on the queue whether to mail anything —
+            | see App\Domain\Signing\Sessions\SpentLinkReverification.
+            */
+            Route::post('/sign/{envelope}/{token}/code', [SpentLinkReverifyController::class, 'request'])
+                ->name('reverify.request');
+
+            Route::post('/sign/{envelope}/{token}/code/verify', [SpentLinkReverifyController::class, 'verify'])
+                ->name('reverify.verify');
+        });
 
         /*
         | Everything past here needs the esign_signing cookie and a session whose

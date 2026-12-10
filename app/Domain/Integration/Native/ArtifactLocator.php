@@ -35,6 +35,17 @@ use App\Domain\Signing\Models\Envelope;
 interface ArtifactLocator
 {
     /**
+     * The `{artifact}` route parameter, on every route that takes one.
+     *
+     * A safe character class rather than a ULID, because the id's shape belongs to whatever
+     * records the artifact — but with no `.`, so `.` and `..` can never reach a locator as an
+     * id (docs/security/review-2026-09.md finding A-7). `/` and `\` are outside the class too.
+     * Every producer fits it: finalization's artifact `public_id` is a ULID, and the signed
+     * download link's {@see EnvelopeDownloadLinks::EVIDENCE_BUNDLE} is `evidence-bundle`.
+     */
+    public const ID_PATTERN = '[A-Za-z0-9_-]{1,128}';
+
+    /**
      * Every retrievable artifact of this envelope, oldest first.
      *
      * An empty list is the honest answer for an envelope that has not completed, for one

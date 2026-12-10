@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Domain\Integration\Native\ArtifactLocator;
 use App\Http\Controllers\Api\V1\ContractController;
 use App\Http\Controllers\Api\V1\ContractImportController;
 use App\Http\Controllers\Api\V1\EnvelopeArtifactController;
@@ -195,7 +196,7 @@ Route::prefix('v1')
         Route::get('/downloads/{envelope}/{artifact}', SignedDownloadController::class)
             ->middleware('signed')
             ->whereUlid('envelope')
-            ->where('artifact', '[A-Za-z0-9._-]{1,128}')
+            ->where('artifact', ArtifactLocator::ID_PATTERN)
             // A contract with App\Domain\Integration\Native\EnvelopeDownloadLinks::ROUTE.
             ->name('downloads.show');
 
@@ -256,7 +257,7 @@ Route::prefix('v1')
                     // is constrained to a safe character class rather than to a ULID this
                     // module does not own.
                     Route::get('/{envelope}/artifacts/{artifact}/download', [EnvelopeArtifactController::class, 'download'])
-                        ->where('artifact', '[A-Za-z0-9._-]{1,128}')
+                        ->where('artifact', ArtifactLocator::ID_PATTERN)
                         ->name('artifacts.download');
                 });
 

@@ -277,8 +277,11 @@ ceiling does not confirm the address. `SigningSecurityHeadersTest` asserts the h
 policy, that every POST gathers CSRF protection, and with `Log::spy()` that a full sequence logs
 nothing at all. `ReturnUrlPolicyTest` covers the allowlist.
 
-One accepted residual: the resolver's `GET` is an unthrottled existence oracle against an 80-bit
-identifier ([`review-2026-09.md`](review-2026-09.md) G-3).
+The resolver's `GET` used to be an unthrottled existence oracle against an 80-bit identifier
+([`review-2026-09.md`](review-2026-09.md) G-3); it is now fixed (this change).
+`LegacyRecipientResolverTest` pins that an unknown identifier gets the same form, the same
+POST answers and the same per-client budgets as a real one, and that the form is limited per
+client address; `SigningRoutePatternsTest` pins every guest route's parameter patterns.
 
 ### 11. Runtime portability — **partly proven**
 

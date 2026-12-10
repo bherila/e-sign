@@ -63,9 +63,12 @@ final readonly class Page
         $limit = max(1, min($limit, self::MAX_LIMIT));
         $table = $query->getModel()->getTable();
         $key = $table.'.'.$query->getModel()->getKeyName();
+        // A cursor is a position in one list read in one direction; one issued for another is
+        // refused rather than reinterpreted (Cursor).
+        $scope = $table.':'.($newestFirst ? 'desc' : 'asc');
 
         if ($cursor !== null && $cursor !== '') {
-            $query->where($key, $newestFirst ? '<' : '>', Cursor::decode($cursor));
+            $query->where($key, $newestFirst ? '<' : '>', Cursor::decode($cursor, $scope));
         }
 
         // Newest first walks the same key downwards, so a cursor still names the last row seen
@@ -78,7 +81,7 @@ final readonly class Page
 
         return new self(
             array_values($page->all()),
-            $hasMore && $last instanceof Model ? Cursor::encode((int) $last->getKey()) : null,
+            $hasMore && $last instanceof Model ? Cursor::encode((int) $last->getKey(), $scope) : null,
         );
     }
 

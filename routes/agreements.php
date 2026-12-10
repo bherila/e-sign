@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Domain\Integration\Native\ArtifactLocator;
 use App\Http\Controllers\Agreements\AgreementComposeController;
 use App\Http\Controllers\Agreements\AgreementController;
 use App\Http\Controllers\Agreements\AgreementListController;
@@ -61,9 +62,10 @@ Route::middleware(['web', 'auth', 'provider-session'])
             ->name('recipients.correct-contact');
 
         // Attachments, streamed through the app (docs/BLOB_STORAGE.md). The artifact id's shape
-        // belongs to finalization, so it is constrained to a safe class rather than a ULID.
+        // belongs to finalization, so it is constrained to a safe class rather than a ULID, and
+        // one without `.` (ArtifactLocator::ID_PATTERN).
         Route::get('/{envelope}/artifacts/{artifact}/download', [AgreementController::class, 'download'])
-            ->where('artifact', '[A-Za-z0-9._-]{1,128}')
+            ->where('artifact', ArtifactLocator::ID_PATTERN)
             ->name('artifacts.download');
         Route::get('/{envelope}/evidence-bundle', [AgreementController::class, 'bundle'])->name('evidence-bundle');
     });

@@ -139,7 +139,7 @@ final class AnchoredPatternTest extends TestCase
 
         $this->expectException(ApiException::class);
 
-        Cursor::decode($forged);
+        Cursor::decode($forged, 'templates:asc');
     }
 
     public function test_a_template_version_number_with_a_trailing_newline_is_not_a_version_number(): void
