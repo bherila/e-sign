@@ -117,7 +117,12 @@ Access tokens last 15 minutes and the client refreshes them by itself for up to 
 inactivity. To disconnect, use **Disconnect** on the workspace's **Connected agents** page
 ([docs/operations/workspace-settings.md](../operations/workspace-settings.md#connected-agents)):
 the client's tokens for that workspace are revoked at once, its next call is `401`, and it cannot
-refresh. Download links it was already given keep working until they expire, up to 15 minutes
+refresh. The end is permanent: a token request the client already had under way issues nothing
+afterwards, and nothing from before the disconnect works again even after you connect the client
+again, which starts afresh with a new consent. Being removed from the workspace, or having connect
+turned off there, ends every connection of yours there the same way; rejoining or having it turned
+back on revives none of them ([agent-oauth.md](../operations/agent-oauth.md#generations)).
+Download links it was already given keep working until they expire, up to 15 minutes
 ([below](#download-links)). Owners and administrators can disconnect anyone's connection there. Removing the server
 from the client alone leaves its tokens to expire. An operator can also refuse every OAuth token
 at once by turning the OAuth server off.
@@ -482,7 +487,7 @@ Every `tools/call` writes one structured log line, `MCP tool call`, at `info`, t
 | `caller_kind` | `service_credential` (with `credential_prefix`, the public `esk_…` prefix) or `oauth` (with `oauth_client_id`, `person_ref`, `connection_id` and `token_ref`) |
 | `workspace_id` | the workspace's internal id |
 | `person_ref` | OAuth only: the person, as an opaque keyed reference (`prs_…`, an HMAC of their user id under a key derived from `APP_KEY`), never a name or an email address |
-| `connection_id` | OAuth only: the public id of the connection (person, client, workspace) that the Connected agents page and the disconnect audit event name; the same across every refresh. Null for a token older than the connection record |
+| `connection_id` | OAuth only: the public id of the connection (person, client, workspace) that the Connected agents page and the disconnect audit event name; the same across every refresh, disconnect and fresh consent. It names the connection, not a refresh-token family: each consent starts a new family ([agent-oauth.md](../operations/agent-oauth.md#generations)) |
 | `token_ref` | OAuth only: the access token used, as an opaque keyed reference to its id (`tok_…`); it changes on every refresh |
 
 A tool runs its REST operation in-process, and for an OAuth caller that request writes its own

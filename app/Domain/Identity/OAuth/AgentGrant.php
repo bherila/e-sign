@@ -26,8 +26,8 @@ final readonly class AgentGrant
      * @param  bool  $maySend  Whether the person's agent permissions let their agents send, cancel and
      *                         resend invitations (App\Domain\Identity\Agents\MemberAgentPermissions).
      * @param  string|null  $connectionId  The public id of the {@see AgentConnection} for this person, client and
-     *                                     workspace, for log lines; null for a token issued before that
-     *                                     record existed. Never read to authorize anything.
+     *                                     workspace, for log lines. Every OAuth grant has one: a token is
+     *                                     accepted only while its generation is that connection's.
      */
     public function __construct(
         public User $person,
@@ -70,8 +70,9 @@ final readonly class AgentGrant
      * - `person_ref`: the person, as an opaque keyed reference ({@see LogPseudonym::person()}).
      * - `connection_id`: the connection (this person, this client, this workspace), the public id
      *   the Connected agents page and the `identity.agent_connection_disconnected` audit event use.
-     *   It survives every refresh, so it is the grant's family: every token the connection was
-     *   ever issued carries it.
+     *   It survives every refresh, disconnect and fresh consent, so it names the connection, not
+     *   a refresh-token family: one connection can hold several families over time (one per
+     *   consent), which the auth package records in `oauth_refresh_token_families`.
      * - `token_ref`: the one access token used ({@see LogPseudonym::token()}), which changes on
      *   every refresh, so a call made with a token issued before a disconnect can be told from one
      *   made after a fresh consent.
