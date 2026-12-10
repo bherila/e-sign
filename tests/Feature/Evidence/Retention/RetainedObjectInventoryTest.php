@@ -369,7 +369,9 @@ class RetainedObjectInventoryTest extends TestCase
         Storage::disk($target['disk'])->delete($target['path']);
 
         $inventory = $this->verifyObjects([RetainedObjectClass::PublishedArtifact])[RetainedObjectClass::PublishedArtifact->value];
-        $run = app(ArtifactIntegrityVerifier::class)->verify();
+        // Published artifacts only, as the restore drill runs it: the instance also holds an
+        // imported contract document, which the inventory re-reads as a class of its own.
+        $run = app(ArtifactIntegrityVerifier::class)->verify(storedDocuments: false);
 
         $this->assertSame($checked, $inventory->checked);
         $this->assertSame($checked, $run->artifacts_checked);

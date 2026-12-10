@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Evidence\Retention\Console;
 
+use App\Domain\Evidence\Finalization\Artifacts\ArtifactStorageKey;
 use App\Domain\Evidence\Retention\ArtifactIntegrityVerifier;
 use App\Domain\Evidence\Retention\ArtifactVerificationRun;
 use App\Domain\Evidence\Retention\Inventory\PublishedArtifactRule;
@@ -14,7 +15,8 @@ use Throwable;
 
 /**
  * Re-reads every published artifact, recomputes its SHA-256, and re-validates the executed
- * PDFs.
+ * PDFs; and re-reads every imported contract document whose bytes are kept, checking it still
+ * hashes to its recorded SHA-256.
  *
  * Output is shaped for a scheduled job: one line per problem, a summary, and a non-zero exit
  * status the moment anything did not match. `routes/console.php` runs it weekly, and the
@@ -40,10 +42,10 @@ final class VerifyArtifactsCommand extends Command
 {
     protected $signature = 'esign:artifacts:verify
         {--workspace= : Restrict to one workspace, by public id}
-        {--since= : Only artifacts published at or after this date/time (e.g. 2026-01-01, -30 days)}
-        {--key-id= : Only artifacts sealed under this seal key id}';
+        {--since= : Only artifacts published (and contract documents imported) at or after this date/time (e.g. 2026-01-01, -30 days)}
+        {--key-id= : Only artifacts sealed under this seal key id (imported contract documents are skipped)}';
 
-    protected $description = 'Re-read every published artifact and check its digest and seal still match the row';
+    protected $description = 'Re-read every published artifact and imported contract document and check its digest (and seal) still match the row';
 
     public function handle(ArtifactIntegrityVerifier $verifier): int
     {
@@ -69,17 +71,28 @@ final class VerifyArtifactsCommand extends Command
 
         $keyId = $this->option('key-id') === null ? null : (string) $this->option('key-id');
 
-        $run = $verifier->verify($workspace, $since, sealKeyId: $keyId);
+        $importedDocuments = 0;
+        $run = $verifier->verify(
+            $workspace,
+            $since,
+            static function (string $id, string $kind) use (&$importedDocuments): void {
+                if ($kind === ArtifactStorageKey::IMPORTED_KIND) {
+                    $importedDocuments++;
+                }
+            },
+            sealKeyId: $keyId,
+        );
 
         foreach ($run->findings ?? [] as $finding) {
             $this->error(ArtifactVerificationRun::describeFinding($finding));
         }
 
         $this->line(sprintf(
-            '%d artifact(s) checked%s: %d digest mismatch(es), %d missing or unreadable object(s), '
+            '%d artifact(s) checked%s%s: %d digest mismatch(es), %d missing or unreadable object(s), '
             .'%d invalid seal(s), %d unresolvable seal key(s).',
             $run->artifacts_checked,
             $keyId === null ? '' : ' sealed under key id '.$keyId,
+            $importedDocuments === 0 ? '' : sprintf(', %d of them imported contract document(s)', $importedDocuments),
             $run->digest_mismatches,
             $run->missing_objects,
             $run->invalid_signatures,
@@ -121,7 +134,8 @@ final class VerifyArtifactsCommand extends Command
 
         $this->info(
             'Every published artifact whose purge has not been decided still matches its recorded digest '
-            .'and verifies against the certificate for the seal key it records. Run '.$run->public_id.'.'
+            .'and verifies against the certificate for the seal key it records, and every imported contract '
+            .'document whose bytes are kept still matches its recorded digest. Run '.$run->public_id.'.'
         );
 
         return self::SUCCESS;

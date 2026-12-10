@@ -6,6 +6,7 @@ namespace App\Domain\Evidence\Retention;
 
 use App\Domain\Evidence\Contracts\ArtifactValidator;
 use App\Domain\Evidence\Contracts\RetentionAnchors;
+use App\Domain\Evidence\Contracts\VerifiableDocuments;
 use App\Domain\Evidence\Finalization\Artifacts\ArtifactKind;
 use App\Domain\Evidence\Finalization\Artifacts\ArtifactStore;
 use App\Domain\Evidence\Finalization\Exceptions\ArtifactStorageException;
@@ -82,6 +83,17 @@ use stdClass;
  * (`envelope_state`), because the operator's next step differs: the object may have been lost,
  * or removed by a purge this database does not record (docs/operations/backups.md).
  *
+ * ## Documents kept outside `artifacts`
+ *
+ * A module above this one can store documents through the same {@see ArtifactStore} without an
+ * `artifacts` row — the Contracts module keeps imported executed PDFs and the letters of recorded
+ * notices byte for byte, with its own SHA-256. {@see VerifiableDocuments} lists them, and each is
+ * checked like an artifact that carries no seal: present, readable, and hashing to its recorded
+ * digest. They are counted in the same totals and reported with the same problems, a finding
+ * naming the document and what it belongs to (`document`, `contract`) in place of an
+ * artifact and an envelope. Documents whose bytes retention removed are not listed. A run narrowed
+ * to one seal key skips them: nothing here sealed them.
+ *
  * The `--workspace` and `--since` filters narrow the run, and both are recorded on the run
  * row: a narrow run is not evidence about the artifacts it did not look at, and the probe
  * needs to be able to say so.
@@ -97,12 +109,16 @@ final readonly class ArtifactIntegrityVerifier
      */
     public const MAX_FINDINGS = 50;
 
+    /** Distinct stored-document objects whose reading is remembered at once; past it, one is read again. */
+    private const DOCUMENT_MEMO_LIMIT = 10_000;
+
     public function __construct(
         private ConnectionInterface $db,
         private ArtifactStore $store,
         private ArtifactValidator $validator,
         private SealCertificateDirectory $certificates,
         private RetentionAnchors $anchors,
+        private VerifiableDocuments $documents,
     ) {}
 
     /**
@@ -114,20 +130,32 @@ final readonly class ArtifactIntegrityVerifier
      *                                                                command can stream progress.
      * @param  string|null  $sealKeyId  Restrict to artifacts sealed under one key id — the
      *                                  post-rotation question, "do the documents sealed by the
-     *                                  key I just retired still verify?"
+     *                                  key I just retired still verify?" Documents kept outside
+     *                                  `artifacts` carry no seal and are skipped.
+     * @param  bool  $storedDocuments  Also check the documents {@see VerifiableDocuments} lists.
+     *                                 Off only for a caller that already re-reads them another
+     *                                 way (the restore drill's retained-object inventory). A run
+     *                                 without them is returned but not recorded: the readiness
+     *                                 probe reads the last recorded run as the verdict on every
+     *                                 stored document, and this one did not read them all.
      */
     public function verify(
         ?string $workspacePublicId = null,
         ?CarbonImmutable $since = null,
         ?Closure $onArtifact = null,
         ?string $sealKeyId = null,
+        bool $storedDocuments = true,
     ): ArtifactVerificationRun {
-        $run = ArtifactVerificationRun::create([
+        $run = new ArtifactVerificationRun([
             'workspace_public_id' => $workspacePublicId,
             'published_since' => $since,
             'seal_key_id' => $sealKeyId,
             'started_at' => CarbonImmutable::now(),
         ]);
+
+        if ($storedDocuments) {
+            $run->save();
+        }
 
         $checked = 0;
         $mismatches = 0;
@@ -168,6 +196,26 @@ final readonly class ArtifactIntegrityVerifier
             }
         }
 
+        if ($storedDocuments && $sealKeyId === null) {
+            /** @var array<string, array{0: string, 1: string|null}> $readings */
+            $readings = [];
+
+            foreach ($this->documents->forVerification($workspacePublicId, $since) as $document) {
+                $checked++;
+                $problem = $this->inspectDocument($document, $readings, $findings);
+
+                match ($problem) {
+                    'digest_mismatch' => $mismatches++,
+                    'missing', 'unreadable' => $missing++,
+                    default => null,
+                };
+
+                if ($onArtifact !== null) {
+                    $onArtifact($document->publicId, $document->kind, $problem === null);
+                }
+            }
+        }
+
         $run->fill([
             'finished_at' => CarbonImmutable::now(),
             'artifacts_checked' => $checked,
@@ -177,9 +225,12 @@ final readonly class ArtifactIntegrityVerifier
             'unresolvable_keys' => $unresolvable,
             'passed' => $mismatches + $missing + $invalid + $unresolvable === 0,
             'findings' => $findings === [] ? null : $findings,
-        ])->save();
+        ]);
 
-        $run->refresh();
+        if ($storedDocuments) {
+            $run->save();
+            $run->refresh();
+        }
         $run->exemptions = $exemptions;
         $run->softDeletedChecked = $softDeleted;
 
@@ -277,6 +328,67 @@ final readonly class ArtifactIntegrityVerifier
         }
 
         return $this->checkAttribution($artifact, $report->signerFingerprint, $findings);
+    }
+
+    /**
+     * Present, readable, and hashing to the digest recorded when it was stored. Several documents
+     * can name one content-addressed object, so each object is read once per run.
+     *
+     * @param  array<string, array{0: string, 1: string|null}>  $readings  Object key => [state, digest].
+     * @param  list<array<string, mixed>>  $findings
+     * @return string|null The problem kind, or null when the document verified.
+     */
+    private function inspectDocument(VerifiableDocument $document, array &$readings, array &$findings): ?string
+    {
+        $key = $document->disk."\0".$document->path;
+
+        if (! isset($readings[$key]) && count($readings) >= self::DOCUMENT_MEMO_LIMIT) {
+            $readings = [];
+        }
+
+        $readings[$key] ??= $this->read($document->disk, $document->path);
+        [$state, $actual] = $readings[$key];
+
+        [$problem, $detail] = match (true) {
+            $state === 'missing' => ['missing', 'The object is not present on its disk.'],
+            $state === 'unreadable' => ['unreadable', 'The object could not be read back.'],
+            ! hash_equals($document->sha256, (string) $actual) => ['digest_mismatch', sprintf(
+                'Recomputed SHA-256 %s does not match the recorded %s.',
+                (string) $actual,
+                $document->sha256,
+            )],
+            default => [null, null],
+        };
+
+        if ($problem !== null && count($findings) < self::MAX_FINDINGS) {
+            // Identifiers and digests only, as for an artifact: never the storage key.
+            $findings[] = [
+                'document' => $document->publicId,
+                $document->ownerType => $document->ownerPublicId,
+                'workspace' => $document->workspacePublicId,
+                'kind' => $document->kind,
+                'problem' => $problem,
+                'detail' => (string) $detail,
+            ];
+        }
+
+        return $problem;
+    }
+
+    /**
+     * @return array{0: string, 1: string|null} `read` with the recomputed digest, or `missing` / `unreadable`.
+     */
+    private function read(string $disk, string $path): array
+    {
+        try {
+            if (! $this->store->exists($disk, $path)) {
+                return ['missing', null];
+            }
+
+            return ['read', $this->store->digestOf($disk, $path)];
+        } catch (ArtifactStorageException) {
+            return ['unreadable', null];
+        }
     }
 
     /**
