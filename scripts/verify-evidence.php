@@ -32,6 +32,13 @@ declare(strict_types=1);
  * NOT-SEALED is not a failure either, but it is not reassurance: it means nothing in the export
  * detects a consistent rewrite of the manifest and the files it lists.
  *
+ * --require-sealed makes the manifest seal mandatory: unless manifest-seal is PASS, a
+ * `require-sealed` check FAILs and the run exits 2. That turns NOT-SEALED (no signature, a
+ * manifest that says sealed:false, or a manifest with its seal block removed, which is also what
+ * an export looks like after someone strips the signature and edits the manifest to match) and
+ * NOT-RECOMPUTABLE (no openssl extension to check the signature with) into failures. Use it for an
+ * export from a deployment that seals. Without the flag nothing changes.
+ *
  * What a clean run means, and what it does not: the export is internally consistent and, when
  * the manifest seal passes, has not been altered since it was signed by anyone without the
  * service seal key. It is not an independent witness — the service that wrote and signed it
@@ -40,9 +47,10 @@ declare(strict_types=1);
  * that.
  *
  * Usage:
- *   php scripts/verify-evidence.php <export.zip | extracted-directory> [--json]
+ *   php scripts/verify-evidence.php <export.zip | extracted-directory> [--json] [--require-sealed]
  *
- * Exit codes: 0 no check failed, 1 usage or unreadable input, 2 at least one check failed.
+ * Exit codes: 0 no check failed, 1 usage or unreadable input, 2 at least one check failed
+ * (with --require-sealed, including a manifest seal that did not pass).
  *
  * Deliberately dependency-free and standalone (no Composer autoload, no application boot),
  * like scripts/check-audit.php: a reader of an export should not need the application to
@@ -61,6 +69,10 @@ const PASS = 'PASS';
 const FAIL = 'FAIL';
 const NOT_RECOMPUTABLE = 'NOT-RECOMPUTABLE';
 const NOT_SEALED = 'NOT-SEALED';
+
+const OPTION_JSON = '--json';
+const OPTION_REQUIRE_SEALED = '--require-sealed';
+const USAGE = "usage: php scripts/verify-evidence.php <export.zip | extracted-directory> [--json] [--require-sealed]\n";
 
 const CANONICAL_FLAGS = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR;
 
@@ -85,11 +97,15 @@ function main(array $argv): int
     ini_set('serialize_precision', '-1');
 
     $arguments = array_slice($argv, 1);
-    $json = in_array('--json', $arguments, true);
-    $paths = array_values(array_filter($arguments, static fn (string $argument): bool => $argument !== '--json'));
+    $json = in_array(OPTION_JSON, $arguments, true);
+    $requireSealed = in_array(OPTION_REQUIRE_SEALED, $arguments, true);
+    $paths = array_values(array_filter(
+        $arguments,
+        static fn (string $argument): bool => ! in_array($argument, [OPTION_JSON, OPTION_REQUIRE_SEALED], true),
+    ));
 
     if (count($paths) !== 1) {
-        fwrite(STDERR, "usage: php scripts/verify-evidence.php <export.zip | extracted-directory> [--json]\n");
+        fwrite(STDERR, USAGE);
 
         return EXIT_USAGE;
     }
@@ -97,6 +113,11 @@ function main(array $argv): int
     try {
         $bundle = openBundle($paths[0]);
         $results = verifyBundle($bundle);
+
+        if ($requireSealed) {
+            $requirement = requireSealed($results);
+            $results[] = $requirement;
+        }
     } catch (RuntimeException|JsonException $e) {
         fwrite(STDERR, 'verify-evidence: '.$e->getMessage()."\n");
 
@@ -128,12 +149,57 @@ function main(array $argv): int
             echo "The manifest is NOT sealed: nothing in this export detects a consistent rewrite of it.\n";
         }
 
+        if (isset($requirement) && $requirement['status'] === FAIL) {
+            echo OPTION_REQUIRE_SEALED." was given and the manifest seal did not pass, so this export FAILS.\n";
+        }
+
         echo "A clean run means the export is internally consistent and, with a sealed manifest, unaltered since\n"
             ."the service signed it. It is the service vouching for itself, not an independent witness, and it\n"
             ."does not validate the PDF seal. Validate executed-agreement.pdf with a PDF signature validator.\n";
     }
 
     return $failed === 0 ? EXIT_OK : EXIT_FAILED;
+}
+
+/**
+ * The verdict --require-sealed adds: PASS only when the manifest-seal check passed. Anything else
+ * the manifest seal reported (NOT-SEALED, NOT-RECOMPUTABLE, FAIL) fails it, so a stripped or
+ * uncheckable signature cannot leave the run clean. manifest-seal keeps its own status, so the
+ * report still says which of those it was.
+ *
+ * @param  list<array{status: string, check: string, detail: string}>  $results
+ * @return array{status: string, check: string, detail: string}
+ */
+function requireSealed(array $results): array
+{
+    $check = 'require-sealed';
+    $seal = null;
+
+    foreach ($results as $result) {
+        if ($result['check'] === 'manifest-seal') {
+            $seal = $result;
+        }
+    }
+
+    if ($seal === null) {
+        return result(FAIL, $check, OPTION_REQUIRE_SEALED.' was given and no manifest seal could be checked');
+    }
+
+    if ($seal['status'] === PASS) {
+        return result(PASS, $check, 'the manifest seal passed, as '.OPTION_REQUIRE_SEALED.' requires');
+    }
+
+    $why = match ($seal['status']) {
+        NOT_SEALED => 'the manifest is not sealed, so a stripped signature cannot be told apart from an unsealed export',
+        NOT_RECOMPUTABLE => 'the manifest signature could not be checked here',
+        default => 'the manifest signature did not verify',
+    };
+
+    return result(
+        FAIL,
+        $check,
+        OPTION_REQUIRE_SEALED.' was given and manifest-seal is '.$seal['status'].': '.$why.' (see manifest-seal for the reason)',
+    );
 }
 
 /**
