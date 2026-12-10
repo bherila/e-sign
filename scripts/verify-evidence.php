@@ -23,21 +23,28 @@ declare(strict_types=1);
  *   - the attestation chain: every link (prev_attestation_sha256), that every acceptance binds
  *     the document, schema and material digests above, and every esign.attestation.v2 digest
  *     in full;
- *   - that the flat digest_index repeats exactly the digests recorded elsewhere.
+ *   - that the flat digest_index repeats exactly the digests recorded elsewhere;
+ *   - the seal binding (esign.seal-binding.v1): each sealed PDF carries, inside its signature
+ *     /ByteRange, a digest of the part of evidence.json that existed before it was sealed. The
+ *     CMS is verified over that byte range with OpenSSL, its signer compared with the seal
+ *     certificate the evidence records, and the digest recomputed from evidence.json.
  *
- * Each check prints PASS, FAIL, NOT-RECOMPUTABLE or NOT-SEALED with the reason.
+ * Each check prints PASS, FAIL, NOT-RECOMPUTABLE, NOT-SEALED or NOT-PRESENT with the reason.
  * NOT-RECOMPUTABLE is not a failure: it names evidence that needs records only the service
  * holds (an esign.attestation.v1 digest hashes the raw session reference and client evidence;
  * a signature image's digest needs the image) or a file this export does not contain.
  * NOT-SEALED is not a failure either, but it is not reassurance: it means nothing in the export
- * detects a consistent rewrite of the manifest and the files it lists.
+ * detects a consistent rewrite of the manifest and the files it lists. NOT-PRESENT is the seal
+ * binding of an agreement finalized before evidence was bound into the seal: not a failure, and
+ * the evidence then relies on the manifest seal alone.
  *
  * What a clean run means, and what it does not: the export is internally consistent and, when
  * the manifest seal passes, has not been altered since it was signed by anyone without the
- * service seal key. It is not an independent witness — the service that wrote and signed it
+ * service seal key; with the seal binding passing, the bound evidence is also the evidence the
+ * PDF was sealed over. It is not an independent witness — the service that wrote and signed it
  * could have written and signed a different, equally consistent record — and it does not
- * validate the PDF seal; validate executed-agreement.pdf with a PDF signature validator for
- * that.
+ * validate the PDF seal as a PAdES signature (trust, profile, timestamp); validate
+ * executed-agreement.pdf with a PDF signature validator for that.
  *
  * Usage:
  *   php scripts/verify-evidence.php <export.zip | extracted-directory> [--json]
@@ -47,8 +54,8 @@ declare(strict_types=1);
  * Deliberately dependency-free and standalone (no Composer autoload, no application boot),
  * like scripts/check-audit.php: a reader of an export should not need the application to
  * check it. The zip extension reads an archive (a directory needs none) and the openssl
- * extension checks the manifest signature; without openssl that one check is
- * NOT-RECOMPUTABLE. The canonical encoding is PHP's json_encode with JSON_UNESCAPED_SLASHES and
+ * extension checks the manifest signature and the PDF seal under the seal binding; without
+ * openssl those checks are NOT-RECOMPUTABLE. The canonical encoding is PHP's json_encode with JSON_UNESCAPED_SLASHES and
  * JSON_UNESCAPED_UNICODE — the application's App\Domain\Signing\Fields\CanonicalValue — and
  * tests/Feature/Evidence/OfflineEvidenceVerifierTest.php holds the two to the same bytes.
  */
@@ -61,6 +68,7 @@ const PASS = 'PASS';
 const FAIL = 'FAIL';
 const NOT_RECOMPUTABLE = 'NOT-RECOMPUTABLE';
 const NOT_SEALED = 'NOT-SEALED';
+const NOT_PRESENT = 'NOT-PRESENT';
 
 const CANONICAL_FLAGS = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR;
 
@@ -72,6 +80,9 @@ const CERTIFICATE = 'seal-certificate.pem';
 const ATTESTATION_V1 = 'esign.attestation.v1';
 const ATTESTATION_V2 = 'esign.attestation.v2';
 const DOCUMENT_SET_ENCODING = 'esign.document_set.v1';
+const SEAL_BINDING_V1 = 'esign.seal-binding.v1';
+const SEAL_BINDING_NAMESPACE = 'https://github.com/bherila/e-sign/ns/seal-binding/1/';
+const SEAL_BINDING_PREFIX = 'esignSeal';
 
 exit(main($argv));
 
@@ -122,15 +133,21 @@ function main(array $argv): int
 
         $counts = summary($results);
         echo "\n".$counts[PASS].' passed, '.$counts[FAIL].' failed, '.$counts[NOT_RECOMPUTABLE]
-            ." not recomputable offline.\n";
+            .' not recomputable offline'.($counts[NOT_PRESENT] > 0 ? ', '.$counts[NOT_PRESENT].' not present' : '').".\n";
 
         if ($counts[NOT_SEALED] > 0) {
             echo "The manifest is NOT sealed: nothing in this export detects a consistent rewrite of it.\n";
         }
 
+        if ($counts[NOT_PRESENT] > 0) {
+            echo "The evidence is not bound into the PDF seal (finalized before that was done): only the manifest\n"
+                ."seal, if any, detects a consistent rewrite of evidence.json.\n";
+        }
+
         echo "A clean run means the export is internally consistent and, with a sealed manifest, unaltered since\n"
             ."the service signed it. It is the service vouching for itself, not an independent witness, and it\n"
-            ."does not validate the PDF seal. Validate executed-agreement.pdf with a PDF signature validator.\n";
+            ."does not validate the PDF seal as a PAdES signature. Validate executed-agreement.pdf with a PDF\n"
+            ."signature validator.\n";
     }
 
     return $failed === 0 ? EXIT_OK : EXIT_FAILED;
@@ -142,7 +159,7 @@ function main(array $argv): int
  */
 function summary(array $results): array
 {
-    $counts = [PASS => 0, FAIL => 0, NOT_RECOMPUTABLE => 0, NOT_SEALED => 0];
+    $counts = [PASS => 0, FAIL => 0, NOT_RECOMPUTABLE => 0, NOT_SEALED => 0, NOT_PRESENT => 0];
 
     foreach ($results as $result) {
         $counts[$result['status']]++;
@@ -427,15 +444,8 @@ function verifyBundle(array $bundle): array
     // 6. The flat index repeats the digests recorded elsewhere, and nothing else.
     $results[] = verifyDigestIndex($evidence);
 
-    // 7. Whether the evidence is bound into the seal: not in this export format.
-    $results[] = result(
-        NOT_RECOMPUTABLE,
-        'seal-binding',
-        'the evidence document is not bound into the PDF seal; the completion page of the sealed '
-            .'executed-agreement.pdf prints each attestation SHA-256 for a reader to compare by eye',
-    );
-
-    return $results;
+    // 7. The evidence bound into each PDF seal.
+    return [...$results, ...verifySealBindings($bundle, $evidence, $evidenceJson, $evidence['seal']['certificate_sha256'] ?? null)];
 }
 
 /**
@@ -610,7 +620,7 @@ function cmsSignerFingerprint(string $content, string $signature): ?string
         if ($path === false || file_put_contents($path, $bytes) === false) {
             array_map('unlink', $paths);
 
-            throw new RuntimeException('a temporary file for checking the manifest signature could not be written');
+            throw new RuntimeException('a temporary file for checking a signature could not be written');
         }
 
         $paths[$role] = $path;
@@ -935,4 +945,269 @@ function verifyDigestIndex(array $evidence): array
     return $problems === []
         ? result(PASS, 'digest_index', 'every index entry repeats the digest recorded in the body')
         : result(FAIL, 'digest_index', implode('; ', $problems));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The seal binding
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * One check per sealed PDF the evidence names: the executed agreement (`seal-binding`) and, for a
+ * document set, each document sealed on its own (`seal-binding:executed_document:<n>`).
+ *
+ * @param  array{zip: ZipArchive|null, dir: string|null}  $bundle
+ * @param  array<string, mixed>  $evidence
+ * @return list<array{status: string, check: string, detail: string, computed?: string|null}>
+ */
+function verifySealBindings(array $bundle, array $evidence, string $evidenceJson, mixed $certificateSha256): array
+{
+    $kinds = ['executed_pdf'];
+
+    foreach ((array) ($evidence['artifacts'] ?? []) as $artifact) {
+        $kind = (string) ($artifact['kind'] ?? '');
+
+        if (str_starts_with($kind, 'executed_document:')) {
+            $kinds[] = $kind;
+        }
+    }
+
+    $recorded = is_array($evidence['seal_binding'] ?? null) ? $evidence['seal_binding'] : null;
+    $results = [];
+
+    foreach ($kinds as $kind) {
+        $member = (string) artifactMember($kind);
+        $pdf = readMember($bundle, $member);
+        $check = $kind === 'executed_pdf' ? 'seal-binding' : 'seal-binding:'.$kind;
+
+        $results[] = $pdf === null
+            ? result(NOT_RECOMPUTABLE, $check, 'the export does not contain '.$member)
+            : verifySealBinding($check, $member, $pdf, $evidenceJson, $recorded, is_string($certificateSha256) ? strtolower($certificateSha256) : '');
+    }
+
+    return $results;
+}
+
+/**
+ * The binding one sealed PDF carries, checked against the evidence in the export.
+ *
+ * Passes only when all of these hold: exactly one binding in the file, wholly inside the
+ * signature's /ByteRange; the /ByteRange covers the whole file but the signature itself; the CMS
+ * verifies over that range (OpenSSL, no trust path); its signer is the seal certificate the
+ * evidence records; and the digest recomputed from evidence.json is the one sealed in.
+ *
+ * @param  array<string, mixed>|null  $recorded  evidence.json's `seal_binding`, if it has one
+ * @return array{status: string, check: string, detail: string, computed?: string|null}
+ */
+function verifySealBinding(string $check, string $member, string $pdf, string $evidenceJson, ?array $recorded, string $certificateSha256): array
+{
+    $occurrences = substr_count($pdf, SEAL_BINDING_NAMESPACE);
+
+    if ($occurrences === 0) {
+        if ($recorded !== null) {
+            return result(FAIL, $check, 'evidence.json records a seal binding ('.($recorded['sha256'] ?? '?').'), but '
+                .$member.' carries none');
+        }
+
+        return result(
+            NOT_PRESENT,
+            $check,
+            $member.' carries no evidence binding: it was sealed before the evidence was bound into the seal. Not a '
+                .'failure; nothing but the manifest seal detects a consistent rewrite of evidence.json, and the '
+                .'completion page sealed into the PDF prints each attestation SHA-256 to compare by eye',
+        );
+    }
+
+    if ($occurrences > 1) {
+        return result(FAIL, $check, $member.' carries more than one evidence binding');
+    }
+
+    $p = SEAL_BINDING_PREFIX;
+    $pattern = '#<rdf:Description rdf:about="" xmlns:'.$p.'="'.preg_quote(SEAL_BINDING_NAMESPACE, '#').'">\s*'
+        .'<'.$p.':Encoding>([^<]*)</'.$p.':Encoding>\s*'
+        .'<'.$p.':DigestAlgorithm>([^<]*)</'.$p.':DigestAlgorithm>\s*'
+        .'<'.$p.':EvidenceDigest>([^<]*)</'.$p.':EvidenceDigest>\s*'
+        .'</rdf:Description>#';
+
+    if (preg_match($pattern, $pdf, $match, PREG_OFFSET_CAPTURE) !== 1) {
+        return result(FAIL, $check, $member.' names the seal-binding namespace but carries no readable binding');
+    }
+
+    [$encoding, $algorithm, $sealedDigest] = [$match[1][0], $match[2][0], $match[3][0]];
+    $start = $match[0][1];
+    $end = $start + strlen($match[0][0]);
+
+    $range = signatureByteRange($pdf);
+
+    if ($range === null) {
+        return result(FAIL, $check, $member.' carries an evidence binding but no signature /ByteRange');
+    }
+
+    [$a, $b, $c, $d] = $range;
+    $length = strlen($pdf);
+
+    if ($a !== 0 || $b < 2 || $c < $b + 2 || $c + $d !== $length) {
+        return result(FAIL, $check, 'the signature /ByteRange of '.$member.' does not cover the whole file but the signature');
+    }
+
+    if (! (($start >= $a && $end <= $a + $b) || ($start >= $c && $end <= $c + $d))) {
+        return result(FAIL, $check, 'the evidence binding in '.$member.' lies outside the signature /ByteRange');
+    }
+
+    if (! function_exists('openssl_cms_verify')) {
+        return result(NOT_RECOMPUTABLE, $check, 'checking the PDF signature over its byte range needs the PHP openssl extension');
+    }
+
+    $cms = cmsFromContents(substr($pdf, $b + 1, $c - $b - 2));
+    $signer = $cms === null ? null : cmsSignerFingerprint(substr($pdf, $a, $b).substr($pdf, $c, $d), $cms);
+
+    if ($signer === null) {
+        return result(FAIL, $check, 'the PDF signature of '.$member.' does not verify over its /ByteRange');
+    }
+
+    if ($certificateSha256 === '' || ! hash_equals($certificateSha256, $signer)) {
+        return result(FAIL, $check, $member.' is sealed by certificate '.$signer.'; the evidence records '
+            .($certificateSha256 === '' ? 'none' : $certificateSha256), $signer);
+    }
+
+    if ($encoding !== SEAL_BINDING_V1 || $algorithm !== 'sha256') {
+        return result(NOT_RECOMPUTABLE, $check, $member.' is bound under '.$encoding.'/'.$algorithm.'; this verifier knows '
+            .SEAL_BINDING_V1.'/sha256');
+    }
+
+    if ($recorded !== null && ! hash_equals((string) ($recorded['sha256'] ?? ''), $sealedDigest)) {
+        return result(FAIL, $check, 'evidence.json\'s seal_binding records '.($recorded['sha256'] ?? '?').'; '.$member
+            .' is sealed over '.$sealedDigest);
+    }
+
+    $computed = hash('sha256', sealBindingPayload($evidenceJson));
+
+    return hash_equals($sealedDigest, $computed)
+        ? result(PASS, $check, $member.' commits, inside the signature /ByteRange that verifies under the recorded seal '
+            .'certificate, to the evidence that existed before sealing ('.SEAL_BINDING_V1.'), and evidence.json reproduces it', $computed)
+        : result(FAIL, $check, 'the bound part of evidence.json hashes to '.$computed.'; '.$member.' was sealed over '
+            .$sealedDigest.': the evidence was altered after sealing, or is not this agreement\'s', $computed);
+}
+
+/**
+ * The canonical JSON an esign.seal-binding.v1 digest is over.
+ *
+ * Mirrors App\Domain\Evidence\Finalization\EvidenceSealBinding::payloadOf(): members copied
+ * verbatim from evidence.json, decoded to objects so an empty `{}` stays `{}`, and null where
+ * the document has no such member.
+ */
+function sealBindingPayload(string $evidenceJson): string
+{
+    $evidence = json_decode($evidenceJson, false, 512, JSON_THROW_ON_ERROR);
+
+    if (! $evidence instanceof stdClass) {
+        throw new JsonException('evidence.json is not a JSON object');
+    }
+
+    $set = $evidence->document_set ?? null;
+
+    if ($set instanceof stdClass) {
+        $set = clone $set;
+        $set->documents = array_map(static function (mixed $member): mixed {
+            if (! $member instanceof stdClass) {
+                return $member;
+            }
+
+            $copy = clone $member;
+            unset($copy->executed_document_sha256, $copy->executed_document_assurance_level_reached);
+
+            return $copy;
+        }, is_array($set->documents ?? null) ? $set->documents : []);
+    }
+
+    $report = null;
+
+    foreach (is_array($evidence->artifacts ?? null) ? $evidence->artifacts : [] as $artifact) {
+        if ($artifact instanceof stdClass && ($artifact->kind ?? null) === 'completion_report') {
+            $report = $artifact;
+
+            break;
+        }
+    }
+
+    $timestamps = $evidence->timestamps ?? null;
+
+    return canonical([
+        'encoding' => SEAL_BINDING_V1,
+        'evidence' => [
+            'evidence_version' => $evidence->evidence_version ?? null,
+            'encoding' => $evidence->encoding ?? null,
+            'envelope' => $evidence->envelope ?? null,
+            'document' => $evidence->document ?? null,
+            'document_set' => $set,
+            'field_schema' => $evidence->field_schema ?? null,
+            'material_values' => $evidence->material_values ?? null,
+            'field_values' => $evidence->field_values ?? null,
+            'attestation_chain' => $evidence->attestation_chain ?? null,
+            'completion_report' => $report,
+            'acceptance_timestamps' => $timestamps instanceof stdClass ? ($timestamps->acceptance ?? null) : null,
+            'limitations' => $evidence->limitations ?? null,
+        ],
+    ]);
+}
+
+/**
+ * The four integers of the last /ByteRange in the file, or null. One seal per artifact is what
+ * the service writes; the last dictionary is the one that must cover the file.
+ *
+ * @return array{int, int, int, int}|null
+ */
+function signatureByteRange(string $pdf): ?array
+{
+    $found = preg_match_all('/\/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]/', $pdf, $matches, PREG_SET_ORDER);
+
+    if ($found === false || $found === 0) {
+        return null;
+    }
+
+    $last = $matches[$found - 1];
+
+    return [(int) $last[1], (int) $last[2], (int) $last[3], (int) $last[4]];
+}
+
+/**
+ * The DER CMS in a signature's /Contents hex string, without the zero padding reserved after it.
+ *
+ * The length comes from the outer element's own DER header; trimming trailing zeros instead
+ * would eat a signature whose last byte happens to be zero.
+ */
+function cmsFromContents(string $hex): ?string
+{
+    $hex = trim($hex);
+
+    if ($hex === '' || strlen($hex) % 2 === 1 || ! ctype_xdigit($hex)) {
+        return null;
+    }
+
+    $bytes = (string) hex2bin($hex);
+
+    if (strlen($bytes) < 2 || ord($bytes[0]) !== 0x30) {
+        return null;
+    }
+
+    $length = ord($bytes[1]);
+    $header = 2;
+
+    if ($length & 0x80) {
+        $octets = $length & 0x7F;
+
+        // Zero octets is BER's indefinite length, which DER does not allow.
+        if ($octets < 1 || $octets > 4 || strlen($bytes) < 2 + $octets) {
+            return null;
+        }
+
+        $length = 0;
+
+        for ($i = 0; $i < $octets; $i++) {
+            $length = ($length << 8) | ord($bytes[2 + $i]);
+        }
+
+        $header += $octets;
+    }
+
+    return $header + $length <= strlen($bytes) ? substr($bytes, 0, $header + $length) : null;
 }

@@ -136,6 +136,12 @@ final class TcLibPdfSealer implements PdfSealer
 
             $document->appendDocument($source);
 
+            // Document-level metadata is part of the body the signature's /ByteRange covers, so
+            // a binding written here is sealed with everything else.
+            if ($request->evidenceBinding instanceof EvidenceBinding) {
+                $document->setCustomXMP('x:xmpmeta.rdf:RDF', $request->evidenceBinding->xmp());
+            }
+
             $document->signature()->configure([
                 'profile' => $request->level->engineProfile(),
                 'digest_algorithm' => $material->digestAlgorithm,

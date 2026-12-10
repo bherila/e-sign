@@ -9,7 +9,9 @@ use App\Domain\Evidence\Finalization\Artifacts\ArtifactKind;
 use App\Domain\Evidence\Finalization\Artifacts\ArtifactStore;
 use App\Domain\Evidence\Finalization\EvidenceDocument;
 use App\Domain\Evidence\Finalization\EvidenceExporter;
+use App\Domain\Evidence\Finalization\EvidenceSealBinding;
 use App\Domain\Evidence\Finalization\FinalizationInput;
+use App\Domain\Evidence\Sealing\EvidenceBinding;
 use App\Domain\Evidence\Sealing\ManifestSealer;
 use App\Domain\Evidence\Sealing\SealCertificate;
 use App\Domain\Signing\Envelopes\AttestationDigest;
@@ -86,9 +88,14 @@ class OfflineEvidenceVerifierTest extends TestCase
         $this->assertSame('PASS', $report['by_check']['artifact:executed_pdf']['status']);
         $this->assertSame('PASS', $report['by_check']['manifest-seal']['status'], $report['output']);
 
-        // What it cannot recompute is exactly what the evidence says needs privileged records:
-        // signer-specific values (a signature image is not exported as data), and the seal binding.
+        // The executed PDF's seal commits to the evidence: the CMS verifies over its byte range, and
+        // the digest sealed inside that range is the one the exported evidence.json reproduces.
         $evidence = $this->evidence($envelope);
+        $this->assertSame('PASS', $report['by_check']['seal-binding']['status'], $report['output']);
+        $this->assertSame($evidence['seal_binding']['sha256'], $report['by_check']['seal-binding']['computed']);
+
+        // What it cannot recompute is exactly what the evidence says needs privileged records:
+        // signer-specific values (a signature image is not exported as data).
         $privileged = array_column($evidence['verification']['not_recomputable'], 'name');
         $notRecomputable = array_keys(array_filter(
             $report['by_check'],
@@ -100,7 +107,7 @@ class OfflineEvidenceVerifierTest extends TestCase
             $this->assertStringStartsWith('field_value_sha256:', $name);
         }
         sort($privileged);
-        $this->assertSame([...$privileged, 'seal-binding'], $notRecomputable);
+        $this->assertSame($privileged, $notRecomputable);
 
         // And at least one material value's own digest recomputes from the exported values.
         $this->assertNotEmpty(array_filter(
@@ -185,8 +192,9 @@ class OfflineEvidenceVerifierTest extends TestCase
         $directory = $this->extract($this->bundle($envelope));
 
         // Move the second acceptance by one hour, and re-list evidence.json in the manifest so
-        // the member digests all still match. Two checks notice, independently: the manifest
-        // seal (the manifest was rewritten) and the recomputed attestation digest.
+        // the member digests all still match. Three checks notice, independently: the manifest
+        // seal (the manifest was rewritten), the recomputed attestation digest, and the PDF seal
+        // (the acceptance is part of the evidence bound into it).
         $evidence = json_decode((string) file_get_contents($directory.'/evidence.json'), true, 512, JSON_THROW_ON_ERROR);
         $this->assertSame($second->public_id, $evidence['attestation_chain'][1]['attestation']);
         $evidence['attestation_chain'][1]['accepted_at'] = $second->accepted_at->utc()->addHour()->format(AttestationDigest::TIME_FORMAT);
@@ -198,7 +206,81 @@ class OfflineEvidenceVerifierTest extends TestCase
         $this->assertSame('PASS', $report['by_check']['file:evidence.json']['status']);
         $this->assertSame('FAIL', $report['by_check']['attestation_sha256:'.$second->public_id]['status']);
         $this->assertSame('FAIL', $report['by_check']['manifest-seal']['status']);
-        $this->assertSame(2, $report['summary']['FAIL'], $report['output']);
+        $this->assertSame('FAIL', $report['by_check']['seal-binding']['status']);
+        $this->assertSame(3, $report['summary']['FAIL'], $report['output']);
+    }
+
+    public function test_an_edit_to_bound_evidence_fails_the_seal_binding_even_without_a_manifest_seal(): void
+    {
+        $scenario = FinalizationScenario::signed();
+        $scenario->finalizer()->finalize($scenario->envelope);
+        $envelope = $scenario->envelope->refresh();
+
+        // An export made where no seal key is usable: its manifest is unsealed, so before the
+        // evidence was bound into the PDF seal, a consistent rewrite of evidence.json was invisible.
+        config(['esign.seal.private_key_path' => '']);
+        $directory = $this->extract($this->bundle($envelope));
+
+        // The title is digested nowhere else in the evidence. Edit it and re-list the file.
+        $evidence = json_decode((string) file_get_contents($directory.'/evidence.json'), true, 512, JSON_THROW_ON_ERROR);
+        $evidence['envelope']['title'] = 'Synthetic altered title';
+        $this->rewrite($directory, 'evidence.json', json_encode($evidence, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+
+        $report = $this->verify($directory);
+
+        $this->assertSame(2, $report['exit'], $report['output']);
+        $this->assertSame('NOT-SEALED', $report['by_check']['manifest-seal']['status']);
+        $this->assertSame('FAIL', $report['by_check']['seal-binding']['status']);
+        $this->assertStringContainsString('altered after sealing', $report['by_check']['seal-binding']['detail']);
+        $this->assertSame(1, $report['summary']['FAIL'], $report['output']);
+
+        // An edit to what sealing itself produced is not bound, and says so in seal_binding.not_bound.
+        $directory = $this->extract($this->bundle($envelope));
+        $evidence = json_decode((string) file_get_contents($directory.'/evidence.json'), true, 512, JSON_THROW_ON_ERROR);
+        $evidence['timestamps']['sealing']['sealed_at'] = '2000-01-01T00:00:00Z';
+        $this->rewrite($directory, 'evidence.json', json_encode($evidence, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+
+        $report = $this->verify($directory);
+        $this->assertSame('PASS', $report['by_check']['seal-binding']['status'], $report['output']);
+        $this->assertContains('timestamps.sealing, timestamps.publication, timestamps.publication_note', array_column($evidence['seal_binding']['not_bound'], 'path'));
+    }
+
+    public function test_an_export_from_before_the_seal_binding_reports_not_present_and_still_passes(): void
+    {
+        // Written by the exporter as it was before evidence was bound into the seal, with the
+        // synthetic fixture key, and committed unchanged.
+        $fixture = base_path('tests/Fixtures/evidence/pre-seal-binding-export.zip');
+
+        $report = $this->verify($fixture);
+
+        $this->assertSame(0, $report['exit'], $report['output']);
+        $this->assertSame(0, $report['summary']['FAIL'], $report['output']);
+        $this->assertSame(1, $report['summary']['NOT-PRESENT'], $report['output']);
+        $this->assertSame('NOT-PRESENT', $report['by_check']['seal-binding']['status']);
+        $this->assertStringContainsString('sealed before the evidence was bound into the seal', $report['by_check']['seal-binding']['detail']);
+        $this->assertSame('PASS', $report['by_check']['manifest-seal']['status']);
+        $this->assertSame('PASS', $report['by_check']['artifact:executed_pdf']['status']);
+        $this->assertSame('PASS', $report['by_check']['digest_index']['status']);
+
+        // Its evidence is v2 without a seal_binding, and its PDF carries no binding at all.
+        $zip = new ZipArchive;
+        $this->assertTrue($zip->open($fixture) === true);
+        $evidence = json_decode((string) $zip->getFromName('evidence.json'), true, 512, JSON_THROW_ON_ERROR);
+        $pdf = (string) $zip->getFromName('executed-agreement.pdf');
+        $zip->close();
+
+        $this->assertSame(2, $evidence['evidence_version']);
+        $this->assertArrayNotHasKey('seal_binding', $evidence);
+        $this->assertStringNotContainsString(EvidenceBinding::XMP_NAMESPACE, $pdf);
+
+        // The same export with evidence that claims a binding its PDF does not carry is refused.
+        $directory = $this->extract($fixture);
+        $evidence['seal_binding'] = ['encoding' => EvidenceSealBinding::ENCODING, 'algorithm' => 'sha256', 'sha256' => EvidenceSealBinding::digestOf((string) json_encode($evidence))];
+        $this->rewrite($directory, 'evidence.json', json_encode($evidence, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+
+        $report = $this->verify($directory);
+        $this->assertSame('FAIL', $report['by_check']['seal-binding']['status'], $report['output']);
+        $this->assertStringContainsString('carries none', $report['by_check']['seal-binding']['detail']);
     }
 
     public function test_an_export_carries_a_detached_manifest_signature_by_the_recorded_certificate(): void
@@ -338,6 +420,9 @@ class OfflineEvidenceVerifierTest extends TestCase
         // The PDF seal is still attributed to key A, and A's certificate is the one bundled...
         $this->assertSame('PASS', $report['by_check']['seal-certificate']['status']);
         $this->assertSame($keyA->fingerprint, $report['by_check']['seal-certificate']['computed']);
+
+        // ...and its seal binding is checked against that same historical certificate...
+        $this->assertSame('PASS', $report['by_check']['seal-binding']['status'], $report['output']);
 
         // ...while the manifest is signed by key B, the key active at export time.
         $this->assertSame('PASS', $report['by_check']['manifest-seal']['status']);

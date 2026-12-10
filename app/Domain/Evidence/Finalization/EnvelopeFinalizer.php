@@ -13,6 +13,8 @@ use App\Domain\Evidence\Finalization\Artifacts\ArtifactKind;
 use App\Domain\Evidence\Finalization\Artifacts\ArtifactStore;
 use App\Domain\Evidence\Finalization\Exceptions\FinalizationException;
 use App\Domain\Evidence\Finalization\Exceptions\PublicationSuperseded;
+use App\Domain\Evidence\Sealing\EvidenceBinding;
+use App\Domain\Evidence\Sealing\Exceptions\SealFailedException;
 use App\Domain\Evidence\Sealing\SealedArtifact;
 use App\Domain\Evidence\Sealing\SealRequest;
 use App\Domain\Evidence\Sealing\ValidationReport;
@@ -300,6 +302,10 @@ final readonly class EnvelopeFinalizer
 
         $reportPdf = $this->completionReport->render($report);
 
+        // What the seal will commit to: the evidence that exists before there is a seal
+        // (EvidenceSealBinding). Every sealed PDF below carries it inside its signed byte range.
+        $binding = EvidenceDocument::sealBinding($input, $generation, hash('sha256', $reportPdf), strlen($reportPdf));
+
         $schema = $this->schemaFor($input);
         $documentPdfs = [];
 
@@ -311,7 +317,7 @@ final readonly class EnvelopeFinalizer
             $executed = $this->renderer->render($input, $reviewPdfs[1], $reportPdf, $schema);
         }
 
-        [$sealed, $validation] = $this->sealAndVerify($executed, $input, 'Executed agreement sealed by the service');
+        [$sealed, $validation] = $this->sealAndVerify($executed, $input, 'Executed agreement sealed by the service', $binding);
 
         $sealedAt = CarbonImmutable::now()->utc()->toIso8601ZuluString();
 
@@ -327,6 +333,7 @@ final readonly class EnvelopeFinalizer
                 $pdf,
                 $input,
                 'Document '.$position.' of the executed agreement, sealed by the service',
+                $binding,
             );
 
             $documentValidations[$position] = $documentValidation;
@@ -400,7 +407,17 @@ final readonly class EnvelopeFinalizer
                 static fn (ValidationReport $report): ?string => $report->reachedLevel()?->value,
                 $documentValidations,
             ),
+            sealBinding: $binding,
         );
+
+        // The digest was computed before the seal, from the evidence as it was going to be. Hold
+        // the evidence actually written to it, so a published pair can never disagree.
+        if (! hash_equals($binding->digest, EvidenceSealBinding::digestOf($evidenceJson))) {
+            throw new FinalizationException(
+                'The evidence document does not reproduce the evidence digest sealed into the executed PDF. '
+                .'Nothing is published.',
+            );
+        }
 
         $evidenceArtifact = PreparedArtifact::of(
             kind: ArtifactKind::EvidenceJson,
@@ -421,15 +438,19 @@ final readonly class EnvelopeFinalizer
      * sealing exception, because the level requested is the level the bytes must reach and a
      * sealer that cannot reach it throws rather than downgrading.
      *
+     * The evidence binding is read back the same way: it must be the one requested, exactly once,
+     * inside the byte range the CMS was just verified over.
+     *
      * @return array{0: SealedArtifact, 1: ValidationReport}
      */
-    private function sealAndVerify(string $pdf, FinalizationInput $input, string $reason): array
+    private function sealAndVerify(string $pdf, FinalizationInput $input, string $reason, EvidenceBinding $binding): array
     {
         $sealed = $this->sealer->seal(new SealRequest(
             pdf: $pdf,
             level: $input->assuranceLevel,
             reason: $reason,
             location: 'BWH eSign',
+            evidenceBinding: $binding,
         ));
 
         $validation = $this->validator->validate($sealed->pdf);
@@ -439,6 +460,19 @@ final readonly class EnvelopeFinalizer
                 'The sealed document did not validate at PAdES '.$input->assuranceLevel->value
                 .' when it was read back (reported '.($validation->reachedLevel()?->value ?? 'unsigned')
                 .'). Nothing is published.',
+            );
+        }
+
+        try {
+            $carried = EvidenceBinding::readSigned($sealed->pdf);
+        } catch (SealFailedException $unreadable) {
+            throw new FinalizationException($unreadable->getMessage().' Nothing is published.', previous: $unreadable);
+        }
+
+        if ($carried === null || ! $carried->equals($binding)) {
+            throw new FinalizationException(
+                'The sealed document does not carry the evidence binding inside its signed byte range. '
+                .'Nothing is published.',
             );
         }
 
