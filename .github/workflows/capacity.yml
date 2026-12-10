@@ -1,0 +1,81 @@
+name: Finalization capacity
+
+# The full-size finalization measurements (issue #280, docs/operations/capacity.md). Manual only:
+# a run at the ceilings generates and seals hundreds of megabytes per case, and shared runners
+# give timings that are only an order of magnitude. The pull-request gate runs the harness at tiny
+# sizes instead (tests/Feature/Evidence/FinalizationCapacityHarnessTest.php).
+
+on:
+  workflow_dispatch:
+    inputs:
+      workloads:
+        description: 'Space-separated workload names or specs (empty: every named workload)'
+        required: false
+        default: ''
+      profiles:
+        description: 'Space-separated profiles: docker cpanel cpanel-in-process'
+        required: false
+        default: 'docker cpanel cpanel-in-process'
+      samples:
+        description: 'Fresh-process runs per case, for a timing range'
+        required: false
+        default: '3'
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: Measure finalization capacity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: dom, curl, libxml, mbstring, zip, pdo, pdo_sqlite, bcmath, intl, gd, exif, iconv, pcntl, posix
+          coverage: none
+
+      - name: Install PHP dependencies
+        timeout-minutes: 4
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Prepare Laravel environment
+        run: cp .env.example .env && php artisan key:generate --no-interaction --force
+
+      - name: Measure
+        env:
+          WORKLOADS: ${{ inputs.workloads }}
+          PROFILES: ${{ inputs.profiles }}
+          SAMPLES: ${{ inputs.samples }}
+        run: |
+          args=(--samples="${SAMPLES:-1}" --out="$RUNNER_TEMP/capacity")
+          for w in $WORKLOADS; do args+=(--workload="$w"); done
+          for p in $PROFILES; do args+=(--profile="$p"); done
+          # A failed case is a result to read, not a reason to lose the others: keep the status
+          # for the summary step and always upload.
+          set +e
+          php scripts/finalization-capacity.php "${args[@]}" | tee "$RUNNER_TEMP/capacity.md"
+          echo "status=${PIPESTATUS[0]}" >> "$GITHUB_ENV"
+          cat "$RUNNER_TEMP/capacity.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: finalization-capacity
+          path: |
+            ${{ runner.temp }}/capacity/results.json
+            ${{ runner.temp }}/capacity/results.csv
+            ${{ runner.temp }}/capacity/*.log
+            ${{ runner.temp }}/capacity/*.errors
+
+      - name: Report failed cases
+        run: |
+          if [ "${status:-1}" != "0" ]; then
+            echo "At least one admitted case did not complete within its profile's limits; see the summary." >&2
+            exit 1
+          fi

@@ -23,6 +23,9 @@ use UnexpectedValueException;
  */
 final readonly class ChildProcessDocumentReader
 {
+    /** Bytes of the request handed to the process at a time. See {@see self::chunks()}. */
+    public const INPUT_CHUNK_BYTES = 1_048_576;
+
     public function __construct(
         private Factory $processes,
         private string $phpBinary,
@@ -53,7 +56,7 @@ final readonly class ChildProcessDocumentReader
         try {
             $result = $this->processes
                 ->timeout(max(1, (int) ceil($seconds)))
-                ->input(DocumentReadCodec::encode(['limits' => $limits] + $request))
+                ->input(self::chunks(DocumentReadCodec::encode(['limits' => $limits] + $request)))
                 ->run([
                     $this->phpBinary,
                     '-d', 'memory_limit='.$memoryBytes,
@@ -104,6 +107,26 @@ final readonly class ChildProcessDocumentReader
             return DocumentReadCodec::decode($result->output(), DocumentReadCodec::RESPONSE_CLASSES);
         } catch (UnexpectedValueException $undecodable) {
             throw new ChildReadFailed('The document read process answered with something that could not be decoded.', previous: $undecodable);
+        }
+    }
+
+    /**
+     * The encoded request as a sequence of bounded chunks, for the child's standard input.
+     *
+     * Not one string: the process library keeps a string input as a single buffer and, after every
+     * partial write to the pipe (at most a pipe's capacity at a time), replaces it with a copy of
+     * what is left. That is quadratic in the request's size. Handing a child the documents of a set
+     * at the 100 MiB ceiling cost about 40 seconds of CPU in the parent, more than the read itself
+     * (docs/operations/capacity.md). Chunk by chunk, each copy is bounded by the chunk.
+     *
+     * @return \Generator<int, string>
+     */
+    public static function chunks(string $payload): \Generator
+    {
+        $length = strlen($payload);
+
+        for ($offset = 0; $offset < $length; $offset += self::INPUT_CHUNK_BYTES) {
+            yield substr($payload, $offset, self::INPUT_CHUNK_BYTES);
         }
     }
 

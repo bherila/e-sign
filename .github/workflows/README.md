@@ -7,6 +7,9 @@
 - `publish-image.yml` and `release-bundle.yml`: publish the Docker image and the release bundle
   for the two supported installation profiles ([DOCKER.md](../../DOCKER.md),
   [docs/operations/cpanel.md](../../docs/operations/cpanel.md)). Neither deploys anything.
+- `capacity.yml`: manual only. Runs `scripts/finalization-capacity.php` at the admitted document
+  and set ceilings and uploads the results
+  ([docs/operations/capacity.md](../../docs/operations/capacity.md)).
 
 ## Deploying
 

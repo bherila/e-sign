@@ -214,6 +214,39 @@ Override these in `/etc/esign/esign.env` only deliberately: `auto` accepts the i
 a different binary must be a CLI of the same PHP version with the required extensions. See
 `docs/operations/health.md` for the probe.
 
+### Finalization: memory and time
+
+Finalization runs in `esign-worker`, under the image's `memory_limit` of **512M** and the
+worker's `--timeout=600`. Measured at the admitted ceilings ([capacity.md](capacity.md)):
+
+| | PHP peak | Fits 512M |
+|---|---|---|
+| One document at the per-document ceilings (32 MiB, 500 pages) | about 330 MiB | yes, with headroom |
+| A set of up to 500 pages, image-heavy, 25 / 50 / 100 MiB | 317 / 492 / 839–841 MiB | yes / barely / **no** |
+| A set of up to 500 pages, text-heavy, 50 / 100 MiB | 359–362 / 556–559 MiB | yes / **no** |
+| A set of 1,000 / 1,500 / 2,000 pages | 276–418 / 411 / 714 MiB | yes / yes / **no** |
+
+So the shipped worker finalizes single documents at their ceilings and sets up to about 50 MiB
+and 1,500 pages, but **not every set the set ceilings admit**: a larger set runs the worker out of
+memory during sealing, after every signer has signed, and the envelope stays `finalizing` while
+the resume sweep retries it (`finalization_backlog` reports it). A follow-up decides between a
+larger default, an admission bound and less allocation; until then, if you need to finalize sets
+up to the 100 MiB ceiling, give the worker alone a larger limit and its container the memory for
+it:
+
+- mount one more read-only file into `esign-worker`, for example
+  `/etc/esign/php/worker.ini:/usr/local/etc/php/conf.d/zz-worker.ini:ro`, containing
+  `memory_limit = 1280M` (it is read after the image's own ini, which sets 512M);
+- give `esign-worker` at least **1.5 GiB** of container memory if it has a limit (the example's
+  commented `1G` is not enough): the PHP peak plus the document-read child process peaked at
+  865–881 MiB of resident memory at the ceilings.
+
+Only the worker needs this; the web role does not finalize. The CI check on the compose file
+allows host mounts in `esign-worker` and nowhere else. Time is not the limit: the slowest
+measured finalization took 41 seconds against the 600-second timeout. The php.ini
+`max_execution_time` of 300 seconds (CPU time, on Linux) is restarted for every job, so it is a
+per-job backstop rather than a budget the worker's whole hour shares.
+
 ### Evidence export: memory and temporary space
 
 The evidence export (the `evidence-bundle` downloads of the REST API, signed download links and

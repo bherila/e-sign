@@ -49,6 +49,20 @@ final class FinalizeEnvelope implements ShouldQueue
     /** One attempt. See the class docblock. */
     public int $tries = 1;
 
+    /**
+     * Seconds the worker lets one attempt run, carried by the job so no worker's default applies.
+     *
+     * The Docker worker passes `--timeout=600`; this is the same value, so nothing changes there.
+     * The cPanel cron worker (`esign:queue:work-bounded`) passes no `--timeout`, so without this
+     * `queue:work`'s own default of 60 seconds would apply wherever pcntl is loaded. Finalizations
+     * the set ceilings admit were measured taking 20 to 60 seconds on a 4-CPU development host, and
+     * one was killed at 60 (docs/operations/capacity.md); shared hosting is slower. A job killed
+     * at its timeout leaves the envelope `finalizing`, and the resume sweep would dispatch it into
+     * the same timeout every ten minutes. `esign.queue.lease_ttl` (900 s) outlasts
+     * `esign.queue.max_time` plus this, as the bounded worker requires.
+     */
+    public int $timeout = 600;
+
     public function __construct(public readonly string $envelopePublicId) {}
 
     public function handle(EnvelopeFinalizer $finalizer): void

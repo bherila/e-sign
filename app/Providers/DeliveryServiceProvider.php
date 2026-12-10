@@ -30,6 +30,7 @@ use App\Domain\Delivery\Outbound\DestinationPolicy;
 use App\Domain\Delivery\Outbound\HostResolver;
 use App\Domain\Delivery\Outbound\SystemHostResolver;
 use App\Domain\Delivery\Queue\Console\WorkBoundedCommand;
+use App\Domain\Delivery\Queue\RestartExecutionTimeLimit;
 use App\Domain\Delivery\Relay\Console\RelayCommand;
 use App\Domain\Delivery\Webhooks\Console\BacklogCommand;
 use App\Domain\Delivery\Webhooks\Console\EndpointCreateCommand;
@@ -46,6 +47,8 @@ use App\Domain\Signing\Contracts\EnvelopeEventSink;
 use App\Domain\Signing\Envelopes\AuditEnvelopeEventSink;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Queue\Events\JobProcessing;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
 
 /**
@@ -187,6 +190,9 @@ final class DeliveryServiceProvider extends ServiceProvider
         ));
 
         if ($this->app->runningInConsole()) {
+            // Queue workers are console processes; a web request's own limit is left as it is.
+            Event::listen(JobProcessing::class, RestartExecutionTimeLimit::class);
+
             $this->commands([
                 EndpointCreateCommand::class,
                 EndpointRotateSecretCommand::class,

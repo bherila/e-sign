@@ -13,6 +13,7 @@ use App\Domain\Preparation\Isolation\ChildProcessDocumentReader;
 use App\Domain\Preparation\Isolation\ChildReadFailed;
 use App\Domain\Preparation\Isolation\DocumentIsolation;
 use App\Domain\Preparation\Isolation\DocumentIsolationUnavailable;
+use App\Domain\Preparation\Isolation\DocumentReadCodec;
 use App\Domain\Preparation\Isolation\IsolatedPdfAssembler;
 use App\Domain\Preparation\Isolation\IsolatedPdfPreflight;
 use App\Domain\Preparation\Isolation\IsolatedPdfTextLocator;
@@ -26,8 +27,10 @@ use App\Domain\Preparation\TcPdf\TcPdfPreflight;
 use App\Domain\Preparation\TcPdf\TcPdfTextLocator;
 use App\Domain\Preparation\Text\TextExtractionException;
 use Illuminate\Process\Factory;
+use Illuminate\Process\PendingProcess;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Process\Exception\RuntimeException as ProcessRuntimeException;
+use Tests\Support\Capacity\SyntheticCapacityPdf;
 use Tests\Support\PdfBombFixtures;
 use Tests\Support\PdfFixtures;
 use Tests\TestCase;
@@ -144,6 +147,54 @@ final class ProcessIsolationTest extends TestCase
             // The in-process assembler refuses this at its own preflight, as unsupported.
             $this->assertStringContainsString('page', strtolower($refused->getMessage()));
         }
+    }
+
+    public function test_the_request_is_handed_to_the_child_in_bounded_chunks(): void
+    {
+        // A request is the documents themselves: up to the whole set at the 100 MiB ceiling for an
+        // assembly. Handed over as one string, the process library copies what is left of it after
+        // every pipe-sized write, which is quadratic: about 40 seconds of the parent's CPU at the
+        // ceiling (docs/operations/capacity.md). Bounded chunks keep each copy bounded.
+        $bytes = str_repeat('%PDF-1.7 synthetic request body ', 100_000);
+        $handed = null;
+        $processes = new Factory;
+        $processes->fake(function (PendingProcess $process) use (&$handed, $processes) {
+            $handed = $process->input;
+
+            return $processes->result(exitCode: 1);
+        });
+
+        try {
+            (new ChildProcessDocumentReader($processes, PHP_BINARY, 0, 0.0))->read(['operation' => 'preflight', 'bytes' => $bytes], new PreflightLimits);
+            $this->fail('The faked child failed, so the read must fail.');
+        } catch (ChildReadFailed) {
+        }
+
+        $this->assertInstanceOf(\Traversable::class, $handed, 'The request must not be handed over as one string.');
+
+        $chunks = iterator_to_array($handed, false);
+        $this->assertGreaterThan(1, count($chunks));
+        foreach ($chunks as $chunk) {
+            $this->assertLessThanOrEqual(ChildProcessDocumentReader::INPUT_CHUNK_BYTES, strlen($chunk));
+        }
+        $this->assertSame(
+            DocumentReadCodec::encode(['limits' => new PreflightLimits, 'operation' => 'preflight', 'bytes' => $bytes]),
+            implode('', $chunks),
+        );
+    }
+
+    public function test_a_request_of_many_chunks_reaches_a_real_child_whole(): void
+    {
+        $bytes = SyntheticCapacityPdf::build('process-isolation-chunks', 3, 3 * ChildProcessDocumentReader::INPUT_CHUNK_BYTES);
+        $this->assertGreaterThan(2 * ChildProcessDocumentReader::INPUT_CHUNK_BYTES, strlen($bytes));
+        $inProcess = (new TcPdfPreflight(app(PreflightLimits::class)))->inspect($bytes);
+
+        $this->useProcessIsolation();
+        $isolated = app(PdfPreflight::class)->inspect($bytes);
+
+        $this->assertSame([], $isolated->rejectionCodes());
+        $this->assertCount(3, $isolated->pages);
+        $this->assertEquals($inProcess->pages, $isolated->pages);
     }
 
     // ------------------------------------------------------------------- the port contracts
