@@ -105,6 +105,7 @@ final class TcLibPdfArtifactValidator implements ArtifactValidator
             signerSubject: $signerSubject,
             signerFingerprint: $signerFingerprint,
             failures: $failures,
+            byteRange: $byteRange,
         );
     }
 

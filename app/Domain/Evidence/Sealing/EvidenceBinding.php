@@ -29,8 +29,9 @@ use App\Domain\Evidence\Sealing\Exceptions\SealFailedException;
  * and reads it back.
  *
  * Reading back is deliberately strict. A binding counts only when exactly one is present in
- * the file and it lies wholly inside the signed byte range, so neither an incremental update
- * appended after sealing nor a second copy elsewhere in the file can supply or shadow it.
+ * the file and it lies wholly inside the byte range the artifact validator verified the CMS
+ * over, so neither an incremental update appended after sealing nor a second copy elsewhere in
+ * the file can supply or shadow it. This class never reads a /ByteRange itself.
  */
 final readonly class EvidenceBinding
 {
@@ -75,14 +76,16 @@ final readonly class EvidenceBinding
     /**
      * The binding a sealed PDF carries inside its signed byte range, or null when it carries none.
      *
-     * Only locates; it does not verify the signature. A caller relies on the result only after
-     * the CMS has been verified over that same byte range and found to cover the whole file
-     * ({@see ValidationReport::isValid()}).
+     * The byte range is not read here. It is the one `$report` established and verified the CMS
+     * over ({@see TcLibPdfArtifactValidator}, cryptography delegated to tc-lib-pdf-sign), so a
+     * binding counts only when it lies inside bytes that signature actually covers, and only
+     * when the report is valid: a range that leaves part of the file unsigned, or whose CMS did
+     * not verify, vouches for nothing.
      *
-     * @throws SealFailedException When the file carries more than one binding, or one outside
-     *                             the signed byte range, or one that cannot be read.
+     * @throws SealFailedException When the file carries more than one binding, or one that is
+     *                             not inside the verified signed range, or one that cannot be read.
      */
-    public static function readSigned(string $pdf): ?self
+    public static function readSigned(string $pdf, ValidationReport $report): ?self
     {
         $occurrences = substr_count($pdf, self::XMP_NAMESPACE);
 
@@ -106,30 +109,14 @@ final readonly class EvidenceBinding
         }
 
         $start = $match[0][1];
-        $end = $start + strlen($match[0][0]);
 
-        if (! self::insideSignedRange($pdf, $start, $end)) {
-            throw new SealFailedException('The evidence binding in the sealed PDF lies outside the signature /ByteRange.');
+        if (! $report->signedRangeContains($start, $start + strlen($match[0][0]))) {
+            throw new SealFailedException(
+                'The evidence binding in the sealed PDF does not lie inside a signature /ByteRange whose CMS '
+                .'verified over the whole file.'
+            );
         }
 
         return new self($match[1][0], $match[2][0], $match[3][0]);
-    }
-
-    /**
-     * Whether [$start, $end) lies wholly inside one of the two segments of the last signature's
-     * /ByteRange. The same range {@see TcLibPdfArtifactValidator} reports on.
-     */
-    private static function insideSignedRange(string $pdf, int $start, int $end): bool
-    {
-        $found = preg_match_all('/\/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]/', $pdf, $matches, PREG_SET_ORDER);
-
-        if ($found === false || $found === 0) {
-            return false;
-        }
-
-        $last = $matches[$found - 1];
-        [$a, $b, $c, $d] = [(int) $last[1], (int) $last[2], (int) $last[3], (int) $last[4]];
-
-        return ($start >= $a && $end <= $a + $b) || ($start >= $c && $end <= $c + $d);
     }
 }

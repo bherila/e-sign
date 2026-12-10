@@ -72,10 +72,11 @@ class DocumentSetFinalizationTest extends TestCase
 
         foreach ($artifacts->filter(fn (Artifact $a): bool => $a->kind->isSealed()) as $artifact) {
             $bytes = (string) Storage::disk('documents')->get($artifact->path);
-            $this->assertTrue($validator->validate($bytes)->isValid(), $artifact->kind->value.':'.$artifact->slot.' validates');
+            $report = $validator->validate($bytes);
+            $this->assertTrue($report->isValid(), $artifact->kind->value.':'.$artifact->slot.' validates');
 
             // The whole agreement and each document sealed on its own commit to the same evidence.
-            $carried = EvidenceBinding::readSigned($bytes);
+            $carried = EvidenceBinding::readSigned($bytes, $report);
             $this->assertNotNull($carried, $artifact->kind->value.':'.$artifact->slot.' is bound');
             $this->assertTrue($binding->equals($carried), $artifact->kind->value.':'.$artifact->slot.' is bound to the published evidence');
             $pageCounts[$artifact->kind->value.':'.$artifact->slot] = preg_match_all('/\/Type\s*\/Page[^s]/', $bytes);

@@ -16,6 +16,7 @@ use App\Domain\Evidence\Sealing\Exceptions\SealFailedException;
 use App\Domain\Evidence\Sealing\SealedArtifact;
 use App\Domain\Evidence\Sealing\SealRequest;
 use App\Domain\Evidence\Sealing\TcLibPdfArtifactValidator;
+use App\Domain\Evidence\Sealing\ValidationReport;
 use App\Domain\Signing\Envelopes\EnvelopeState;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
@@ -66,13 +67,15 @@ class SealBindingTest extends TestCase
             'the bound digest lies inside the signature /ByteRange',
         );
 
-        $read = EvidenceBinding::readSigned($pdf);
+        // And the seal validates exactly as it did without it: in-process, and through OpenSSL.
+        $report = app(ArtifactValidator::class)->validate($pdf);
+
+        // The range the validator verified the CMS over is the one the binding is checked against.
+        $this->assertSame([$a, $b, $c, $d], $report->byteRange);
+        $read = EvidenceBinding::readSigned($pdf, $report);
         $this->assertNotNull($read);
         $this->assertSame(EvidenceSealBinding::ENCODING, $read->encoding);
         $this->assertSame($digest, $read->digest);
-
-        // And the seal validates exactly as it did without it: in-process, and through OpenSSL.
-        $report = app(ArtifactValidator::class)->validate($pdf);
         $this->assertTrue($report->isValid(), implode('; ', $report->failures));
         $this->assertSame(AssuranceLevel::PadesBB, $report->reachedLevel());
         $this->assertTrue($report->coversWholeFile);
@@ -188,14 +191,17 @@ class SealBindingTest extends TestCase
         $binding = new EvidenceBinding(EvidenceSealBinding::ENCODING, 'sha256', hash('sha256', 'synthetic evidence'));
 
         // Sealed with no binding, then one appended after the seal, as an incremental update would.
+        $validator = new TcLibPdfArtifactValidator;
         $unbound = SealingFixtures::seal()->pdf;
-        $this->assertNull(EvidenceBinding::readSigned($unbound));
+        $this->assertNull(EvidenceBinding::readSigned($unbound, $validator->validate($unbound)));
+
+        $appended = $unbound."\n".$binding->xmp()."\n";
 
         try {
-            EvidenceBinding::readSigned($unbound."\n".$binding->xmp()."\n");
+            EvidenceBinding::readSigned($appended, $validator->validate($appended));
             $this->fail('A binding outside the /ByteRange must not be read as sealed.');
         } catch (SealFailedException $refused) {
-            $this->assertStringContainsString('outside the signature /ByteRange', $refused->getMessage());
+            $this->assertStringContainsString('does not lie inside a signature /ByteRange', $refused->getMessage());
         }
 
         // Sealed with a binding, then a second one appended to shadow it.
@@ -205,14 +211,31 @@ class SealBindingTest extends TestCase
             evidenceBinding: $binding,
         ))->pdf;
 
-        $read = EvidenceBinding::readSigned($bound);
+        $report = $validator->validate($bound);
+        $this->assertTrue($report->isValid());
+        $read = EvidenceBinding::readSigned($bound, $report);
         $this->assertNotNull($read);
         $this->assertTrue($binding->equals($read));
-        $this->assertTrue((new TcLibPdfArtifactValidator)->validate($bound)->isValid());
+
+        // The same bytes vouch for nothing unless the validator verified the CMS over their range:
+        // a report that is not valid, or that verified another file's range, is refused.
+        foreach ([
+            'unverified' => new ValidationReport(...[...get_object_vars($report), 'cryptographicallySound' => false]),
+            'no range' => new ValidationReport(...[...get_object_vars($report), 'byteRange' => null]),
+            'another range' => new ValidationReport(...[...get_object_vars($report), 'byteRange' => [0, 10, strlen($bound) - 5, 5]]),
+        ] as $case => $other) {
+            try {
+                EvidenceBinding::readSigned($bound, $other);
+                $this->fail($case.': a binding outside a verified signed range must not be read as sealed.');
+            } catch (SealFailedException $refused) {
+                $this->assertStringContainsString('does not lie inside a signature /ByteRange', $refused->getMessage(), $case);
+            }
+        }
 
         $this->expectException(SealFailedException::class);
         $this->expectExceptionMessage('more than one');
-        EvidenceBinding::readSigned($bound."\n".(new EvidenceBinding(EvidenceSealBinding::ENCODING, 'sha256', str_repeat('a', 64)))->xmp());
+        $shadowed = $bound."\n".(new EvidenceBinding(EvidenceSealBinding::ENCODING, 'sha256', str_repeat('a', 64)))->xmp();
+        EvidenceBinding::readSigned($shadowed, $validator->validate($shadowed));
     }
 
     private function published(FinalizationScenario $scenario, ArtifactKind $kind): string

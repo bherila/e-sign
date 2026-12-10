@@ -464,7 +464,7 @@ final readonly class EnvelopeFinalizer
         }
 
         try {
-            $carried = EvidenceBinding::readSigned($sealed->pdf);
+            $carried = EvidenceBinding::readSigned($sealed->pdf, $validation);
         } catch (SealFailedException $unreadable) {
             throw new FinalizationException($unreadable->getMessage().' Nothing is published.', previous: $unreadable);
         }
