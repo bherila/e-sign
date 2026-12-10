@@ -8,6 +8,7 @@ use App\Domain\Contracts\Models\Contract;
 use App\Domain\Contracts\Models\ContractInstrument;
 use App\Domain\Contracts\Models\ContractTerm;
 use App\Domain\Contracts\Terms\ContractClock;
+use App\Domain\Contracts\Terms\DerivedStatus;
 use App\Domain\Contracts\Terms\StatusCalculator;
 use App\Domain\Contracts\Terms\TermDate;
 use App\Domain\Contracts\Terms\TermsRecorder;
@@ -26,7 +27,8 @@ use Illuminate\Database\UniqueConstraintViolationException;
  * contract, because time alone moves a contract from active to expiring to expired.
  *
  * For one contract, inside one transaction holding its row lock: fold the terms, derive the
- * status for today, write the status and the four derived dates, set or clear `ended_at`, audit a
+ * status for today (`no_documents`, with nothing else derived, when it holds no instrument at
+ * all), write the status and the four derived dates, set or clear `ended_at`, audit a
  * change of status, and publish whatever webhooks the new state calls for. Idempotent: a second
  * run on the same day writes nothing and publishes nothing.
  *
@@ -68,13 +70,18 @@ final readonly class ContractStatusRefresher
         /** @var Contract $locked */
         $locked = Contract::query()->whereKey($contract->getKey())->lockForUpdate()->firstOrFail();
 
+        $instruments = ContractInstrument::query()->where('contract_id', $locked->getKey())->orderBy('sequence')->get();
         $snapshot = TermsSnapshot::of(
-            ContractInstrument::query()->where('contract_id', $locked->getKey())->orderBy('sequence')->get(),
+            $instruments,
             ContractTerm::forContract($locked->getKey())->get(),
             $this->clock->timezone(),
         );
         $terms = $snapshot->effectiveTerms();
-        $derived = StatusCalculator::calculate($terms, $snapshot->nonRenewalNotices(), $today, $this->clock->leadDays());
+        // Terms belong to instruments, so a contract holding none has no terms either; without
+        // this it would read `active` — in force — with nothing on file to say so.
+        $derived = $instruments->isEmpty()
+            ? DerivedStatus::noDocuments()
+            : StatusCalculator::calculate($terms, $snapshot->nonRenewalNotices(), $today, $this->clock->leadDays());
 
         $before = [
             'status' => $locked->status->value,

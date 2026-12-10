@@ -730,8 +730,8 @@ Newest first, cursor-paginated. Each row carries `instrument_count` in place of 
 `GET /contracts/{id}` adds `instruments`, ordered by `sequence`, each naming the envelope that
 executed it in `envelope_id` (`GET /envelopes/{id}` reads it), or, when it was imported, what
 was received in `imported_record`. `status` takes one or more
-statuses, comma-separated — `pending`, `active`, `expiring`, `expired`, `terminated` (and
-`superseded`, reserved) — and an unknown one is `422 validation_failed` naming the
+statuses, comma-separated — `pending`, `active`, `expiring`, `expired`, `terminated`,
+`no_documents` (every document was moved to another contract) and `superseded` (reserved) — and an unknown one is `422 validation_failed` naming the
 alternatives. `reference` matches the workspace's own reference exactly. `counterparty` is a
 case-insensitive plain substring of any counterparty's name or address: `%` and `_` in it are
 literal.
@@ -848,9 +848,10 @@ workspace (`422` otherwise), and `reason` is required. The instrument takes the 
 with it; both contracts are renumbered in date order and their terms, status and flags worked
 out again. `409` with `details.reason` `legal_hold` while either contract is under legal hold
 (`details.contract_id` names it), `same_contract`, or `instrument_moved` when someone else moved the
-document out of that contract first. A contract left with no documents is kept
-and flagged `no_documents`. The answer is `{move, from, to}`: the move (id, sequences before and
-after, reason, time) and both contracts as `GET /contracts/{id}` returns them. A move is never
+document out of that contract first. A contract left with no documents is kept, flagged
+`no_documents`, and its status is `no_documents` until a document is attached or moved back. The
+answer is `{move, from, to}`: the move (id, sequences before and after, reason, time) and both
+contracts as `GET /contracts/{id}` returns them. A move is never
 undone in place; moving it back is another move, and both stay in the history.
 
 ### Importing contracts

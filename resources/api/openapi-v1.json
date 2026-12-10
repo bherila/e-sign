@@ -1949,7 +1949,7 @@
             "name": "status",
             "in": "query",
             "required": false,
-            "description": "Comma-separated contract statuses: `pending`, `active`, `expiring`, `expired`, `terminated`, `superseded` (reserved; nothing derives it yet). An unknown status is `422 validation_failed`, naming the ones that exist.",
+            "description": "Comma-separated contract statuses: `pending`, `active`, `expiring`, `expired`, `terminated`, `no_documents`, `superseded` (reserved; nothing derives it yet). An unknown status is `422 validation_failed`, naming the ones that exist.",
             "schema": {
               "type": "string"
             }
@@ -4938,9 +4938,10 @@
               "expiring",
               "expired",
               "terminated",
+              "no_documents",
               "superseded"
             ],
-            "description": "Derived from the effective terms and today's date, never set. `pending` before the effective date; `expiring` within the lead time of a term end that will not renew or of a termination, or approaching the notice deadline of a term that will renew; `expired` after the last term end; `terminated` once a termination's effective date has arrived. A contract with no terms is `active`. `superseded` is reserved. Treat an unknown value as informational."
+            "description": "Derived from the effective terms and today's date, never set. `pending` before the effective date; `expiring` within the lead time of a term end that will not renew or of a termination, or approaching the notice deadline of a term that will renew; `expired` after the last term end; `terminated` once a termination's effective date has arrived. A contract with no terms is `active`. `no_documents` when the contract holds no document at all, every one having been moved to another contract; nothing else is derived then. `superseded` is reserved. Treat an unknown value as informational."
           },
           "counterparties": {
             "type": "array",

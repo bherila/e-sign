@@ -55,6 +55,15 @@ final readonly class DerivedStatus
     }
 
     /**
+     * A contract that holds no document: every one was moved to another contract. It has no terms
+     * (they belong to the documents), so nothing else is derived, and it has not ended.
+     */
+    public static function noDocuments(): self
+    {
+        return new self(ContractStatus::NoDocuments);
+    }
+
+    /**
      * @return array<string, mixed>
      */
     public function toArray(): array

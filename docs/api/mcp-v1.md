@@ -722,7 +722,7 @@ List the workspace's contracts, newest first. A contract is the agreement as it 
 
 | Argument | Type | Required | Meaning |
 |---|---|---|---|
-| `status` | list of `pending`, `active`, `expiring`, `expired`, `terminated`, `superseded` | no | Only contracts with one of these statuses. `pending` has not taken effect yet; `active` is in force; `expiring` is in force and ends or reaches its notice deadline soon; `expired` reached its end; `terminated` was ended by notice. `superseded` is reserved and matches nothing yet. |
+| `status` | list of `pending`, `active`, `expiring`, `expired`, `terminated`, `no_documents`, `superseded` | no | Only contracts with one of these statuses. `pending` has not taken effect yet; `active` is in force; `expiring` is in force and ends or reaches its notice deadline soon; `expired` reached its end; `terminated` was ended by notice; `no_documents` holds no document, every one having been moved to another contract. `superseded` is reserved and matches nothing yet. |
 | `reference` | string | no | The workspace's own reference for the contract, matched exactly. |
 | `counterparty` | string | no | Text to find in a counterparty's name or email address, as a case-insensitive substring. |
 | `expiring_before` | date | no | A date, YYYY-MM-DD, inclusive: contracts that have not ended and either end on or before it, or have a notice deadline between today and it. Use it to find renewals and notice deadlines coming up. |

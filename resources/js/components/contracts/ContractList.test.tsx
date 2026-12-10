@@ -71,6 +71,27 @@ describe('ContractList', () => {
     expect(screen.getByText(/1 document/)).toBeInTheDocument();
   });
 
+  it('shows a contract left with no documents as such, and offers it as a filter', async () => {
+    const fetchMock = respondWith([{ ...ROW, status: 'no_documents', instrument_count: 0 }]);
+
+    render(
+      <ContractList
+        page={page({
+          statuses: [
+            { value: 'active', label: 'Active' },
+            { value: 'no_documents', label: 'No documents' },
+          ],
+        })}
+      />,
+    );
+
+    await screen.findByRole('link', { name: 'Synthetic supply agreement' });
+    expect(within(screen.getByRole('list')).getByText('No documents')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'No documents' }));
+    await waitFor(() => expect(requestedUrls(fetchMock)).toContain('/w/contracts?status=no_documents'));
+  });
+
   it('says so when there are no contracts yet', async () => {
     respondWith([]);
 
