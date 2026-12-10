@@ -75,20 +75,25 @@ return new class extends Migration
             $since = $connection->created_at;
 
             // Access tokens: of this connection, made at or after its latest consent.
-            $access = DB::table('oauth_access_tokens')
+            $ofConnection = DB::table('oauth_access_tokens')
                 ->where('workspace_id', $connection->workspace_id)
                 ->where('user_id', $connection->user_id)
                 ->where('client_id', $connection->client_id)
                 ->where('revoked', false)
-                ->where('expires_at', '>', $now)
-                ->where('created_at', '>=', $since)
-                ->whereNull(self::COLUMN);
+                ->where('created_at', '>=', $since);
 
-            $accessIds = (clone $access)->pluck('id')->all();
-            $access->update($stamp);
+            // Parents of refresh tokens are taken whatever their expiry: an idle agent's access
+            // token lapses within minutes while its refresh token stays live for weeks.
+            $accessIds = (clone $ofConnection)->pluck('id')->all();
+
+            (clone $ofConnection)
+                ->where('expires_at', '>', $now)
+                ->whereNull(self::COLUMN)
+                ->update($stamp);
 
             // Refresh tokens: through their access token when its row survives (and is this
-            // connection's, from after its latest consent), else by their own owner and client.
+            // connection's, unrevoked and from after its latest consent, expired or not), else by
+            // their own owner and client.
             DB::table('oauth_refresh_tokens')
                 ->where('workspace_id', $connection->workspace_id)
                 ->where('revoked', false)

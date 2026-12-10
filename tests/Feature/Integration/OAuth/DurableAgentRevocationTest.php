@@ -304,6 +304,20 @@ final class DurableAgentRevocationTest extends TestCase
         $this->callMcp($live['access_token'])->assertUnauthorized();
     }
 
+    public function test_the_backfill_stamps_a_live_refresh_token_whose_access_token_has_expired(): void
+    {
+        $idle = $this->connectAgent($this->sender, $this->workspace, self::SCOPE);
+        Passport::token()->newQuery()->whereKey($this->tokenId($idle['access_token']))->update(['expires_at' => CarbonImmutable::now()->subMinute()]);
+        foreach ([Passport::authCode(), Passport::token(), Passport::refreshToken()] as $model) {
+            $model->newQuery()->update(['agent_connection_generation' => null]);
+        }
+
+        $this->runBackfill();
+
+        $this->assertSame(0, (int) Passport::refreshToken()->newQuery()->where('client_id', $idle['client_id'])->value('agent_connection_generation'));
+        $this->refresh($idle)->assertOk();
+    }
+
     // ------------------------------------------------------------------ helpers
 
     /**
