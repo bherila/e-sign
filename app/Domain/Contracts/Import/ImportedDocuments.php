@@ -34,7 +34,8 @@ use Throwable;
  * upload (`issue`), PUT the raw bytes to the signed URL (`receive`), then name the upload by
  * `document_id`. The URL is an application route, signed and expiring; nothing is presigned
  * (docs/BLOB_STORAGE.md rule 1). An upload is used by one import, and expires
- * {@see UPLOAD_USABLE_HOURS} hours after it was requested.
+ * {@see UPLOAD_USABLE_HOURS} hours after it was requested; one never used is removed after a grace
+ * period by {@see UnusedUploadPruner}.
  */
 final readonly class ImportedDocuments
 {

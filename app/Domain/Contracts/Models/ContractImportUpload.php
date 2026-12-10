@@ -16,7 +16,8 @@ use Illuminate\Support\Str;
  *
  * Once the bytes arrive they are already stored under the imported record's own content-addressed
  * key, so the import that uses the upload copies nothing. An upload is used by one import
- * (`consumed_at`); an unused one expires.
+ * (`consumed_at`); an unused one expires, and is deleted with its file after a grace period
+ * (`Import\UnusedUploadPruner`).
  *
  * @property int $id
  * @property string $public_id

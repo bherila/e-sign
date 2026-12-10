@@ -1169,11 +1169,17 @@ return [
     | many days before a term end that will not renew, a termination's
     | effective date, or the notice deadline of a term that will renew.
     |
+    | `unused_upload_grace_days` is how long an upload-first import upload that
+    | was never used is kept after it expired (24 hours after it was requested)
+    | before `esign:contracts:prune-uploads` removes it and, unless an imported
+    | document or a waiting upload names the same bytes, its file.
+    |
     */
 
     'contracts' => [
         'timezone' => (string) env('ESIGN_CONTRACTS_TIMEZONE', 'UTC'),
         'expiring_lead_days' => (int) env('ESIGN_CONTRACTS_EXPIRING_LEAD_DAYS', 30),
+        'unused_upload_grace_days' => (int) env('ESIGN_CONTRACTS_UNUSED_UPLOAD_GRACE_DAYS', 7),
     ],
 
     /*

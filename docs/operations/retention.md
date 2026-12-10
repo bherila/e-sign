@@ -260,6 +260,7 @@ order:
 | `esign:contracts:hold place` / `release` | contract | writes the hold; names what it cannot preserve |
 | A term change, and the daily status refresh | contract, then instruments | moves `ended_at` |
 | `esign:contracts:purge-imported` | every contract naming the object | re-checks; deletes; marks `bytes_purged_at` |
+| `esign:contracts:prune-uploads`, one unused import upload | the upload | re-checks unused and expired; deletes the file only if no kept record or waiting upload names it; deletes the row with the same test |
 
 **Each check is made against the locked rows, and the writes that commit to destruction or
 to a hold re-state it.** The purge records
