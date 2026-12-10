@@ -74,12 +74,15 @@ final class FinalizationCapacityHarness
     /**
      * @param  string  $isolation  `in_process`, `process` or `auto` (docs/adr/0006).
      * @param  string|null  $phaseFile  Where the current phase is written for the runner, or null.
+     * @param  float  $jobPauseSeconds  Added to every job inside its measured window, so the
+     *                                  runner's tests can make jobs take a known time.
      */
     public function __construct(
         private readonly CapacityWorkload $workload,
         private readonly string $isolation = 'in_process',
         private readonly ?string $phaseFile = null,
         ?string $workDirectory = null,
+        private readonly float $jobPauseSeconds = 0.0,
     ) {
         $this->recorder = new StageRecorder;
         $this->workDirectory = $workDirectory ?? sys_get_temp_dir().'/esign-capacity-'.bin2hex(random_bytes(6));
@@ -135,13 +138,19 @@ final class FinalizationCapacityHarness
 
             foreach ($envelopes as $index => $envelope) {
                 gc_collect_cycles();
-                $this->phase('finalize');
+                $this->phase('finalize', $index + 1);
                 $baseline = memory_get_usage(true);
                 $started = hrtime(true);
 
                 $failure = null;
 
-                $this->recorder->measure('finalize', static function () use ($envelope, &$failure): void {
+                $pause = $this->jobPauseSeconds;
+
+                $this->recorder->measure('finalize', static function () use ($envelope, &$failure, $pause): void {
+                    if ($pause > 0) {
+                        usleep((int) ($pause * 1_000_000));
+                    }
+
                     try {
                         Bus::dispatchSync(new FinalizeEnvelope($envelope->public_id));
                     } catch (Throwable $thrown) {
@@ -509,10 +518,14 @@ final class FinalizationCapacityHarness
         ];
     }
 
-    private function phase(string $phase): void
+    /**
+     * Tell the runner where the run is: the phase, the working directory, and which envelope's
+     * job is running, so the runner gives each job of a repeated run its own deadline.
+     */
+    private function phase(string $phase, ?int $job = null): void
     {
         if ($this->phaseFile !== null) {
-            file_put_contents($this->phaseFile, $phase."\n".$this->workDirectory."\n");
+            file_put_contents($this->phaseFile, $phase."\n".$this->workDirectory."\n".($job ?? '')."\n");
         }
     }
 }

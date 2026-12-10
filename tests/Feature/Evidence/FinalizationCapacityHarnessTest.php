@@ -178,4 +178,62 @@ class FinalizationCapacityHarnessTest extends TestCase
             File::deleteDirectory($out);
         }
     }
+
+    public function test_the_job_timeout_applies_to_each_job_of_a_repeated_run_not_to_the_batch(): void
+    {
+        // Three jobs of about 1.2 seconds against a 2-second job timeout: each fits, the batch
+        // does not. A deadline measured from the first job would kill the third as a timeout.
+        $out = sys_get_temp_dir().'/esign-capacity-smoke-'.bin2hex(random_bytes(6));
+
+        try {
+            $process = new Process(
+                [PHP_BINARY, base_path('scripts/finalization-capacity.php'), '--workload=1x1x0.05-image', '--profile=cpanel-in-process', '--repeat=3', '--no-export', '--job-timeout=2', '--out='.$out],
+                base_path(),
+                ['ESIGN_CAPACITY_JOB_PAUSE_SECONDS' => '1.2'],
+            );
+            $process->setTimeout(120)->run();
+
+            $this->assertSame(0, $process->getExitCode(), $process->getErrorOutput().$process->getOutput());
+
+            $report = json_decode((string) file_get_contents($out.'/results.json'), true, 512, JSON_THROW_ON_ERROR);
+            [$run] = $report['runs'];
+            $this->assertSame('completed', $run['outcome']);
+            $this->assertCount(3, $run['repeat']);
+            $this->assertSame(2, $run['limits']['job_timeout_seconds']);
+
+            // The batch is still measured as a whole, and each job on its own.
+            $this->assertGreaterThan(3.0, $run['phases']['finalize']['seconds']);
+            $this->assertCount(3, $run['jobs']);
+            foreach ($run['jobs'] as $job) {
+                $this->assertGreaterThanOrEqual(1.2, $job['seconds']);
+                $this->assertLessThan(2.0, $job['seconds']);
+            }
+        } finally {
+            File::deleteDirectory($out);
+        }
+    }
+
+    public function test_a_job_that_overruns_the_job_timeout_is_reported_as_a_timeout(): void
+    {
+        $out = sys_get_temp_dir().'/esign-capacity-smoke-'.bin2hex(random_bytes(6));
+
+        try {
+            $process = new Process(
+                [PHP_BINARY, base_path('scripts/finalization-capacity.php'), '--workload=1x1x0.05-image', '--profile=cpanel-in-process', '--repeat=2', '--no-export', '--job-timeout=1', '--out='.$out],
+                base_path(),
+                ['ESIGN_CAPACITY_JOB_PAUSE_SECONDS' => '3'],
+            );
+            $process->setTimeout(120)->run();
+
+            $this->assertSame(1, $process->getExitCode(), $process->getErrorOutput().$process->getOutput());
+
+            $report = json_decode((string) file_get_contents($out.'/results.json'), true, 512, JSON_THROW_ON_ERROR);
+            [$run] = $report['runs'];
+            $this->assertSame('timeout', $run['outcome']);
+            $this->assertCount(1, $run['jobs'], 'The first job is stopped; the second never starts.');
+            $this->assertFalse($report['summary'][0]['within_hard_limits']);
+        } finally {
+            File::deleteDirectory($out);
+        }
+    }
 }

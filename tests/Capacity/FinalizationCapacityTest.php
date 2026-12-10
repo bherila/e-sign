@@ -25,6 +25,7 @@ use Tests\TestCase;
  * | `ESIGN_CAPACITY_EXPORT` | `0` to skip the evidence export after finalization |
  * | `ESIGN_CAPACITY_RESULT` | where the JSON result is written |
  * | `ESIGN_CAPACITY_PHASE_FILE` | where the current phase is written, for the runner's sampling |
+ * | `ESIGN_CAPACITY_JOB_PAUSE_SECONDS` | added to each job, inside its measured window; for the runner's own tests |
  *
  * Without `ESIGN_CAPACITY_WORKLOAD` it skips. The small, always-on regression for the harness
  * itself is tests/Feature/Evidence/FinalizationCapacityHarnessTest.php.
@@ -45,6 +46,7 @@ class FinalizationCapacityTest extends TestCase
             CapacityWorkload::parse($workload),
             isolation: (string) (getenv('ESIGN_CAPACITY_ISOLATION') ?: 'process'),
             phaseFile: getenv('ESIGN_CAPACITY_PHASE_FILE') ?: null,
+            jobPauseSeconds: (float) (getenv('ESIGN_CAPACITY_JOB_PAUSE_SECONDS') ?: 0),
         );
 
         $result = $harness->run(

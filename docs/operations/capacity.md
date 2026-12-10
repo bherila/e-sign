@@ -66,6 +66,7 @@ php scripts/finalization-capacity.php --workload=4x125x12.5-image --profile=dock
 | `--samples=<n>` | Fresh-process runs per case, for a timing range. Default 1. |
 | `--repeat=<n>` | Envelopes finalized one after another in the same process, to see what a long-lived worker retains. Default 1. |
 | `--no-export` | Skip the evidence export after finalization. |
+| `--job-timeout=<seconds>` | Replace the profile's job timeout, for a deployment with a different one. |
 | `--out=<dir>` | Where `results.json`, `results.csv` and one log per case go. Default: a new temporary directory. |
 
 It prints one line per case as it finishes and a Markdown summary at the end, and exits 0 only
@@ -103,8 +104,9 @@ under the profile's `-d memory_limit`), so no case inherits another's memory. In
 
 The runner watches from outside: it samples the resident memory of the whole process tree
 (including document-read child processes) and the working directory's size every 100 ms,
-attributes them to the phase the harness reports, and kills the tree if the finalization runs
-past the profile's job timeout. A case that ran out of memory, timed out or was killed is reported
+attributes them to the phase the harness reports, and kills the tree if a finalization job runs
+past the profile's job timeout. With `--repeat`, each job gets its own deadline, as a worker
+gives it; the batch is still reported as a whole (`phases.finalize`) beside each job (`jobs`). A case that ran out of memory, timed out or was killed is reported
 as such, with the log, never as a missing row.
 
 ### Profiles

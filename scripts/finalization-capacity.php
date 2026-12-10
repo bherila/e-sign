@@ -18,6 +18,7 @@ declare(strict_types=1);
  * Usage:
  *   php scripts/finalization-capacity.php [--workload=NAME|SPEC ...] [--profile=NAME ...]
  *                                         [--samples=N] [--repeat=N] [--out=DIR] [--no-export]
+ *                                         [--job-timeout=SECONDS]
  *
  *   --workload   A name (control, single-image, single-text, aggregate-image, aggregate-text,
  *                count-image, count-text, pages) or <documents>x<pages>x<MiB>-<image|text>.
@@ -27,6 +28,8 @@ declare(strict_types=1);
  *   --repeat     Envelopes finalized one after another in each process. Default 1.
  *   --out        Where results.json, results.csv and per-run logs go. Default: a new
  *                directory under the system temporary directory.
+ *   --job-timeout  Seconds one finalization job may run before the case is a timeout, instead
+ *                of the profile's. For a smaller deployment's limit, or the runner's own tests.
  *
  * Exit status: 0 when every admitted case completed within its profile's hard limits, 1 when
  * any case failed (memory, timeout, killed, error), 2 on a usage error.
@@ -75,7 +78,7 @@ if (! is_file($root.'/vendor/bin/phpunit') || ! is_file($root.'/tests/Capacity/F
     exit(2);
 }
 
-$options = getopt('', ['workload:', 'profile:', 'samples:', 'repeat:', 'out:', 'no-export', 'help']);
+$options = getopt('', ['workload:', 'profile:', 'samples:', 'repeat:', 'out:', 'no-export', 'job-timeout:', 'help']);
 
 if ($options === false || isset($options['help'])) {
     fwrite(STDERR, "See the header of scripts/finalization-capacity.php for usage.\n");
@@ -87,6 +90,7 @@ $profiles = array_values((array) ($options['profile'] ?? ['docker', 'cpanel']));
 $samples = max(1, (int) ($options['samples'] ?? 1));
 $repeat = max(1, (int) ($options['repeat'] ?? 1));
 $out = (string) ($options['out'] ?? sys_get_temp_dir().'/esign-capacity-'.date('Ymd-His'));
+$jobTimeout = isset($options['job-timeout']) ? max(1, (int) $options['job-timeout']) : null;
 
 foreach ($profiles as $profile) {
     if (! isset(PROFILES[$profile])) {
@@ -115,7 +119,8 @@ $runs = [];
 foreach ($workloads as $workload) {
     foreach ($profiles as $profile) {
         for ($sample = 1; $sample <= $samples; $sample++) {
-            $run = runCase($root, $out, (string) $workload, $profile, PROFILES[$profile], $sample, $repeat, ! isset($options['no-export']));
+            $limits = $jobTimeout === null ? PROFILES[$profile] : ['job_timeout_seconds' => $jobTimeout] + PROFILES[$profile];
+            $run = runCase($root, $out, (string) $workload, $profile, $limits, $sample, $repeat, ! isset($options['no-export']));
             $runs[] = $run;
             fwrite(STDERR, sprintf(
                 "  %-16s %-18s #%d  %-18s finalize %8ss  php peak %9s  tree rss %9s\n",
@@ -192,11 +197,15 @@ function runCase(string $root, string $out, string $workload, string $profileNam
     $current = null;
     $workDirectory = null;
     $timedOut = false;
+    // One entry per finalization job: with --repeat the `finalize` phase spans several jobs, and
+    // the job timeout is each job's, so each job is timed (and given its deadline) on its own.
+    $jobs = [];
+    $currentJob = null;
 
     while (true) {
         $status = proc_get_status($process);
 
-        [$phase, $directory] = readPhase($phaseFile);
+        [$phase, $directory, $job] = readPhase($phaseFile);
         $workDirectory = $directory ?? $workDirectory;
         $now = microtime(true);
 
@@ -207,6 +216,20 @@ function runCase(string $root, string $out, string $workload, string $profileNam
 
             $phases[$phase] ??= ['started' => $now, 'tree_rss_peak_bytes' => 0, 'work_directory_peak_bytes' => 0];
             $current = $phase;
+        }
+
+        $running = $current === 'finalize' ? ($job ?? 1) : null;
+
+        if ($running !== $currentJob) {
+            if ($currentJob !== null) {
+                $jobs[$currentJob]['seconds'] = round($now - $jobs[$currentJob]['started'], 3);
+            }
+
+            if ($running !== null) {
+                $jobs[$running] ??= ['job' => $running, 'started' => $now, 'tree_rss_peak_bytes' => 0];
+            }
+
+            $currentJob = $running;
         }
 
         if (! $status['running']) {
@@ -220,7 +243,11 @@ function runCase(string $root, string $out, string $workload, string $profileNam
         $phases[$key]['tree_rss_peak_bytes'] = max($phases[$key]['tree_rss_peak_bytes'], $rss ?? 0);
         $phases[$key]['work_directory_peak_bytes'] = max($phases[$key]['work_directory_peak_bytes'], $disk);
 
-        $inJob = $current === 'finalize' && ($now - $phases['finalize']['started']) > $profile['job_timeout_seconds'];
+        if ($currentJob !== null) {
+            $jobs[$currentJob]['tree_rss_peak_bytes'] = max($jobs[$currentJob]['tree_rss_peak_bytes'], $rss ?? 0);
+        }
+
+        $inJob = $currentJob !== null && ($now - $jobs[$currentJob]['started']) > $profile['job_timeout_seconds'];
 
         if ($inJob || ($now - $started) > HARD_CAP_SECONDS) {
             $timedOut = true;
@@ -243,8 +270,16 @@ function runCase(string $root, string $out, string $workload, string $profileNam
         $phases[$current]['seconds'] = round(microtime(true) - $phases[$current]['started'], 3);
     }
 
+    if ($currentJob !== null && ! isset($jobs[$currentJob]['seconds'])) {
+        $jobs[$currentJob]['seconds'] = round(microtime(true) - $jobs[$currentJob]['started'], 3);
+    }
+
     foreach ($phases as $name => $data) {
         unset($phases[$name]['started']);
+    }
+
+    foreach ($jobs as $index => $data) {
+        unset($jobs[$index]['started']);
     }
 
     $result = is_file($resultFile) ? json_decode((string) file_get_contents($resultFile), true) : null;
@@ -286,7 +321,10 @@ function runCase(string $root, string $out, string $workload, string $profileNam
         'export' => $result['export'] ?? null,
         'verification' => $result['verification'] ?? null,
         'failure' => $result['failure'] ?? null,
+        // `phases.finalize` is the whole batch of jobs; `jobs` is each job as the runner saw it.
         'phases' => $phases,
+        'jobs' => array_values($jobs),
+        'job_seconds_max' => $jobs === [] ? null : max(array_column($jobs, 'seconds')),
         'limits' => [
             'memory_limit_bytes' => bytesOf($profile['memory_limit']),
             'job_timeout_seconds' => $profile['job_timeout_seconds'],
@@ -296,16 +334,23 @@ function runCase(string $root, string $out, string $workload, string $profileNam
     ];
 }
 
-/** @return array{0: string|null, 1: string|null} The phase, and the harness's working directory. */
+/**
+ * @return array{0: string|null, 1: string|null, 2: int|null} The phase, the harness's working
+ *                                                            directory, and the running job.
+ */
 function readPhase(string $file): array
 {
     $lines = is_file($file) ? file($file, FILE_IGNORE_NEW_LINES) : false;
 
     if ($lines === false || $lines === []) {
-        return [null, null];
+        return [null, null, null];
     }
 
-    return [trim((string) $lines[0]) ?: null, isset($lines[1]) && $lines[1] !== '' ? $lines[1] : null];
+    return [
+        trim((string) $lines[0]) ?: null,
+        isset($lines[1]) && $lines[1] !== '' ? $lines[1] : null,
+        isset($lines[2]) && ctype_digit(trim($lines[2])) ? (int) trim($lines[2]) : null,
+    ];
 }
 
 /** Resident bytes of a process and every descendant, from /proc; null where /proc is absent. */
@@ -440,6 +485,8 @@ function summarize(array $runs): array
         $first = $group[0];
         $seconds = array_values(array_filter(array_column($group, 'finalize_seconds'), 'is_numeric'));
         sort($seconds);
+        // The job timeout is per job: with --repeat, the slowest job of any sample is what must fit.
+        $jobSeconds = array_values(array_filter([...$seconds, ...array_column($group, 'job_seconds_max')], 'is_numeric'));
         $peaks = array_filter(array_column($group, 'php_peak_allocated_bytes'), 'is_int');
         $rss = array_map(static fn (array $run): int => (int) ($run['phases']['finalize']['tree_rss_peak_bytes'] ?? 0), $group);
         $outcomes = array_unique(array_column($group, 'outcome'));
@@ -473,10 +520,10 @@ function summarize(array $runs): array
             'memory_limit_bytes' => $limits['memory_limit_bytes'],
             'job_timeout_seconds' => $limits['job_timeout_seconds'],
             'within_hard_limits' => in_array($first['outcome'], ['completed', 'admission_refused'], true) && count($outcomes) === 1
-                ? ($first['outcome'] === 'completed' ? $peak !== null && $peak <= $limits['memory_limit_bytes'] && max($seconds) <= $limits['job_timeout_seconds'] : null)
+                ? ($first['outcome'] === 'completed' ? $peak !== null && $peak <= $limits['memory_limit_bytes'] && max($jobSeconds) <= $limits['job_timeout_seconds'] : null)
                 : false,
             'within_headroom' => $outcomes !== ['completed'] || $peak === null || $seconds === [] ? null
-                : $peak <= $limits['headroom_allocated_bytes'] && max($seconds) <= $limits['headroom_seconds'],
+                : $peak <= $limits['headroom_allocated_bytes'] && max($jobSeconds) <= $limits['headroom_seconds'],
         ];
     }
 
