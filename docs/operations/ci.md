@@ -23,6 +23,15 @@ run them yourself before pushing.
 | `pades-profile` | The sealed artifacts satisfy the ETSI baseline profile they claim, per European Commission DSS 6.5, which reports a `SignatureLevel` rather than a pass/fail. Runs twice: on the **same verified candidate bytes** pyHanko judged, so a green result is a statement about what this change's sealer emits, and on the committed specimens as a regression corpus. Never reseals. Kept out of the `validation` job on purpose: a JVM or Maven Central problem must not be able to mask a pyHanko regression. Needs a JDK (Temurin 21) and Maven; neither ever reaches the runtime — see [`docs/stage0/pades-profile.md`](../stage0/pades-profile.md). | `backend` or `docker` changed |
 | `result` | Fails if any job above failed or was cancelled; is the one required check branch protection needs. | Always runs |
 
+### Outside the gate: finalization capacity
+
+`.github/workflows/capacity.yml` (`Finalization capacity`) is a separate, manual-only workflow. It
+runs `scripts/finalization-capacity.php` at the admitted document and set ceilings under the
+Docker and cPanel profiles and uploads `results.json`/`results.csv`; a run at the ceilings takes
+tens of minutes and its timings are only an order of magnitude on a shared runner, so it is never
+part of `CI result`. The `test` job keeps a small regression of the same harness
+(`tests/Feature/Evidence/FinalizationCapacityHarnessTest.php`). See [capacity.md](capacity.md).
+
 ## The dependency vulnerability audit
 
 The `audit` job runs `composer audit --format=json --locked --abandoned=report` and
