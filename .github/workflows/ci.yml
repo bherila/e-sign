@@ -598,6 +598,17 @@ jobs:
           # Only the web role publishes a port, and only on loopback.
           jq -e '[.services | to_entries[] | select(.value.ports != null) | .key] == ["esign"]' /tmp/compose.json
           jq -e '.services.esign.ports | all(.host_ip == "127.0.0.1")' /tmp/compose.json
+          # Each long-running service runs the image role its name promises.
+          jq -e '[.services.esign.command, .services["esign-worker"].command, .services["esign-scheduler"].command] == [["web"], ["worker"], ["scheduler"]]' /tmp/compose.json
+
+      - name: Check the standalone Compose example resolves with its three roles
+        run: |
+          set -eu
+          # docker-compose.yml is the local stack DOCKER.md documents; nothing else in CI reads it
+          # (issue #37). Compose must still resolve it, and it must still run the image's three
+          # roles, one per service. Its third-party images are pinned by BaseImagePinTest.
+          docker compose -f docker-compose.yml config --format json > /tmp/compose-dev.json
+          jq -e '[.services.esign.command, .services["esign-worker"].command, .services["esign-scheduler"].command] == [["web"], ["worker"], ["scheduler"]]' /tmp/compose-dev.json
 
   compose-e2e:
     name: Compose end-to-end (MySQL, Garage, worker interruption)

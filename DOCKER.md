@@ -36,9 +36,10 @@ docker run --rm --env-file .env -v /secure/keys:/keys:ro bwh-esign:<tag> worker
 Every external base image is pinned by multi-arch index digest beside its tag
 (`php:8.5-fpm@sha256:…`), so two builds of one commit start from the same base bytes; a tag can be
 re-pointed upstream and a digest cannot. `tests/Unit/Docker/BaseImagePinTest` fails if a `FROM`
-loses its pin. Refresh deliberately: `scripts/refresh-base-image-digests.sh` prints each tag's
-current digest beside the pinned one, and a refresh is a reviewed commit like any other dependency
-bump.
+loses its pin. The third-party images the Compose files name (MariaDB, Mailpit, and the end-to-end
+stack's MySQL, Garage and Caddy) are pinned the same way, and the same test checks them. Refresh
+deliberately: `scripts/refresh-base-image-digests.sh` prints each tag's current digest beside the
+pinned one, and a refresh is a reviewed commit like any other dependency bump.
 
 The `apt-get install` layer is pinned the same way. The base stage replaces the image's Debian
 sources with one dated [snapshot.debian.org](https://snapshot.debian.org/) timestamp

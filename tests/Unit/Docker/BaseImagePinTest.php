@@ -47,6 +47,45 @@ final class BaseImagePinTest extends TestCase
         $this->assertSame([], $unpinned, 'Pin these as tag@sha256:<index digest> (scripts/refresh-base-image-digests.sh).');
     }
 
+    /**
+     * The Compose files pin their third-party images the same way, so the example stacks start
+     * from the same bytes the Dockerfile does. `${ESIGN_IMAGE}` is the operator's own digest
+     * (docker-compose.prod.example.yml) or the image CI just built, so a substituted reference is
+     * left to whoever sets it.
+     */
+    public function test_every_compose_image_is_pinned_by_digest(): void
+    {
+        $files = [
+            'docker-compose.yml',
+            'docker-compose.prod.example.yml',
+            'tests/EndToEnd/compose/docker-compose.yml',
+        ];
+
+        $images = 0;
+        $unpinned = [];
+
+        foreach ($files as $file) {
+            $compose = file_get_contents(__DIR__.'/../../../'.$file);
+            $this->assertIsString($compose, "{$file} is missing.");
+            preg_match_all('/^\s*image:\s*["\']?([^"\'\s#]+)/m', $compose, $matches);
+
+            foreach ($matches[1] as $image) {
+                $images++;
+
+                if (str_contains($image, '${')) {
+                    continue;
+                }
+
+                if (preg_match('/^[^@\s]+:[^@\s]+@sha256:[0-9a-f]{64}$/D', $image) !== 1) {
+                    $unpinned[] = "{$file}: {$image}";
+                }
+            }
+        }
+
+        $this->assertGreaterThan(0, $images, 'No image: line found; the pattern no longer reads the Compose files.');
+        $this->assertSame([], $unpinned, 'Pin these as tag@sha256:<index digest> (scripts/refresh-base-image-digests.sh).');
+    }
+
     public function test_the_apt_layer_installs_from_a_dated_debian_snapshot(): void
     {
         $dockerfile = (string) file_get_contents(__DIR__.'/../../../.docker/Dockerfile');
