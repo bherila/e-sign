@@ -121,7 +121,8 @@ final class VerifyRestoreCommand extends Command
         }
 
         $this->newLine();
-        $run = $verifier->verify();
+        // Imported contract documents are already re-read above, as their own class.
+        $run = $verifier->verify(storedDocuments: false);
 
         foreach ($run->findings ?? [] as $finding) {
             $this->error(sprintf(

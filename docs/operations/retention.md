@@ -461,6 +461,13 @@ It skips artifacts belonging to a soft-deleted envelope, or to one whose blob pu
 decided. Those bytes were removed on purpose, and reporting them as missing would make a
 correctly applied retention policy look like data loss.
 
+It also re-reads every imported contract document (and recorded notice letter) whose bytes are
+still kept, and checks it hashes to the SHA-256 on its record. Those are counted in the same
+totals and fail the run the same way; a finding names the imported record and its contract
+instead of an artifact and an envelope. A record whose bytes `esign:contracts:purge-imported`
+removed is skipped, and so are all of them on a `--key-id` run, since none carries a seal. See
+[`docs/contracts/README.md`](../contracts/README.md#integrity-of-imported-documents).
+
 An in-process validator is a self-check, not an independent one — it shares a library with
 the sealer. What it adds over the read-back check at publication time is elapsed time:
 publication proved the bytes were durable that day, and this proves they still are.

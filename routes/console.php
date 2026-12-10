@@ -103,7 +103,8 @@ Schedule::command('bherila-auth:prune-refresh-token-families')
 
 /*
  * Re-read every published artifact once a week and check it still matches its row
- * (issue #40; docs/operations/retention.md).
+ * (issue #40; docs/operations/retention.md), and every imported contract document whose bytes
+ * are kept against its record's digest (docs/contracts/README.md).
  *
  * Weekly rather than daily because the work is proportional to the whole corpus — every
  * artifact is streamed back and re-hashed, and the executed PDFs are re-validated on top —

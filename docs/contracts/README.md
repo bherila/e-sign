@@ -490,6 +490,21 @@ recording it. A purged record keeps its digest, source and importer, is still sh
 as removed (its download is a 404 saying so) even while its bytes remain for another record.
 Each purge is audited as `contracts.imported_document.purged`.
 
+### Integrity of imported documents
+
+`esign:artifacts:verify` (weekly, [`docs/operations/retention.md`](../operations/retention.md#integrity-verification))
+re-reads every imported document and every recorded notice's letter whose bytes are still kept,
+recomputes its SHA-256 and compares it with the record's, alongside the envelope artifacts. A
+missing or unreadable object, or one that no longer hashes to the record's digest, is counted
+with the artifacts' problems, fails the run (and so the `artifact_integrity` probe), and is
+named in the findings by the imported record and its contract — never the storage key. There is
+no seal to validate: nothing here sealed it. A record whose bytes retention removed is not
+checked, and a run narrowed to one seal key (`--key-id`) skips imported documents; `--workspace`
+and `--since` (against when it was imported) narrow them as they do artifacts. Evidence reads
+them through its `VerifiableDocuments` port, which this module implements
+(`Retention/ImportedDocumentsForVerification`); the restore drill re-reads them as their own
+object class instead.
+
 ## Changing a contract
 
 Issue [#229](https://github.com/bherila/e-sign/issues/229). Three ways a contract's history
@@ -675,5 +690,4 @@ sending against a contract, recording a notice and moving a document are such wr
 ## Not yet done
 
 - Pruning upload-first uploads that were never used.
-- Covering imported documents in `esign:artifacts:verify`.
 - A status of its own for a contract left with no documents.
