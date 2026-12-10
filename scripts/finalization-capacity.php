@@ -475,7 +475,7 @@ function summarize(array $runs): array
             'within_hard_limits' => in_array($first['outcome'], ['completed', 'admission_refused'], true) && count($outcomes) === 1
                 ? ($first['outcome'] === 'completed' ? $peak !== null && $peak <= $limits['memory_limit_bytes'] && max($seconds) <= $limits['job_timeout_seconds'] : null)
                 : false,
-            'within_headroom' => $peak === null || $seconds === [] ? null
+            'within_headroom' => $outcomes !== ['completed'] || $peak === null || $seconds === [] ? null
                 : $peak <= $limits['headroom_allocated_bytes'] && max($seconds) <= $limits['headroom_seconds'],
         ];
     }

@@ -215,6 +215,14 @@ document processing: **an oversized PDF must fail preflight before an invitation
 not depend on this mechanism to interrupt a hung sealing job after the fact (`docs/HANDOFF.md`
 section 13; upload/preflight ceilings are `config/esign.php` → `documents`).
 
+What does interrupt a running job is its own timeout, and only where pcntl is loaded. This command
+passes no `--timeout`, so a job that names none gets `queue:work`'s default of **60 seconds**.
+`FinalizeEnvelope` names its own, **600 seconds** (the Docker worker's `--timeout`): finalizing a
+document set at the admitted ceilings was measured taking most of a minute on this profile before
+it did ([capacity.md](capacity.md)), and a finalization killed at its timeout stays `finalizing`
+until the resume sweep sends it back into the same timeout. The default `lease_ttl` (900 s)
+outlasts `max_time` (50 s) plus that 600; keep it that way if you change either.
+
 ## Memory and time limits
 
 `esign:doctor`'s `resource_limits` check compares `memory_limit` and `max_execution_time`
@@ -224,7 +232,20 @@ configuration states a measured floor for these — this is this diagnostic's ow
 proposal for sealing a large synthetic PDF, not a number derived from a production corpus, and
 `ESIGN_CPANEL_MIN_MEMORY_BYTES` / `ESIGN_CPANEL_MIN_EXECUTION_SECONDS` exist so a deployment
 with real measurements can replace it. `-1` (memory) and `0` (execution time) both mean
-"unlimited" to PHP and are treated as satisfying any minimum.
+"unlimited" to PHP and are treated as satisfying any minimum. The queue worker restarts
+`max_execution_time` at the start of every job, so it bounds each job rather than the whole
+worker run (PHP otherwise counts it once per process, in CPU seconds on Linux).
+
+What finalization actually needs on this profile was measured at the admitted ceilings
+([capacity.md](capacity.md)). With the cron line's **1G**, every document set the set ceilings
+admit up to 100 MiB and 20 documents finalized, in 10–22 seconds on a 4-CPU development machine;
+image-heavy sets at 100 MiB peaked at 839–841 MiB of PHP memory, above the 800 MiB operating
+headroom, so **`-d memory_limit=1280M` on the queue-worker line** is the measured recommendation.
+On a host that cannot start a document-read child (`document_isolation` falls back to in-process)
+the peak is about 90 MiB higher. The account's own memory limit (CloudLinux LVE, for example)
+counts the whole process tree, child included: about 950 MiB at the ceilings. Sets of more than
+about 3,000 pages in all are not finalized within 1G at all; see the capacity document's
+follow-ups.
 
 For the **CLI** SAPI the cron lines run under, the limit is on each cron line itself
 (`-d memory_limit=1G`, above), because no ini file next to the application is read by the CLI.

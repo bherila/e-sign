@@ -490,6 +490,31 @@ All of it is local — a file read, an OpenSSL parse, a URL and DNS check. No ti
 is contacted, so inviting a signer never waits on a third party. The alternative is discovering
 at finalization that the certificate expired last week, after everyone has already signed.
 
+## Capacity
+
+Finalization holds the review bytes of every member, the combined output, each member's output
+and each sealed copy at once, and the sealer re-imports the whole document it seals, so its
+memory grows with the set. Measured at the admitted ceilings
+([`docs/operations/capacity.md`](../operations/capacity.md), issue #280):
+
+- A single document at the per-document ceilings (32 MiB, 500 pages) peaks at about 330 MiB of
+  PHP memory, within the shipped Docker `memory_limit` with headroom.
+- A document set at the set ceilings (100 MiB, 20 documents, 500 pages in all) peaks at 839–841
+  MiB with image-heavy documents and 556–559 MiB with text-heavy ones: it completes under the
+  cPanel profile's 1G, and **runs the shipped Docker worker's 512M out of memory**. Docker
+  finalizes image-heavy sets up to about 50 MiB.
+- Pages cost more than bytes, and the set ceilings do not bound them: 2,000 pages exceed 512M,
+  4,000 exceed 1G, and from about 8,000 the read-back of the combined output exceeds the
+  per-read memory budget and the envelope ends `finalization_failed`.
+- Time is 10–22 seconds at the ceilings and 41 seconds for 3,000 pages on a 4-CPU development
+  machine. `FinalizeEnvelope` carries its own 600-second timeout, so the cPanel worker, which
+  passes none, no longer applies its default of 60.
+
+A worker that runs out of memory crashes rather than failing: the envelope stays `finalizing`
+and the resume sweep dispatches it again into the same exhaustion. The follow-ups (a set-wide
+page bound at admission, the Docker worker's memory, less allocation, and a terminal state for
+repeated crashes) are listed in the capacity document.
+
 ## Tests
 
 `tests/Feature/Evidence/EnvelopeFinalizationTest.php` is the release gate.
@@ -507,6 +532,11 @@ at finalization that the certificate expired last week, after everyone has alrea
 | `b_t_without_a_timestamp_authority_fails_closed` | a level that cannot be met is an error, never a downgrade |
 | `completion_is_published_only_after_every_artifact_reads_back` | the *ordering*, observed with a spy storage adapter and a spy event sink sharing one log |
 | `no_application_code_uses_an_etag_as_a_digest` | an ETag never becomes a document hash |
+
+`tests/Feature/Evidence/FinalizationCapacityHarnessTest.php` runs the capacity harness
+(`tests/Support/Capacity`) and `scripts/finalization-capacity.php` end to end at a few hundred
+kilobytes; the measurements at the ceilings are a manual run (`docs/operations/capacity.md`).
+`tests/Feature/Evidence/FinalizeEnvelopeTimeoutTest.php` pins the job's own timeout.
 
 `tests/Feature/Evidence/EvidenceDeliveryTest.php` covers the downloader, the export bundle, and
 the pruner. `tests/Feature/Evidence/OfflineEvidenceVerifierTest.php` runs `scripts/verify-evidence.php`

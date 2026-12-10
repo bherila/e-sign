@@ -54,9 +54,9 @@ final class FinalizeEnvelope implements ShouldQueue
      *
      * The Docker worker passes `--timeout=600`; this is the same value, so nothing changes there.
      * The cPanel cron worker (`esign:queue:work-bounded`) passes no `--timeout`, so without this
-     * `queue:work`'s own default of 60 seconds would apply wherever pcntl is loaded. A finalization
-     * at the admitted ceilings was measured taking up to about 50 seconds on a contended 4-CPU host
-     * (docs/operations/capacity.md), which leaves no margin on slower shared hosting; a job killed
+     * `queue:work`'s own default of 60 seconds would apply wherever pcntl is loaded. Finalizations
+     * the set ceilings admit were measured taking 20 to 60 seconds on a 4-CPU development host, and
+     * one was killed at 60 (docs/operations/capacity.md); shared hosting is slower. A job killed
      * at its timeout leaves the envelope `finalizing`, and the resume sweep would dispatch it into
      * the same timeout every ten minutes. `esign.queue.lease_ttl` (900 s) outlasts
      * `esign.queue.max_time` plus this, as the bounded worker requires.
