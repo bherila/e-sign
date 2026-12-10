@@ -119,17 +119,25 @@ trip to a timestamp authority.
    own native rectangle and appends the completion report as the last page, through
    `App\Domain\Preparation\Contracts\PdfAssembler`. The same report bytes are published
    separately, so the page bound into the agreement and the published report cannot disagree.
-4. `PdfSealer::seal()` applies the service seal at the envelope's assurance level. It fails
-   closed: a level that cannot be reached is an exception, never the level below.
-5. `ArtifactValidator::validate()` re-reads the produced bytes. Publication is refused unless
+4. `EvidenceDocument::sealBinding()` computes the digest the seal will commit to: the part of
+   the evidence document that exists before there is a seal
+   ([The evidence is bound into the seal](#the-evidence-is-bound-into-the-seal)).
+5. `PdfSealer::seal()` writes that digest into the document's XMP metadata and applies the
+   service seal at the envelope's assurance level. It fails closed: a level that cannot be
+   reached is an exception, never the level below.
+6. `ArtifactValidator::validate()` re-reads the produced bytes. Publication is refused unless
    the artifact's *own* properties reach the requested level. "The backend was asked for
-   profile X" is not evidence that the bytes reach profile X.
-6. `EvidenceDocument::build()` writes the machine evidence, naming the other two artifacts by
-   digest.
-7. Each artifact is stored through `ArtifactStore::putVerified()`, which writes, **reads back
+   profile X" is not evidence that the bytes reach profile X. `EvidenceBinding::readSigned()`
+   then requires the requested binding, exactly once, inside the byte range the validator
+   reported and verified the CMS over (`ValidationReport::signedRangeContains()`; the binding
+   reader parses no `/ByteRange` of its own); a sealed PDF without it is not published.
+7. `EvidenceDocument::build()` writes the machine evidence, naming the other two artifacts by
+   digest and describing the binding in `seal_binding`. The digest is recomputed from the
+   bytes just written and must equal the one sealed in, or nothing is published.
+8. Each artifact is stored through `ArtifactStore::putVerified()`, which writes, **reads back
    through the same storage adapter, and re-hashes**. A driver returning true means it accepted
    the bytes, not that they are retrievable.
-8. `finalization_runs.outputs` is written. That column is the durable-bytes signal: it exists
+9. `finalization_runs.outputs` is written. That column is the durable-bytes signal: it exists
    only after every object was stored *and* verified.
 
 ### Step 3 — publish
@@ -235,13 +243,16 @@ digest whose subject is unstated proves nothing.
 | `artifact_sha256:completion_report` | the complete published bytes of the standalone report |
 | `artifact_sha256:executed_document:<position>` | document sets only: the complete published bytes of that member's own sealed copy |
 | `seal_certificate_sha256` | the DER of the certificate the CMS verified against |
+| `seal_binding.sha256` | the part of `evidence.json` that exists before sealing, under `esign.seal-binding.v1` ([below](#the-evidence-is-bound-into-the-seal)); the same value is inside the signed byte range of every sealed PDF |
 
 An object store's ETag is never any of these. An ETag is a transfer checksum whose algorithm
 depends on how the object was uploaded; `EnvelopeFinalizationTest` greps the whole of `app/`
 for the word and fails if it appears.
 
 The evidence document's own digest is not inside it, and the executed PDF's digest is not on
-the completion page bound into that PDF. Both would be self-referential.
+the completion page bound into that PDF. Both would be self-referential. For the same reason
+the digest sealed into the PDF is over a defined part of the evidence, not all of it: the part
+that names the sealed PDF cannot be committed to by that PDF's own seal.
 
 ## Three timestamps, kept apart
 
@@ -266,7 +277,7 @@ document set of two or more ([document-sets.md](../preparation/document-sets.md#
 | `executed_pdf` | PDF | the reviewed revision with every field value drawn on it, the completion report appended, sealed under the service certificate |
 | `executed_document` | PDF | document sets only, one per member (`slot` = its position): that document's pages with its fields drawn, the completion report appended, sealed and validated like `executed_pdf` |
 | `completion_report` | PDF | the same report content on its own, for a reader who should not have to open the agreement |
-| `evidence_json` | JSON | the canonical machine record: `evidence_version: 2` (`esign.evidence.v2`), every digest and what it covers and whether it can be recomputed offline, the attestation chain, the canonical field schema and material values, the distinct timestamps, and an explicit list of limitations. Agreements finalized before v2 keep the `evidence_version: 1` file they were published with |
+| `evidence_json` | JSON | the canonical machine record: `evidence_version: 2` (`esign.evidence.v2`), every digest and what it covers and whether it can be recomputed offline, the attestation chain, the canonical field schema and material values, the distinct timestamps, an explicit list of limitations, and (`seal_binding`) the digest sealed into the PDFs with what it does and does not cover. Agreements finalized before v2 keep the `evidence_version: 1` file they were published with, and agreements finalized before the seal binding keep their v2 file without `seal_binding` |
 
 The completion report is labelled, in as many words on the page itself, as a report and **not**
 a certificate. It says the people named provided electronic signatures and assent and that the
@@ -358,9 +369,10 @@ application. It reproduces the application's canonical encoding
 (`CanonicalValue`: `json_encode` with `JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE`), and
 `OfflineEvidenceVerifierTest` runs it as a separate process against bundles the real exporter wrote
 and holds it to the digests the application computed. Each check prints `PASS`, `FAIL`,
-`NOT-RECOMPUTABLE` or `NOT-SEALED` with its reason; the exit code is 0 when nothing failed, 1 for
-unreadable input, 2 when any check failed. `--require-sealed` combines with `--json` and adds one
-check ([below](#requiring-a-sealed-manifest)).
+`NOT-RECOMPUTABLE`, `NOT-SEALED` or `NOT-PRESENT` with its reason; the exit code is 0 when nothing
+failed, 1 for unreadable input, 2 when any check failed. `NOT-SEALED` (the manifest) and
+`NOT-PRESENT` (the seal binding of an agreement finalized before it existed) are not failures.
+`--require-sealed` combines with `--json` and adds one check ([below](#requiring-a-sealed-manifest)).
 
 ### The manifest seal check
 
@@ -379,13 +391,13 @@ openssl x509 -in signer.pem -noout -fingerprint -sha256   # compare with manifes
 |---|---|
 | `PASS` | the signature verifies and its signer is the recorded certificate |
 | `FAIL` | the signature does not verify (the manifest was edited, including to re-list an edited member), or it was made by a different certificate, or the manifest says it is sealed and the `.p7s` is missing, or a `.p7s` sits beside a manifest that does not record a seal |
-| `NOT-SEALED` | no `.p7s` and the manifest says it is unsealed (with the reason it gives), or the export predates manifest sealing. Not a failure, and not reassurance: nothing then detects a consistent rewrite |
+| `NOT-SEALED` | no `.p7s` and the manifest says it is unsealed (with the reason it gives), or the export predates manifest sealing. Not a failure, and not reassurance: nothing then detects a consistent rewrite, except of the evidence bound into the PDF seal (`seal-binding`) |
 | `NOT-RECOMPUTABLE` | the PHP running the script has no `openssl` extension |
 
 What it does **not** establish: trust in the signing certificate. Like the rest of the script, it
-does not build a path to any root, and it does not validate the PDF seal either. The chain the
-service configured is inside the `.p7s` for a relying party who wants to judge it against their
-own anchors. A `NOT-SEALED` result is also what an export looks like after someone deletes the
+does not build a path to any root, and it says nothing about the PDF seal (that is
+`seal-binding`). The chain the service configured is inside the `.p7s` for a relying party who
+wants to judge it against their own anchors. A `NOT-SEALED` result is also what an export looks like after someone deletes the
 `.p7s` and edits `manifest_seal` to match, so a reader who received an export from a deployment
 that seals should expect `PASS`, and should say so with `--require-sealed`.
 
@@ -421,6 +433,8 @@ Without the flag nothing changes: no extra check, the same statuses, the same ex
 | `attestation_binds:<id>` | the acceptance binds the document, schema and material digests of this export: the ones recomputed above, or, where one cannot be recomputed (no `canonical_json`, or the reviewed revision is not in the export), the digest the export records for it |
 | `attestation_sha256:<id>` | `esign.attestation.v2`: the full digest, from the entry's own fields |
 | `digest_index` | every index entry repeats the digest recorded in the body, and nothing is missing |
+| `seal-binding` | the executed PDF's seal commits to the evidence: the CMS verifies over its `/ByteRange`, its signer is `seal.certificate_sha256`, and the digest inside that range recomputes from `evidence.json` ([below](#the-seal-binding-check)) |
+| `seal-binding:executed_document:<n>` | document sets only: the same for each document's own sealed copy |
 
 What v2 adds to the file is chosen to be non-secret. `field_schema.canonical_json` is the form the
 sender prepared, and because the digest is over all of it, it carries the recipients as prepared —
@@ -469,30 +483,100 @@ spans the change links normally: the first v2 acceptance's `prev` is the last v1
 
 It means the export is internally consistent. With `manifest-seal` passing, it also means the
 export has not been altered since it was signed by anyone without the service seal key; without
-it (`NOT-SEALED`), only that nothing altered it without also recomputing every digest in it. It
-does **not** make the attestation chain an independent witness: the service wrote the chain, the
-evidence and the manifest, signed the manifest with its own key, and could have written and signed
-a different, equally consistent set. The same limitation is in every evidence
-file. Off-host checkpoints and signer copies are what would make it one.
+it (`NOT-SEALED`), only that nothing altered it without also recomputing every digest in it. With
+`seal-binding` passing, the bound part of the evidence is also the evidence the PDF was sealed
+over, which does not depend on the export being sealed. It does **not** make the attestation chain
+an independent witness: the service wrote the chain, the evidence and the manifest, signed the
+manifest and the PDF with its own key, and could have written and signed a different, equally
+consistent set. The same limitation is in every evidence file. Off-host checkpoints and signer
+copies are what would make it one.
 
-It also does not validate the seal. Validate `executed-agreement.pdf` with a PDF signature
-validator (the `scripts/validate-seal.sh` approach, with the relying party's own trust anchors).
+It also does not validate the seal as a PAdES signature. `seal-binding` checks that the CMS
+verifies over the byte range and who signed it, which is what the binding needs; it does not judge
+trust, the PAdES profile or a timestamp. Validate `executed-agreement.pdf` with a PDF signature
+validator for that (the `scripts/validate-seal.sh` approach, with the relying party's own trust
+anchors).
 
-### The evidence is not yet bound into the seal
+### The evidence is bound into the seal
 
-The executed PDF is sealed before `evidence.json` is written, and `evidence.json` names the
-executed PDF by digest, so the evidence points at the seal but the seal does not point back at the
-evidence. The export manifest is signed at export time, which binds the evidence file's bytes to
-the manifest, but that signature is made later and by whatever key is active then, so it does
-not bind the evidence into the PDF seal either. The completion
-page sealed into the agreement prints the document, schema and material digests and every
-attestation SHA-256, so a reader can compare them with the export by eye; the verifier reports
-`seal-binding` as `NOT-RECOMPUTABLE` with that note. Binding them cryptographically is follow-up
-work: write a digest of the pre-seal verification payload (the attestation chain, the document,
-schema and material digests) into a machine-readable location inside the signed byte range before
-sealing, and have the verifier check the CMS over the byte range and compare that digest. That
-supplies alteration detection for the evidence; like everything signed with the service's own key,
-it is still not an independent witness.
+The seal and the evidence used to point one way only: `evidence.json` names the executed PDF by
+digest, but the PDF, sealed first, said nothing about the evidence, and the export manifest's
+signature is made later and by whatever key is active then. Now the seal commits to the evidence
+too (`esign.seal-binding.v1`, `App\Domain\Evidence\Finalization\EvidenceSealBinding`).
+
+**The ordering problem, and what it decides.** The evidence records the sealed PDF's SHA-256 and
+size, the level the seal was read back at, the timestamp authority and the sealing time. None of
+that exists until the seal does, and a digest of it inside the PDF would have to include the
+PDF's own digest. So the seal binds the part of the evidence that exists before sealing, and says
+exactly which part:
+
+| Bound (in this order) | Not bound, and why |
+|---|---|
+| `evidence_version`, `encoding`, `envelope` (id, workspace, title, consent version, finalization generation), `document` | `artifacts` entries for `executed_pdf` and `executed_document:<n>`: the sealed bytes' own digest and size, so binding them would be circular |
+| `document_set`, without each member's `executed_document_sha256` and `executed_document_assurance_level_reached` | those two member keys, for the same reason |
+| `field_schema` (digest and canonical JSON), `material_values` (digest and canonical JSON), `field_values` | `seal`: what the seal turned out to be (level reached, digest algorithm, authority). The CMS names its own signer, which the check compares with `seal.certificate_sha256` |
+| `attestation_chain`, every entry in full | `validation_report`, `timestamps.sealing`, `timestamps.publication`, `timestamps.publication_note`: produced by or after sealing |
+| the `artifacts` entry of kind `completion_report` (rendered before the seal) | `digest_index` and `verification`: restatements of the body and how to check it; the `digest_index` check holds the index to the body |
+| `timestamps.acceptance`, `limitations` | `seal_binding`: it carries the digest |
+
+The digest is SHA-256 of the canonical JSON (`CanonicalValue`)
+`{"encoding":"esign.seal-binding.v1","evidence":{...}}`, the `evidence` object holding the members
+above under those names (the report entry as `completion_report`, `timestamps.acceptance` as
+`acceptance_timestamps`), each copied verbatim from `evidence.json` decoded to objects, `null`
+where absent. `evidence.json` repeats the lists in `seal_binding.bound` and
+`seal_binding.not_bound` for a reader; the verifier does not take them from there.
+
+**Where it is.** In the document-level XMP metadata (the catalog's `/Metadata` stream, written
+uncompressed) of every sealed PDF — the executed agreement and, for a set, each document sealed on
+its own — as one `rdf:Description` in the namespace
+`https://github.com/bherila/e-sign/ns/seal-binding/1/` with the properties `esignSeal:Encoding`,
+`esignSeal:DigestAlgorithm` and `esignSeal:EvidenceDigest`. That stream is in the body of the file,
+which the signature's `/ByteRange` covers. The signature is otherwise unchanged: same CMS, same
+sub-filter, same byte range, and the artifact still validates in-process, under OpenSSL and under
+pyHanko. A PDF reader shows it as ordinary custom metadata.
+
+**How it is produced.** Before sealing, the finalizer builds the evidence document as it will be,
+with every value that only sealing produces left empty, and hashes its bound part
+(`EvidenceDocument::sealBinding()`). After sealing it requires the binding back from inside the
+verified byte range, builds the real evidence document, and recomputes the digest from its bytes.
+Any disagreement refuses publication. A retry that republishes an earlier attempt's bytes
+republishes a PDF and an evidence file that were checked together. An agreement finalized before
+this change keeps the PDF and evidence it was published with: nothing is re-sealed.
+
+**What it supplies.** Alteration detection for the bound evidence that does not depend on the
+export: an edited acceptance time, material value, recipient or title in `evidence.json` no longer
+matches the digest under the PDF seal, and only someone holding the seal key could seal a PDF to
+match. Like every signature this service makes, it is the service vouching for itself and not an
+independent witness. It does not bind what it lists as not bound; those values are checked
+against the files they describe, or, for the validation report and sealing time, only by the
+manifest seal.
+
+### The seal binding check
+
+For the executed agreement (`seal-binding`) and each document of a set
+(`seal-binding:executed_document:<n>`), the verifier finds the binding in the PDF and, before it
+believes it, requires: exactly one binding in the file, wholly inside the signature's `/ByteRange`;
+a `/ByteRange` that starts at byte zero and ends at the end of the file, leaving one hole that is
+exactly one hex string (brackets included, hex digits only); a CMS in that hole that OpenSSL
+verifies over precisely the bytes outside it (`NOVERIFY`: no trust path); and a signer whose
+certificate SHA-256 is the `seal.certificate_sha256` the evidence records — the certificate that
+sealed it, which after a rotation is not the key that signed the manifest. It then recomputes the
+digest from `evidence.json`.
+
+The script loads no PDF library, so it reads the `/ByteRange` numbers with the same PDF-syntax
+step the in-app validator uses. Those numbers are only a candidate: what makes the range
+trustworthy is the list above, which OpenSSL proves. A decoy `/ByteRange` appended after the seal
+leaves bytes uncovered or has no valid CMS over its bytes; one written inside the file changes
+signed bytes; either fails. The authority on the seal as a PAdES signature remains the
+independent, library-backed validators in CI (pyHanko and DSS via `scripts/validate-seal.sh` and
+`scripts/validate-pades-profile.sh`).
+
+| Result | When |
+|---|---|
+| `PASS` | all of the above, and the recomputed digest is the one sealed in (and the one `seal_binding.sha256` records) |
+| `FAIL` | the bound evidence hashes to something else (it was edited after sealing, or belongs to another agreement); `evidence.json` records a binding the PDF does not carry, or the PDF carries one `evidence.json` does not record; two bindings, or one outside the byte range; the signature does not verify over its range; or the signer is not the recorded certificate |
+| `NOT-PRESENT` | the PDF carries no binding, the evidence records none, **and** the same signature checks pass: the `/ByteRange` covers the whole file but one hex hole, OpenSSL verifies the CMS in it over exactly the rest, and the signer is the recorded seal certificate. The agreement was finalized before the binding existed. If the signature does not verify, the result is `FAIL`; if the script cannot check it (no `openssl`), `NOT-RECOMPUTABLE`. So an export whose binding record was stripped, or whose PDF was altered, cannot pass for one from before the binding. Not a failure; such an export still verifies, and only its manifest seal detects a consistent rewrite of `evidence.json`. The completion page sealed into the PDF still prints each attestation SHA-256 to compare by eye |
+| `NOT-RECOMPUTABLE` | the export does not contain that PDF, the PHP running the script has no `openssl` extension (whether or not the PDF carries a binding), or the binding is under an encoding this verifier does not know |
 
 ## Assurance policy at send time
 
@@ -549,6 +633,7 @@ repeated crashes) are listed in the capacity document.
 | `an_envelope_that_leaves_finalizing_mid_attempt_is_never_published` | a cancel is refused while finalizing, and an envelope that leaves `finalizing` is never published into |
 | `b_t_without_a_timestamp_authority_fails_closed` | a level that cannot be met is an error, never a downgrade |
 | `completion_is_published_only_after_every_artifact_reads_back` | the *ordering*, observed with a spy storage adapter and a spy event sink sharing one log |
+| `SealBindingTest` (its own file) | the evidence digest sits once inside the signed `/ByteRange` and the seal still validates; what the digest does and does not cover; a sealer that drops the binding publishes nothing; a binding outside the range or written twice is refused |
 | `no_application_code_uses_an_etag_as_a_digest` | an ETag never becomes a document hash |
 
 `tests/Feature/Evidence/FinalizationCapacityHarnessTest.php` runs the capacity harness
@@ -560,8 +645,12 @@ kilobytes; the measurements at the ceilings are a manual run (`docs/operations/c
 the pruner. `tests/Feature/Evidence/OfflineEvidenceVerifierTest.php` runs `scripts/verify-evidence.php`
 against real bundles: a v2 chain recomputes from the export alone and matches the application's
 digests, a v1 row still verifies in the application and is reported not recomputable, a v1→v2 chain
-links, tampering with one exported field or one member file fails, and with `--require-sealed` a
-stripped or unsealed manifest, or a signature the PHP running the script cannot check, fails. `tests/Feature/Evidence/SealKeyManagementTest.php` covers the key-id recording and
+links, tampering with one exported field or one member file fails, an edit to bound evidence fails
+`seal-binding` even when the manifest is not sealed, an export written before the seal binding
+(`tests/Fixtures/evidence/pre-seal-binding-export.zip`, committed as that release wrote it) reports
+`NOT-PRESENT` and still passes, while one whose PDF was altered, or a new export whose binding
+record was stripped from `evidence.json`, fails `seal-binding`, and with `--require-sealed` a stripped or unsealed manifest, or a
+signature the PHP running the script cannot check, fails. `tests/Feature/Evidence/SealKeyManagementTest.php` covers the key-id recording and
 the status command. `tests/Feature/Evidence/ArtifactStorageTest.php` covers the key layout and
 the read-back refusal.
 

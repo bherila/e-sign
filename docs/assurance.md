@@ -213,11 +213,22 @@ A digest whose subject is unstated proves nothing, so each is named:
 | `artifact_sha256:completion_report` | the complete published bytes of the standalone report |
 | `artifact_sha256:executed_document:<position>` | document sets only: the complete published bytes of that member's own sealed copy |
 | `seal_certificate_sha256` | the DER of the certificate the CMS verified against |
+| `seal_binding.sha256` | the part of the evidence JSON that exists before sealing (`esign.seal-binding.v1`), written into each sealed PDF's XMP metadata inside the signed `/ByteRange` ([finalization.md](evidence/finalization.md#the-evidence-is-bound-into-the-seal)) |
 
-Three points that are easy to get wrong and are pinned by tests:
+Four points that are easy to get wrong and are pinned by tests:
 
 - **No digest is self-referential.** The evidence document's own digest is not inside it, and
   the executed PDF's digest is not printed on the completion page bound into that PDF.
+- **The PDF seal commits to the evidence, as far as it can.** Before sealing, a digest of the
+  evidence that already exists — envelope, document, schema, material values, field-value
+  digests, the whole attestation chain, the completion report's digest, acceptance times and the
+  stated limitations — is written into the PDF where the signature covers it. What only sealing
+  produces (the sealed PDF's own digest, the level it was read back at, the validation report,
+  the sealing time) cannot be bound without a circle, and the evidence lists it as not bound.
+  `scripts/verify-evidence.php` verifies the CMS over the byte range and recomputes the digest
+  (`seal-binding`); an agreement finalized before this reports `NOT-PRESENT` and still verifies, but only while
+  its PDF seal verifies over the whole file; a binding the evidence does not record fails.
+  It is the service's own key, so it detects later alteration, not a dishonest service.
 - **An object store's ETag is never any of these.** An ETag is a transfer checksum whose
   algorithm depends on how the object was uploaded. A test greps the whole of `app/` for the
   word and fails if it appears.

@@ -9,7 +9,9 @@ use App\Domain\Evidence\Finalization\Artifacts\Artifact;
 use App\Domain\Evidence\Finalization\Artifacts\ArtifactKind;
 use App\Domain\Evidence\Finalization\EnvelopeFinalizer;
 use App\Domain\Evidence\Finalization\EvidenceExporter;
+use App\Domain\Evidence\Finalization\EvidenceSealBinding;
 use App\Domain\Evidence\Finalization\Exceptions\FinalizationException;
+use App\Domain\Evidence\Sealing\EvidenceBinding;
 use App\Domain\Preparation\Documents\DocumentSet;
 use App\Domain\Signing\Envelopes\EnvelopeState;
 use App\Domain\Signing\Exceptions\InvalidEnvelopeSnapshot;
@@ -63,10 +65,20 @@ class DocumentSetFinalizationTest extends TestCase
 
         $validator = app(ArtifactValidator::class);
         $pageCounts = [];
+        $evidenceJson = (string) Storage::disk('documents')->get(
+            $artifacts->first(fn (Artifact $a): bool => $a->kind === ArtifactKind::EvidenceJson)->path,
+        );
+        $binding = EvidenceSealBinding::bindingOf($evidenceJson);
 
         foreach ($artifacts->filter(fn (Artifact $a): bool => $a->kind->isSealed()) as $artifact) {
             $bytes = (string) Storage::disk('documents')->get($artifact->path);
-            $this->assertTrue($validator->validate($bytes)->isValid(), $artifact->kind->value.':'.$artifact->slot.' validates');
+            $report = $validator->validate($bytes);
+            $this->assertTrue($report->isValid(), $artifact->kind->value.':'.$artifact->slot.' validates');
+
+            // The whole agreement and each document sealed on its own commit to the same evidence.
+            $carried = EvidenceBinding::readSigned($bytes, $report);
+            $this->assertNotNull($carried, $artifact->kind->value.':'.$artifact->slot.' is bound');
+            $this->assertTrue($binding->equals($carried), $artifact->kind->value.':'.$artifact->slot.' is bound to the published evidence');
             $pageCounts[$artifact->kind->value.':'.$artifact->slot] = preg_match_all('/\/Type\s*\/Page[^s]/', $bytes);
         }
 
@@ -155,6 +167,9 @@ class DocumentSetFinalizationTest extends TestCase
         $this->assertSame($envelope->documentSet()->digest(), $byCheck['document_sha256']['computed']);
         $this->assertSame('PASS', $byCheck['artifact:executed_document:1']['status']);
         $this->assertSame('PASS', $byCheck['artifact:executed_document:2']['status']);
+        $this->assertSame('PASS', $byCheck['seal-binding']['status'], $process->getOutput());
+        $this->assertSame('PASS', $byCheck['seal-binding:executed_document:1']['status']);
+        $this->assertSame('PASS', $byCheck['seal-binding:executed_document:2']['status']);
 
         foreach (RecipientAttestation::query()->where('envelope_id', $envelope->getKey())->get() as $attestation) {
             $this->assertSame('PASS', $byCheck['attestation_sha256:'.$attestation->public_id]['status']);

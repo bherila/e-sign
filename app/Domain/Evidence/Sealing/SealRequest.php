@@ -19,6 +19,10 @@ final readonly class SealRequest
      * @param  string  $reason  Signature dictionary /Reason.
      * @param  string  $location  Signature dictionary /Location.
      * @param  string  $contactInfo  Signature dictionary /ContactInfo.
+     * @param  EvidenceBinding|null  $evidenceBinding  A digest of the evidence record to write into
+     *                                                 the document's XMP metadata before sealing, so
+     *                                                 it lies inside the signed /ByteRange. Null
+     *                                                 writes none.
      */
     public function __construct(
         public string $pdf,
@@ -26,5 +30,6 @@ final readonly class SealRequest
         public string $reason = '',
         public string $location = '',
         public string $contactInfo = '',
+        public ?EvidenceBinding $evidenceBinding = null,
     ) {}
 }

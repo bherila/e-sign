@@ -25,6 +25,8 @@ final readonly class ValidationReport
      * @param  string  $signerSubject  Subject of the certificate the CMS verified against.
      * @param  string  $signerFingerprint  Lowercase hex SHA-256 over that certificate's DER.
      * @param  list<string>  $failures  One message per check that did not hold.
+     * @param  array{int, int, int, int}|null  $byteRange  The /ByteRange the CMS was verified over,
+     *                                                     as read by the validator; null when none.
      */
     public function __construct(
         public bool $signed,
@@ -37,6 +39,7 @@ final readonly class ValidationReport
         public string $signerSubject,
         public string $signerFingerprint,
         public array $failures,
+        public ?array $byteRange = null,
     ) {}
 
     /**
@@ -58,6 +61,22 @@ final readonly class ValidationReport
             signerFingerprint: '',
             failures: $failures,
         );
+    }
+
+    /**
+     * Whether bytes [$start, $end) of the file lie wholly inside the signed byte range — the one
+     * this report verified the CMS over. Only a valid report vouches for any byte: a range that
+     * does not cover the whole file, or whose CMS did not verify, signs nothing here.
+     */
+    public function signedRangeContains(int $start, int $end): bool
+    {
+        if (! $this->isValid() || $this->byteRange === null || $start < 0 || $end < $start) {
+            return false;
+        }
+
+        [$a, $b, $c, $d] = $this->byteRange;
+
+        return ($start >= $a && $end <= $a + $b) || ($start >= $c && $end <= $c + $d);
     }
 
     public function isValid(): bool

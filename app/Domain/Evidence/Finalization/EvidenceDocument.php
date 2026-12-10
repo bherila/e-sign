@@ -6,6 +6,7 @@ namespace App\Domain\Evidence\Finalization;
 
 use App\Domain\Evidence\Finalization\Artifacts\ArtifactKind;
 use App\Domain\Evidence\Sealing\AssuranceLevel;
+use App\Domain\Evidence\Sealing\EvidenceBinding;
 use App\Domain\Evidence\Sealing\ValidationReport;
 use App\Domain\Preparation\Documents\DocumentSet;
 use App\Domain\Signing\Envelopes\AttestationDigest;
@@ -54,6 +55,15 @@ use App\Domain\Signing\Fields\CanonicalValue;
  * chain an independent witness: the application that wrote it could have written a different,
  * equally consistent one, and the `limitations` say so.
  *
+ * ## Bound into the seal (`seal_binding`)
+ *
+ * The part of this document that exists before sealing is hashed ({@see EvidenceSealBinding})
+ * and the digest is written into every sealed PDF inside its signed byte range, so the seal
+ * commits to the evidence as well as the evidence naming the seal. `seal_binding` states the
+ * digest, where it is, and which members are and are not bound. It is not in `digest_index`:
+ * it is a digest over the body rather than a digest the body records, and the verifier's
+ * `seal-binding` check recomputes it.
+ *
  * ## What is not here
  *
  * Storage disks and object keys, which never leave the application (docs/BLOB_STORAGE.md),
@@ -80,6 +90,8 @@ final readonly class EvidenceDocument
      * @param  array<string, int>  $artifactSizes  Artifact kind value => byte count.
      * @param  array<int, string|null>  $documentValidations  A set member's position => the level its
      *                                                        own sealed copy was read back at.
+     * @param  EvidenceBinding|null  $sealBinding  The binding written into the sealed PDFs, described in
+     *                                             `seal_binding`. Null for a document that is not bound.
      */
     public static function build(
         FinalizationInput $input,
@@ -96,6 +108,7 @@ final readonly class EvidenceDocument
         array $artifactDigests,
         array $artifactSizes,
         array $documentValidations = [],
+        ?EvidenceBinding $sealBinding = null,
     ): string {
         $digestIndex = [
             [
@@ -283,6 +296,10 @@ final readonly class EvidenceDocument
                     .'qualified electronic signature is claimed.',
             ],
 
+            ...($sealBinding instanceof EvidenceBinding
+                ? ['seal_binding' => EvidenceSealBinding::section($sealBinding)]
+                : []),
+
             'validation_report' => self::validationReport($validation),
 
             'timestamps' => [
@@ -330,6 +347,39 @@ final readonly class EvidenceDocument
         ];
 
         return CanonicalValue::encode($document);
+    }
+
+    /**
+     * The binding to seal into the executed PDF, computed before there is a seal.
+     *
+     * The evidence document is built as it will be published, with every value that only
+     * sealing produces left empty: the sealed PDFs' digests and sizes, the seal's key, level,
+     * algorithm and authority, the validation report and the sealing time. The
+     * {@see EvidenceSealBinding} projection leaves every one of those out, so the digest is the
+     * one the published document will reproduce — and the finalizer checks that it does before
+     * anything is published, rather than relying on this argument.
+     */
+    public static function sealBinding(
+        FinalizationInput $input,
+        int $generation,
+        string $completionReportSha256,
+        int $completionReportBytes,
+    ): EvidenceBinding {
+        return EvidenceSealBinding::bindingOf(self::build(
+            input: $input,
+            generation: $generation,
+            sealKeyId: '',
+            sealCertificateSha256: '',
+            sealSubject: '',
+            sealDigestAlgorithm: '',
+            timestampAuthority: null,
+            requested: $input->assuranceLevel,
+            reached: null,
+            validation: ValidationReport::unreadable([]),
+            sealedAt: '',
+            artifactDigests: [ArtifactKind::CompletionReport->value => $completionReportSha256],
+            artifactSizes: [ArtifactKind::CompletionReport->value => $completionReportBytes],
+        ));
     }
 
     /**
