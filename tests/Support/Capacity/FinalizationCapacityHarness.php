@@ -139,8 +139,16 @@ final class FinalizationCapacityHarness
                 $baseline = memory_get_usage(true);
                 $started = hrtime(true);
 
-                $this->recorder->measure('finalize', static function () use ($envelope): void {
-                    Bus::dispatchSync(new FinalizeEnvelope($envelope->public_id));
+                $failure = null;
+
+                $this->recorder->measure('finalize', static function () use ($envelope, &$failure): void {
+                    try {
+                        Bus::dispatchSync(new FinalizeEnvelope($envelope->public_id));
+                    } catch (Throwable $thrown) {
+                        // The job has already recorded the failure on the run and the envelope;
+                        // what it left behind is part of the measurement.
+                        $failure = $thrown;
+                    }
                 });
 
                 $runs[] = [
@@ -153,6 +161,20 @@ final class FinalizationCapacityHarness
                 if ($index === 0) {
                     // The fresh-worker measurement is the first job's alone.
                     $result['finalize'] = $runs[0] + ['stages' => $this->recorder->stages()];
+                }
+
+                if ($failure !== null) {
+                    $this->recorder->disable();
+                    $this->phase('failed');
+
+                    return $result + [
+                        'repeat' => $runs,
+                        'failure' => [
+                            'envelope' => $index + 1,
+                            'error' => $failure::class.': '.mb_substr($failure->getMessage(), 0, 500),
+                            'envelope_state' => $envelope->refresh()->state->value,
+                        ],
+                    ];
                 }
             }
 

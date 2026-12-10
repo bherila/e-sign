@@ -61,6 +61,12 @@ class FinalizationCapacityTest extends TestCase
         // the harness, which throws on any incomplete or unreadable publication.
         $this->assertArrayHasKey('admission', $result);
 
+        // A finalization that failed is a measured outcome too, recorded above with the state it
+        // left the envelope in; it still fails the case, so the runner reports it.
+        if (isset($result['failure'])) {
+            $this->fail('Finalization failed: '.$result['failure']['error']);
+        }
+
         if ($result['admission']['accepted'] === true) {
             $this->assertSame('completed', $result['verification']['envelope_state']);
         }

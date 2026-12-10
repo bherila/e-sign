@@ -253,6 +253,7 @@ function runCase(string $root, string $out, string $workload, string $profileNam
     $outcome = match (true) {
         $timedOut => 'timeout',
         is_array($result) && ($result['admission']['accepted'] ?? null) === false => 'admission_refused',
+        is_array($result) && isset($result['failure']) => 'finalization_failed',
         is_array($result) && $exit === 0 => 'completed',
         str_contains($log, 'Allowed memory size of') => 'out_of_memory',
         $signal !== null => 'killed',
@@ -284,6 +285,7 @@ function runCase(string $root, string $out, string $workload, string $profileNam
         'repeat' => $result['repeat'] ?? null,
         'export' => $result['export'] ?? null,
         'verification' => $result['verification'] ?? null,
+        'failure' => $result['failure'] ?? null,
         'phases' => $phases,
         'limits' => [
             'memory_limit_bytes' => bytesOf($profile['memory_limit']),

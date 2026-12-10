@@ -4,10 +4,15 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Evidence;
 
+use App\Domain\Evidence\Contracts\PdfSealer;
+use App\Domain\Evidence\Sealing\AssuranceLevel;
+use App\Domain\Evidence\Sealing\SealedArtifact;
+use App\Domain\Evidence\Sealing\SealRequest;
 use App\Domain\Preparation\TcPdf\TcPdfPreflight;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\File;
 use InvalidArgumentException;
+use RuntimeException;
 use Symfony\Component\Process\Process;
 use Tests\Support\Capacity\CapacityWorkload;
 use Tests\Support\Capacity\FinalizationCapacityHarness;
@@ -117,6 +122,33 @@ class FinalizationCapacityHarnessTest extends TestCase
         $this->assertStringContainsString('Intake refused document 1', $result['admission']['reason']);
         $this->assertFalse($result['documents'][0]['admitted']);
         $this->assertArrayNotHasKey('finalize', $result);
+    }
+
+    public function test_a_finalization_that_fails_is_reported_with_the_state_it_left(): void
+    {
+        $this->app->extend(PdfSealer::class, static fn (PdfSealer $sealer): PdfSealer => new class($sealer) implements PdfSealer
+        {
+            public function __construct(private readonly PdfSealer $inner) {}
+
+            public function seal(SealRequest $request): SealedArtifact
+            {
+                throw new RuntimeException('Synthetic sealing failure.');
+            }
+
+            public function preflight(AssuranceLevel $level): void
+            {
+                $this->inner->preflight($level);
+            }
+        });
+
+        $result = (new FinalizationCapacityHarness(CapacityWorkload::parse('1x2x0.1-image')))->run();
+
+        $this->assertTrue($result['admission']['accepted']);
+        $this->assertSame('finalization_failed', $result['failure']['envelope_state']);
+        $this->assertStringContainsString('Synthetic sealing failure.', $result['failure']['error']);
+        $this->assertSame(1, $result['finalize']['stages']['seal']['calls']);
+        $this->assertArrayNotHasKey('verification', $result);
+        $this->assertArrayNotHasKey('export', $result);
     }
 
     public function test_the_documented_command_runs_a_workload_in_a_fresh_process_and_reports_it(): void
