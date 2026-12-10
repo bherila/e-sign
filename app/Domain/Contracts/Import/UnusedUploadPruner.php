@@ -44,10 +44,15 @@ use Throwable;
  * {@see ImportedRecordRetention} uses — uploads, then records —
  * so a record committed by an import that was holding another upload's row is seen.
  *
- * An inline import that reuses an object just before it is removed puts the bytes back once its
- * record exists ({@see ImportedDocuments::ensureStored()}), and an import from an upload checks
- * the object is still there before recording it, so the worst a lost race costs is a refused
- * import asking for the file again — never a record without its document.
+ * A new reference can reuse an object just before it is removed, because the bytes are stored
+ * before the row naming them exists. Both writers of such a reference put the bytes back once
+ * their row names the object ({@see ImportedDocuments::ensureStored()}): an inline import once
+ * its record exists, and an upload's PUT ({@see ImportedDocuments::receive()}) once the upload
+ * row has its path. The row's write waits for the locking reads above, so it lands either before
+ * them, and the object is kept, or after this transaction has committed, and the bytes are put
+ * back. An import from an upload also checks the object is still there before recording it, so
+ * the worst a lost race costs is a refused import asking for the file again — never a record
+ * without its document.
  *
  * Idempotent: a second run finds nothing, and a failed delete leaves the row naming the object
  * for the next run to try again.

@@ -285,6 +285,27 @@ final readonly class ImportedDocuments
             'updated_at' => CarbonImmutable::now(),
         ]);
 
+        // store() can reuse an object already under these bytes' key before this row names it.
+        // In that window nothing tells UnusedUploadPruner or ImportedRecordRetention the object
+        // is needed again, so either could remove it as unreferenced. From here the row names it,
+        // and both re-check under lock before deleting; put the bytes back if they went, as an
+        // inline import does once its record exists. If that fails, the claim is released, so the
+        // same URL can be retried instead of the upload pointing at nothing.
+        try {
+            $this->ensureStored($workspace, $bytes);
+        } catch (Throwable $failure) {
+            ContractImportUpload::query()->whereKey($upload->getKey())->whereNull('consumed_at')->update([
+                'disk' => null,
+                'path' => null,
+                'sha256' => null,
+                'bytes' => null,
+                'uploaded_at' => null,
+                'updated_at' => CarbonImmutable::now(),
+            ]);
+
+            throw $failure;
+        }
+
         return $upload->refresh();
     }
 

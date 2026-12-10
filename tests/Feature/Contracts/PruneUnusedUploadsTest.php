@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Contracts;
 
+use App\Domain\Contracts\Import\ImportedDocuments;
 use App\Domain\Contracts\Import\UnusedUploadPruner;
 use App\Domain\Contracts\Models\ContractImportUpload;
 use App\Domain\Contracts\Models\ImportedRecord;
@@ -12,6 +13,7 @@ use App\Domain\Evidence\Finalization\Artifacts\ArtifactStore;
 use App\Domain\Evidence\Finalization\Exceptions\ArtifactStorageException;
 use App\Domain\Identity\Credentials\Scope;
 use Carbon\CarbonImmutable;
+use Closure;
 use Illuminate\Console\Scheduling\Event;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Database\Events\QueryExecuted;
@@ -185,50 +187,9 @@ final class PruneUnusedUploadsTest extends TestCase
         $this->travel(9)->days();
 
         $real = app(ArtifactStore::class);
-        $this->app->instance(ArtifactStore::class, new class($real) implements ArtifactStore
-        {
-            public function __construct(private readonly ArtifactStore $inner) {}
-
-            public function putVerified(string $disk, ArtifactStorageKey $key, string $bytes, string $sha256): void
-            {
-                $this->inner->putVerified($disk, $key, $bytes, $sha256);
-            }
-
-            public function move(string $disk, string $from, string $to): void
-            {
-                $this->inner->move($disk, $from, $to);
-            }
-
-            public function digestOf(string $disk, string $path): string
-            {
-                return $this->inner->digestOf($disk, $path);
-            }
-
-            public function exists(string $disk, string $path): bool
-            {
-                return $this->inner->exists($disk, $path);
-            }
-
-            public function get(string $disk, string $path): string
-            {
-                return $this->inner->get($disk, $path);
-            }
-
-            public function readStream(string $disk, string $path)
-            {
-                return $this->inner->readStream($disk, $path);
-            }
-
-            public function listWithTimestamps(string $disk, string $prefix): array
-            {
-                return $this->inner->listWithTimestamps($disk, $prefix);
-            }
-
-            public function delete(string $disk, string $path): void
-            {
-                throw new ArtifactStorageException('Synthetic storage outage.');
-            }
-        });
+        $this->app->instance(ArtifactStore::class, $this->storeWith($real, onDelete: static function (): void {
+            throw new ArtifactStorageException('Synthetic storage outage.');
+        }));
 
         $this->artisan('esign:contracts:prune-uploads')->expectsOutputToContain('1 could not be removed')->assertFailed();
 
@@ -238,6 +199,85 @@ final class PruneUnusedUploadsTest extends TestCase
         $this->app->instance(ArtifactStore::class, $real);
         $this->assertSame(1, app(UnusedUploadPruner::class)->prune()['objects_removed']);
         $this->assertFalse(Storage::disk('documents')->exists((string) $upload->path));
+    }
+
+    public function test_a_file_a_new_upload_reuses_while_it_is_being_removed_is_put_back(): void
+    {
+        $pdf = ImportScenario::pdf('sent again as it was being removed');
+        $abandoned = $this->upload($pdf);
+        $this->travel(9)->days();
+
+        // The pruner runs at the worst moment for a new PUT of the same bytes: store() has found
+        // the object under their key and checked it, but the new row does not name it yet, so
+        // nothing tells the pruner the object is about to be needed again.
+        $pruner = app(UnusedUploadPruner::class);
+        $real = app(ArtifactStore::class);
+        $pruned = null;
+        $this->app->instance(ArtifactStore::class, $this->storeWith(
+            $real,
+            afterDigest: static function (string $path) use ($abandoned, $pruner, &$pruned): void {
+                if ($pruned === null && $path === $abandoned->path) {
+                    $pruned = $pruner->prune();
+                }
+            },
+        ));
+
+        // Called directly: the route keeps the controller, and the store in it, from the first PUT.
+        $issued = $this->postJson('/api/v1/contracts/import/uploads', ['file_name' => 'again.pdf', 'file_size' => strlen($pdf)], $this->headers())
+            ->assertCreated();
+        $fresh = app(ImportedDocuments::class)->receive((string) $issued->json('document_id'), self::stream($pdf), 'application/pdf');
+
+        $this->assertSame(['uploads_removed' => 1, 'objects_removed' => 1, 'objects_kept' => 0, 'skipped' => 0, 'failed' => 0], $pruned);
+        $this->assertSame($abandoned->path, $fresh->path);
+        $this->assertSame($pdf, Storage::disk('documents')->get((string) $fresh->path), 'The PUT that succeeded left its bytes in storage.');
+
+        $this->postJson('/api/v1/contracts/import', ['document_id' => $fresh->public_id] + array_diff_key(
+            ImportScenario::body('SENT-AGAIN', ['contract_reference' => 'SENT-AGAIN']),
+            ['document' => true],
+        ), $this->headers())->assertCreated();
+    }
+
+    public function test_an_upload_whose_file_cannot_be_put_back_can_be_sent_again(): void
+    {
+        $pdf = ImportScenario::pdf('put back fails');
+        $abandoned = $this->upload($pdf);
+        $this->travel(9)->days();
+
+        $issued = $this->postJson('/api/v1/contracts/import/uploads', ['file_name' => 'again.pdf', 'file_size' => strlen($pdf)], $this->headers())
+            ->assertCreated();
+
+        // As above, and then storage refuses the write that would put the bytes back.
+        $pruner = app(UnusedUploadPruner::class);
+        $real = app(ArtifactStore::class);
+        $pruned = false;
+        $this->app->instance(ArtifactStore::class, $this->storeWith(
+            $real,
+            afterDigest: static function (string $path) use ($abandoned, $pruner, &$pruned): void {
+                if (! $pruned && $path === $abandoned->path) {
+                    $pruned = true;
+                    $pruner->prune();
+                }
+            },
+            onPut: static function (): void {
+                throw new ArtifactStorageException('Synthetic storage outage.');
+            },
+        ));
+
+        try {
+            app(ImportedDocuments::class)->receive((string) $issued->json('document_id'), self::stream($pdf), 'application/pdf');
+            $this->fail('A PUT whose bytes are not in storage was reported as received.');
+        } catch (ArtifactStorageException) {
+            // Expected.
+        }
+
+        $this->assertTrue($pruned);
+        $upload = ContractImportUpload::query()->where('public_id', $issued->json('document_id'))->sole();
+        $this->assertNull($upload->uploaded_at, 'The claim is released, so the same URL can be retried.');
+        $this->assertFalse($upload->hasBytes());
+
+        $this->app->instance(ArtifactStore::class, $real);
+        app(ImportedDocuments::class)->receive((string) $issued->json('document_id'), self::stream($pdf), 'application/pdf');
+        $this->assertSame($pdf, Storage::disk('documents')->get((string) $upload->refresh()->path));
     }
 
     public function test_it_skips_in_a_restore_drill(): void
@@ -270,6 +310,93 @@ final class PruneUnusedUploadsTest extends TestCase
         $this->call('PUT', (string) $issued->json('upload_url'), [], [], [], ['CONTENT_TYPE' => 'application/pdf'], $pdf)->assertOk();
 
         return ContractImportUpload::query()->where('public_id', $issued->json('document_id'))->sole();
+    }
+
+    /**
+     * The real store, with a hook after each digest read and a replacement for writes and
+     * deletes where one is given.
+     *
+     * @param  (Closure(string): void)|null  $afterDigest  Called with the path just read.
+     */
+    private function storeWith(ArtifactStore $inner, ?Closure $afterDigest = null, ?Closure $onPut = null, ?Closure $onDelete = null): ArtifactStore
+    {
+        return new class($inner, $afterDigest, $onPut, $onDelete) implements ArtifactStore
+        {
+            public function __construct(
+                private readonly ArtifactStore $inner,
+                private readonly ?Closure $afterDigest,
+                private readonly ?Closure $onPut,
+                private readonly ?Closure $onDelete,
+            ) {}
+
+            public function putVerified(string $disk, ArtifactStorageKey $key, string $bytes, string $sha256): void
+            {
+                if ($this->onPut !== null) {
+                    ($this->onPut)();
+
+                    return;
+                }
+
+                $this->inner->putVerified($disk, $key, $bytes, $sha256);
+            }
+
+            public function move(string $disk, string $from, string $to): void
+            {
+                $this->inner->move($disk, $from, $to);
+            }
+
+            public function digestOf(string $disk, string $path): string
+            {
+                $digest = $this->inner->digestOf($disk, $path);
+
+                if ($this->afterDigest !== null) {
+                    ($this->afterDigest)($path);
+                }
+
+                return $digest;
+            }
+
+            public function exists(string $disk, string $path): bool
+            {
+                return $this->inner->exists($disk, $path);
+            }
+
+            public function get(string $disk, string $path): string
+            {
+                return $this->inner->get($disk, $path);
+            }
+
+            public function readStream(string $disk, string $path)
+            {
+                return $this->inner->readStream($disk, $path);
+            }
+
+            public function listWithTimestamps(string $disk, string $prefix): array
+            {
+                return $this->inner->listWithTimestamps($disk, $prefix);
+            }
+
+            public function delete(string $disk, string $path): void
+            {
+                if ($this->onDelete !== null) {
+                    ($this->onDelete)();
+
+                    return;
+                }
+
+                $this->inner->delete($disk, $path);
+            }
+        };
+    }
+
+    /** @return resource */
+    private static function stream(string $bytes)
+    {
+        $stream = fopen('php://memory', 'r+b');
+        fwrite($stream, $bytes);
+        rewind($stream);
+
+        return $stream;
     }
 
     /** @return array<string, string> */
