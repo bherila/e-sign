@@ -20,6 +20,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Signing\ResolveLegacyRecipientRequest;
 use App\Http\Requests\Signing\VerifyLegacyRecipientRequest;
 use Illuminate\Contracts\Config\Repository;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -84,19 +85,35 @@ class LegacyRecipientResolverController extends Controller
     ) {}
 
     /**
-     * The form. A GET, and it reads two rows and renders — no code is sent, nothing is
+     * The form. A GET, and it reads nothing and renders — no code is sent, nothing is
      * consumed, nothing is recorded (AGENTS.md, "GET is harmless").
+     *
+     * ## Why it does not look the recipient up
+     *
+     * Every well-formed identifier gets this same page, whether or not a recipient has it
+     * (docs/security/review-2026-09.md finding G-3). The page shows nothing about the recipient
+     * anyway, so the only thing a lookup could add is the difference between a 200 and a 404 —
+     * which is an existence oracle and nothing else. Without the lookup the GET costs no query,
+     * and the steps that do look the recipient up answer an unknown one exactly as they answer a
+     * wrong address.
+     *
+     * It is still limited per client address (`legacy_show_per_ip`). The limiter's count lives
+     * in the cache, not in the agreement, so a scanner fetching the link changes nothing a
+     * signer can see.
      */
-    public function show(EnvelopeRecipient $recipient): Response
+    public function show(Request $request, string $recipient): Response
     {
-        return response()->view('signing.legacy', [
-            'emailUrl' => route('signing.legacy.request', ['recipient' => $recipient->public_id]),
-            'verifyUrl' => route('signing.legacy.verify', ['recipient' => $recipient->public_id]),
-            'awaitingCode' => false,
-            'notice' => null,
-            'error' => null,
-            'otpLength' => $this->otpLength(),
-        ]);
+        try {
+            $this->throttle->hit(
+                'legacy_show_per_ip',
+                ClientFingerprint::of($request, $this->digest)->ipHash,
+                (int) $this->config->get('esign.signing.legacy_show_per_ip_per_hour', 60),
+            );
+        } catch (GuestRateLimited $limited) {
+            return $this->tooManyAttempts($limited);
+        }
+
+        return response()->view('signing.legacy', $this->page($recipient, awaitingCode: false));
     }
 
     /**
@@ -116,10 +133,8 @@ class LegacyRecipientResolverController extends Controller
      * swallowed and the neutral page is returned. The ceiling is still enforced: no
      * challenge is written and no mail is enqueued. Only the disclosure is withheld.
      */
-    public function request(
-        ResolveLegacyRecipientRequest $request,
-        EnvelopeRecipient $recipient,
-    ): Response {
+    public function request(ResolveLegacyRecipientRequest $request, string $recipient): Response
+    {
         try {
             $this->throttle->hit(
                 'legacy_resolve_per_ip',
@@ -134,14 +149,16 @@ class LegacyRecipientResolverController extends Controller
         // cookie is set whether or not the address matched, so the headers say no more than
         // the page does.
         $flow = $this->otpFlows->flowFor($request);
+        $found = $this->find($recipient);
 
-        if ($this->addressMatches($recipient, $request->email()) && $this->isSignable($recipient)) {
+        // An identifier nobody has is answered as a wrong address is: same page, same cookie.
+        if ($found !== null && $this->addressMatches($found, $request->email()) && $this->isSignable($found)) {
             try {
                 // Matched again under the locks a contact correction takes (envelope, then
                 // recipient). A correction that committed since the check above changed the
                 // address, so nothing is sent; one that comes after burns this code.
-                DB::transaction(function () use ($recipient, $request, $flow): void {
-                    [$envelope, $locked] = $this->opener->lockForSigning($recipient);
+                DB::transaction(function () use ($found, $request, $flow): void {
+                    [$envelope, $locked] = $this->opener->lockForSigning($found);
 
                     if ($this->addressMatches($locked, $request->email()) && $this->opener->signable($envelope, $locked)) {
                         $this->otp->issue($locked, $envelope, OtpPurpose::LegacyResolve, $request, $flow);
@@ -154,40 +171,40 @@ class LegacyRecipientResolverController extends Controller
 
         // The same page, the same wording, and the same status whether a code went out or
         // not. This is the whole reason the branch above is silent.
-        return response()->view('signing.legacy', [
-            'emailUrl' => route('signing.legacy.request', ['recipient' => $recipient->public_id]),
-            'verifyUrl' => route('signing.legacy.verify', ['recipient' => $recipient->public_id]),
-            'awaitingCode' => true,
-            'notice' => 'If that address matches the one this agreement was sent to, a code is on its way to it.',
-            'error' => null,
-            'otpLength' => $this->otpLength(),
-        ])->withCookie($this->otpFlows->issue($flow, OtpPurpose::LegacyResolve));
+        return response()->view('signing.legacy', $this->page(
+            $recipient,
+            awaitingCode: true,
+            notice: 'If that address matches the one this agreement was sent to, a code is on its way to it.',
+        ))->withCookie($this->otpFlows->issue($flow, OtpPurpose::LegacyResolve));
     }
 
     /** Step two: the code, and — if it is right — a session. */
-    public function verify(
-        VerifyLegacyRecipientRequest $request,
-        EnvelopeRecipient $recipient,
-    ): Response {
+    public function verify(VerifyLegacyRecipientRequest $request, string $recipient): Response
+    {
         $flow = $this->otpFlows->flowFor($request);
 
         try {
-            $challenge = $this->otp->verify($recipient, OtpPurpose::LegacyResolve, $request->code(), $request, $flow);
+            $found = $this->find($recipient);
+
+            // An unknown identifier spends a verification attempt and is refused as a code
+            // that was never issued is, because for it none ever was.
+            if ($found === null) {
+                $this->otp->refuseWithoutRecipient($request);
+            }
+
+            $challenge = $this->otp->verify($found, OtpPurpose::LegacyResolve, $request->code(), $request, $flow);
 
             // Minted, spent and opened in this request, under the locks a contact correction
             // takes. Shared with the spent-link flow: see MailboxSessionOpener.
-            [$envelope, $started] = $this->opener->open($recipient, $challenge, $request);
+            [$envelope, $started] = $this->opener->open($found, $challenge, $request);
         } catch (OtpRejected) {
             // One message for every rejection: a wrong code, an expired one, and one that was
             // never issued because the address did not match must be indistinguishable.
-            return response()->view('signing.legacy', [
-                'emailUrl' => route('signing.legacy.request', ['recipient' => $recipient->public_id]),
-                'verifyUrl' => route('signing.legacy.verify', ['recipient' => $recipient->public_id]),
-                'awaitingCode' => true,
-                'notice' => null,
-                'error' => 'That code is not correct, or it has expired. Ask for another one.',
-                'otpLength' => $this->otpLength(),
-            ], 422)->withCookie($this->otpFlows->issue($flow, OtpPurpose::LegacyResolve));
+            return response()->view('signing.legacy', $this->page(
+                $recipient,
+                awaitingCode: true,
+                error: 'That code is not correct, or it has expired. Ask for another one.',
+            ), 422)->withCookie($this->otpFlows->issue($flow, OtpPurpose::LegacyResolve));
         } catch (GuestRateLimited $limited) {
             return $this->tooManyAttempts($limited);
         } catch (GuestAccessDenied $denied) {
@@ -197,6 +214,33 @@ class LegacyRecipientResolverController extends Controller
         return redirect()
             ->route('signing.session.show', ['envelope' => $envelope->public_id], 303)
             ->withCookie($started->cookie);
+    }
+
+    /**
+     * The recipient a well-formed identifier names, or null. The router has already refused
+     * anything that is not a ULID, so this is one indexed query.
+     */
+    private function find(string $publicId): ?EnvelopeRecipient
+    {
+        return EnvelopeRecipient::query()->where('public_id', $publicId)->first();
+    }
+
+    /**
+     * The page's data. Built from the identifier in the URL, never from a row, so a page for
+     * a recipient that exists and one for an identifier nobody has are the same bytes.
+     *
+     * @return array<string, mixed>
+     */
+    private function page(string $recipient, bool $awaitingCode, ?string $notice = null, ?string $error = null): array
+    {
+        return [
+            'emailUrl' => route('signing.legacy.request', ['recipient' => $recipient]),
+            'verifyUrl' => route('signing.legacy.verify', ['recipient' => $recipient]),
+            'awaitingCode' => $awaitingCode,
+            'notice' => $notice,
+            'error' => $error,
+            'otpLength' => $this->otpLength(),
+        ];
     }
 
     /**

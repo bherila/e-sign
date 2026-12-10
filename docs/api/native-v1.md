@@ -334,16 +334,22 @@ Cursor-based, on every list:
 
 ```http
 GET /api/v1/templates?limit=50
-GET /api/v1/templates?limit=50&cursor=djE6NDI
+GET /api/v1/templates?limit=50&cursor=Apl7Bl7tvMWdKKmDdcFVlJNbz_9KedWo9z3pBNk0RE1WXXgp1Q
 ```
 
 ```json
-{ "data": [ … ], "meta": { "next_cursor": "djE6NDI" } }
+{ "data": [ … ], "meta": { "next_cursor": "Apl7Bl7tvMWdKKmDdcFVlJNbz_9KedWo9z3pBNk0RE1WXXgp1Q" } }
 ```
 
-`next_cursor` is null on the last page. Pass it back unchanged; it is opaque, and a value this
-API did not issue is `422 invalid_cursor`. `limit` defaults to 25 and is **clamped** to 100
-rather than refused, because a client asking for 500 wants as many as it can have.
+`next_cursor` is null on the last page. Pass it back unchanged, with the same filters. It is
+opaque in fact, not only by convention: a sealed, URL-safe string of about fifty characters that
+decodes to nothing a caller can read and is valid only on the list that issued it. A value this API did not issue — a modified one, one from
+another list, or one issued before cursors were sealed (those were `v1` cursors, a readable
+row number; [`docs/security/review-2026-09.md`](../security/review-2026-09.md) finding A-8) —
+is `422 invalid_cursor`; start again without `cursor`. A cursor you persist, such as an event-feed
+position, survives an `APP_KEY` rotation that keeps the old key in `APP_PREVIOUS_KEYS`, and not
+one that drops it. `limit` defaults to 25 and is **clamped** to 100 rather than refused, because
+a client asking for 500 wants as many as it can have.
 
 There is no total and no page number. Counting a tenant's rows on every request buys a number
 that is stale before it renders, and there are no pages to number in a keyset scheme — which is

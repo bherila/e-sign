@@ -221,13 +221,7 @@ class OtpChallenges
         Request $request,
         OtpFlow $flow,
     ): SigningOtpChallenge {
-        $fingerprint = ClientFingerprint::of($request, $this->digest);
-
-        $this->throttle->hit(
-            'otp_verify_per_ip',
-            $fingerprint->ipHash,
-            (int) $this->config->get('esign.signing.otp.verify_per_ip_per_hour', 30),
-        );
+        $this->hitVerifyLimit($request);
 
         $now = CarbonImmutable::now();
 
@@ -306,6 +300,32 @@ class OtpChallenges
         );
 
         return $challenge;
+    }
+
+    /**
+     * Refuse a code aimed at a recipient identifier nobody has, exactly as {@see verify()}
+     * refuses one for a recipient with no outstanding challenge: the same per-client limiter
+     * is spent first, and the same exception follows. The compatibility resolver uses it so an
+     * unknown identifier is not a cheaper, unthrottled probe than a known one
+     * (docs/security/review-2026-09.md finding G-3).
+     *
+     * @throws OtpRejected|GuestRateLimited
+     */
+    public function refuseWithoutRecipient(Request $request): never
+    {
+        $this->hitVerifyLimit($request);
+
+        throw OtpRejected::noOpenChallenge();
+    }
+
+    /** @throws GuestRateLimited */
+    private function hitVerifyLimit(Request $request): void
+    {
+        $this->throttle->hit(
+            'otp_verify_per_ip',
+            ClientFingerprint::of($request, $this->digest)->ipHash,
+            (int) $this->config->get('esign.signing.otp.verify_per_ip_per_hour', 30),
+        );
     }
 
     /**

@@ -971,6 +971,13 @@ return [
         // per hour. A link that is being brute-forced is not a link anybody has.
         'start_per_ip_per_hour' => (int) env('ESIGN_SIGNING_START_PER_IP_PER_HOUR', 30),
 
+        // Fetches of the compatibility resolver's form, `GET /signing/{recipient}`, per client
+        // address per hour. The form looks nothing up and is the same for every identifier, so
+        // this bounds probing rather than hiding an answer (docs/security/review-2026-09.md
+        // finding G-3). Generous: a recipient reopening the link, and a mail scanner fetching it
+        // first, are both a handful of requests.
+        'legacy_show_per_ip_per_hour' => (int) env('ESIGN_SIGNING_LEGACY_SHOW_PER_IP_PER_HOUR', 60),
+
         // Captured signature and initials images. A submitted image is decoded
         // with GD, measured, and re-encoded as a PNG before it is stored, so what
         // ends up on the agreement is bytes this application produced. SVG, HTML,

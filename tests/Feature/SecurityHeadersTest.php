@@ -135,9 +135,10 @@ class SecurityHeadersTest extends TestCase
     {
         // The global middleware runs outside route middleware and must not overwrite what
         // SigningSecurityHeaders set. `no-store` is the tell: nothing global sets it.
+        // Any well-formed identifier renders the resolver's form (review finding G-3).
         $response = $this->get('/signing/'.Str::ulid());
 
-        $response->assertNotFound();
+        $response->assertOk();
         $response->assertHeader('Referrer-Policy', 'no-referrer');
     }
 
