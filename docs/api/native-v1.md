@@ -303,7 +303,7 @@ failure:
 | `workspace_id` | the workspace's internal id |
 | `oauth_client_id` | the OAuth client's id |
 | `person_ref` | the person, as `prs_` and 20 hex characters: an HMAC-SHA256 of their internal user id under a key derived from `APP_KEY`. Stable for a person, meaningless without the key. Never a name or an email address |
-| `connection_id` | the public id of the connection (this person, this client, this workspace): the id the Connected agents page and the `identity.agent_connection_disconnected` audit event name. It survives every refresh, so it identifies the grant's whole family. Null for a token older than the connection record |
+| `connection_id` | the public id of the connection (this person, this client, this workspace): the id the Connected agents page and the `identity.agent_connection_disconnected` audit event name. It survives every refresh, disconnect and fresh consent, so it names the connection, not a refresh-token family: each consent starts a new family, and a disconnect ends the connection's generation ([agent-oauth.md](../operations/agent-oauth.md#generations)) |
 | `token_ref` | the access token used, as `tok_` and 20 hex characters: an HMAC of its id (`jti`), never of the token. It changes on every refresh and every fresh consent |
 | `idempotency` | for a write: `none` (no `Idempotency-Key`), `first` (a new key, claimed and run), `replayed` (the stored response, nothing ran) or `refused` (`idempotency_key_reused`, `idempotency_key_in_flight`, or a key too long). Null for a read, and for a write refused before the idempotency layer (authentication, scope) |
 
@@ -319,7 +319,8 @@ named by its public `esk_…` prefix on the MCP endpoint's lines.
 
 **Diagnosing a disconnect race or a repeated write.** Filter on `connection_id` and order by
 time: a call after `identity.agent_connection_disconnected` for the same connection is either a
-refusal (the warning above) or a different `token_ref`, from a fresh consent. Two writes with the
+refusal (the warning above, `connection_ended` for a token from before the disconnect) or a
+different `token_ref`, from a fresh consent. Two writes with the
 same effect are told apart by `idempotency`: `first` then `replayed` is a retry the key absorbed;
 `none` twice, or `first` twice under different `request_id`s, is two actions. To check whether a
 line names a given person, compute their reference (`php artisan tinker`,

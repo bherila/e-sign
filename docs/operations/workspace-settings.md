@@ -218,7 +218,11 @@ workspace), then:
 client holds for this workspace, for every resource it reaches: its access to the REST API and
 the MCP endpoint ends at once (its next call is `401`) and it cannot refresh. A token request
 already under way when you disconnect is refused too, rather than issuing fresh tokens just
-after. **Download links** the agent was already given are not credentials and are not ended: each
+after, and stays refused after the person connects the client again: each disconnect ends the
+connection's generation, and only a consent given afterwards issues anything
+([agent-oauth.md](agent-oauth.md#generations)). Removing a member, or turning their connect off,
+ends every connection of theirs here the same way; the records are kept, unlisted, so rejoining or
+turning connect back on revives nothing. **Download links** the agent was already given are not credentials and are not ended: each
 keeps working until it expires, at most 15 minutes after it was issued
 ([mcp-v1.md](../api/mcp-v1.md#download-links)). The confirmation says so. The client's registration stays, so connecting it again works and asks for consent again. The same
 client's connection to the person's other workspaces is untouched.

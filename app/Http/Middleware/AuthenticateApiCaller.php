@@ -52,7 +52,11 @@ use Symfony\Component\HttpFoundation\Response;
  *  4. the person's agent permissions there still let them connect agents
  *     (App\Domain\Identity\Agents\MemberAgentPermissions). Turning that off revokes their
  *     tokens as well; this check is what holds if anything were missed;
- *  5. on a **write** to the REST API (any method but GET, HEAD or OPTIONS, including the
+ *  5. the connection generation recorded on the token's row is still its connection's
+ *     (App\Domain\Identity\OAuth\AgentConnection): a token from before a disconnect, a
+ *     removal or connect turning off is refused even once the person has reconnected, rejoined
+ *     or been allowed to connect again, and a token with no generation is refused outright;
+ *  6. on a **write** to the REST API (any method but GET, HEAD or OPTIONS, including the
  *     in-process REST call an MCP write tool makes), the identity provider is asked afresh
  *     whether the person, at the generation and recovery epoch the token was stamped with, is
  *     still active ({@see ProviderIdentityTokens::verifyUser()} with `fresh: true`), as the
@@ -223,6 +227,17 @@ class AuthenticateApiCaller
             return 'client_unavailable';
         }
 
+        $connection = AgentConnection::query()
+            ->where('workspace_id', $workspace->getKey())
+            ->where('user_id', $user->getKey())
+            ->where('client_id', (string) $client->getKey())
+            ->first(['public_id', 'generation']);
+        $generation = $row?->getAttribute('agent_connection_generation');
+
+        if (! $connection instanceof AgentConnection || ! is_numeric($generation) || $connection->generation !== (int) $generation) {
+            return 'connection_ended';
+        }
+
         $scopes = $token->oauth_scopes ?? [];
 
         return new AgentGrant(
@@ -235,20 +250,8 @@ class AuthenticateApiCaller
             resource: $resource,
             scopes: AgentScopeCeiling::effective(is_array($scopes) ? $scopes : [], $membership->role),
             maySend: $permissions->maySend(),
-            connectionId: self::connectionId($workspace, $user, (string) $client->getKey()),
+            connectionId: $connection->public_id,
         );
-    }
-
-    /** The connection's public id, for log lines only; null for a token older than the record. */
-    private static function connectionId(Workspace $workspace, User $user, string $clientId): ?string
-    {
-        $id = AgentConnection::query()
-            ->where('workspace_id', $workspace->getKey())
-            ->where('user_id', $user->getKey())
-            ->where('client_id', $clientId)
-            ->value('public_id');
-
-        return is_string($id) ? $id : null;
     }
 
     private function deny(Request $request, string $reason): JsonResponse

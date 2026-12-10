@@ -370,16 +370,20 @@ final class ConnectedAgentsTest extends TestCase
         $store = static function () use (&$stored): void {
             $stored = true;
         };
-        $issue = fn () => $connections->issueAccessToken((int) $this->workspace->getKey(), $this->sender->getKey(), $tokens['client_id'], 'mcp', ['mcp:use'], $store);
+        $accessId = (string) Passport::token()->newQuery()->value('id');
+        $issue = fn (int $generation) => $connections->issueAccessToken((int) $this->workspace->getKey(), $this->sender->getKey(), $tokens['client_id'], $generation, 'mcp', ['mcp:use'], $store);
 
         // A renewal, and a code exchange whose code the disconnect revoked: both validated
-        // before the disconnect, both refused after it.
+        // before the disconnect, at the generation it ended, both refused after it.
         $binding->set($this->workspace);
-        $this->assertRefused($issue);
+        $this->assertRefused(fn () => $issue(0));
         $binding->exchangingCode($spentCode);
-        $this->assertRefused($issue);
+        $this->assertRefused(fn () => $issue(0));
+        // Nor does the current generation issue anything but to a fresh consent.
+        $this->assertSame(1, $connection->fresh()?->generation);
+        $this->assertRefused(fn () => $issue(1));
         // A refresh token stored after its access token, with the disconnect in between.
-        $this->assertRefused(fn () => $connections->issueRefreshToken((int) $this->workspace->getKey(), $this->sender->getKey(), $tokens['client_id'], $store));
+        $this->assertRefused(fn () => $connections->issueRefreshToken((int) $this->workspace->getKey(), $this->sender->getKey(), $tokens['client_id'], 0, $accessId, $store));
         $this->assertFalse($stored);
         $this->assertNotNull($connection->fresh()?->disconnected_at);
 
@@ -471,7 +475,7 @@ final class ConnectedAgentsTest extends TestCase
         $this->assertSame(1, Passport::token()->newQuery()->where('workspace_id', $other->workspace->getKey())->where('revoked', false)->count());
     }
 
-    public function test_a_removed_member_leaves_no_connection_behind(): void
+    public function test_a_removed_member_leaves_no_listed_connection_only_its_barrier(): void
     {
         $this->connectAgent($this->sender, $this->workspace, self::SCOPE);
         $membership = $this->workspace->membershipFor($this->sender);
@@ -479,8 +483,12 @@ final class ConnectedAgentsTest extends TestCase
 
         app(WorkspaceMembers::class)->remove($this->workspace, $this->owner, $membership);
 
-        $this->assertNull(AgentConnection::query()->first());
+        // Kept, ended and a generation on, so rejoining revives nothing (issue #279); never listed.
+        $connection = AgentConnection::query()->sole();
+        $this->assertNotNull($connection->disconnected_at);
+        $this->assertSame(1, $connection->generation);
         $this->actingAs($this->owner)->getJson($this->url())->assertOk()->assertJsonCount(0, 'connections');
+        $this->assertNull(app(AgentConnections::class)->find($this->workspace, $connection->public_id));
     }
 
     // ------------------------------------------------------------------ revoking a credential
