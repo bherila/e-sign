@@ -18,6 +18,7 @@ use App\Domain\Signing\Envelopes\EnvelopeState;
 use App\Domain\Signing\Envelopes\RecipientState;
 use App\Domain\Signing\Models\Envelope;
 use App\Domain\Signing\Models\EnvelopeRecipient;
+use App\Domain\Signing\Sessions\InvitationIssuer;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -35,7 +36,12 @@ use LogicException;
  * 3. Mints a fresh signing link through the same port the first invitation used. Minting
  *    revokes the recipient's previous link (InvitationIssuer): whatever was sent before stops
  *    working, so a resend never widens the set of mailboxes that can sign.
- * 4. Writes a new `invitation` message — never a reset of the old row, which stays as the
+ * 4. Withdraws every link of theirs that was already spent. A spent link is not inert: it can
+ *    ask for a code to re-verify the mailbox and open a fresh session
+ *    (SpentLinkReverification). The new invitation is the way in from now on, so an older
+ *    link — one that went somewhere the sender is resending because of — stops leading
+ *    anywhere, as RecipientContactCorrector does for a corrected address.
+ * 5. Writes a new `invitation` message — never a reset of the old row, which stays as the
  *    record of what happened to it — and an audit event naming who asked.
  *
  * Nothing in the signing state machine moves. A resend is a delivery action: the recipient
@@ -50,11 +56,15 @@ use LogicException;
  */
 final readonly class InvitationResender
 {
+    /** Why a recipient's spent links are withdrawn when the sender resends their invitation. */
+    public const SPENT_REVOKED_REASON = 'invitation_resent';
+
     public function __construct(
         private SigningUrlMinter $signingUrls,
         private MailOutbox $outbox,
         private AuditRecorder $audit,
         private Repository $config,
+        private InvitationIssuer $invitations,
     ) {}
 
     /**
@@ -101,7 +111,11 @@ final readonly class InvitationResender
                 $this->assertCooledDown($recipient);
             }
 
-            return array_map(fn (EnvelopeRecipient $r): OutboundMail => $this->invite($r, $actor, 'delivery.invitation.resent'), $locked);
+            return array_map(function (EnvelopeRecipient $r) use ($actor): OutboundMail {
+                $this->invitations->revokeAllSpentFor($r, self::SPENT_REVOKED_REASON);
+
+                return $this->invite($r, $actor, 'delivery.invitation.resent');
+            }, $locked);
         });
     }
 
