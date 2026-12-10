@@ -90,8 +90,10 @@ use stdClass;
  * records the kind, the digest, the byte length, the seal key id, the seal certificate
  * digest, and the validation report of an agreement whose bytes are gone. That is
  * deliberate: retention destroys the document, not the evidence that there was one. It is
- * also why `esign:artifacts:verify` skips artifacts belonging to a soft-deleted envelope —
- * bytes removed on purpose are not an integrity failure.
+ * also why `esign:artifacts:verify` and the restore drill skip the artifacts of an envelope
+ * whose purge has been *decided* — bytes removed on purpose are not an integrity failure — and
+ * why they still read a soft-deleted envelope's until then: soft deletion alone removes nothing
+ * (`Inventory\PublishedArtifactRule`).
  */
 final readonly class BlobPurger
 {

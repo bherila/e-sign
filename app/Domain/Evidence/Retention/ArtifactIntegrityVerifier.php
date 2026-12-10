@@ -5,15 +5,16 @@ declare(strict_types=1);
 namespace App\Domain\Evidence\Retention;
 
 use App\Domain\Evidence\Contracts\ArtifactValidator;
+use App\Domain\Evidence\Contracts\RetentionAnchors;
 use App\Domain\Evidence\Finalization\Artifacts\ArtifactKind;
 use App\Domain\Evidence\Finalization\Artifacts\ArtifactStore;
 use App\Domain\Evidence\Finalization\Exceptions\ArtifactStorageException;
+use App\Domain\Evidence\Retention\Inventory\PublishedArtifactRule;
 use App\Domain\Evidence\Sealing\Exceptions\SealingException;
 use App\Domain\Evidence\Sealing\SealCertificateDirectory;
 use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Database\ConnectionInterface;
-use Illuminate\Support\Collection;
 use stdClass;
 
 /**
@@ -59,14 +60,27 @@ use stdClass;
  * uploaded, and docs/HANDOFF.md section 12 forbids using one as this application's document
  * hash.
  *
- * ## What is deliberately skipped
+ * ## What is skipped, and what is not
  *
- *  - **Artifacts of a soft-deleted envelope.** Retention removed those bytes on purpose
- *    (see {@see BlobPurger}); reporting them as missing would make a correctly applied
- *    retention policy look like data loss and would train an operator to ignore the probe.
+ * Which artifacts are read is decided by {@see PublishedArtifactRule}, the same rule the
+ * restore drill's inventory uses:
+ *
+ *  - **Artifacts whose purge was decided** (`envelopes.purge_decided_at`). The blob purge
+ *    recorded, before deleting anything, that these bytes are going ({@see BlobPurger}), and it
+ *    finishes what it decided even if `deleted_at` is later cleared by hand.
  *  - **Unpublished rows.** There are none in normal operation — the row is inserted with
  *    `published_at` set, in the publishing transaction — but a row without it describes an
  *    object no reader is entitled to yet.
+ *
+ * Both are counted, by reason, on {@see ArtifactVerificationRun::$exemptions}, so a report can
+ * say how much it did not read and why.
+ *
+ * **A soft-deleted envelope is not skipped.** Soft deletion only schedules its bytes for the
+ * purge: inside the grace period it can be undone, a hold on the envelope or its contract stops
+ * the purge, and a contract correction can keep it again. Until the purge decides, the bytes
+ * are promised and a missing one is a failure. A finding on such an envelope says so
+ * (`envelope_state`), because the operator's next step differs: the object may have been lost,
+ * or removed by a purge this database does not record (docs/operations/backups.md).
  *
  * The `--workspace` and `--since` filters narrow the run, and both are recorded on the run
  * row: a narrow run is not evidence about the artifacts it did not look at, and the probe
@@ -88,6 +102,7 @@ final readonly class ArtifactIntegrityVerifier
         private ArtifactStore $store,
         private ArtifactValidator $validator,
         private SealCertificateDirectory $certificates,
+        private RetentionAnchors $anchors,
     ) {}
 
     /**
@@ -119,10 +134,25 @@ final readonly class ArtifactIntegrityVerifier
         $missing = 0;
         $invalid = 0;
         $unresolvable = 0;
+        $softDeleted = 0;
+        $exemptions = [];
         $findings = [];
 
         foreach ($this->artifacts($workspacePublicId, $since, $sealKeyId) as $artifact) {
+            $exemption = PublishedArtifactRule::exemption($artifact->published_at, $artifact->envelope_purge_decided_at);
+
+            if ($exemption !== null) {
+                $exemptions[$exemption->value] = ($exemptions[$exemption->value] ?? 0) + 1;
+
+                continue;
+            }
+
             $checked++;
+
+            if ($artifact->envelope_deleted_at !== null) {
+                $softDeleted++;
+            }
+
             $problem = $this->inspect($artifact, $findings);
 
             match ($problem) {
@@ -149,41 +179,25 @@ final readonly class ArtifactIntegrityVerifier
             'findings' => $findings === [] ? null : $findings,
         ])->save();
 
-        return $run->refresh();
+        $run->refresh();
+        $run->exemptions = $exemptions;
+        $run->softDeletedChecked = $softDeleted;
+
+        return $run;
     }
 
     /**
-     * Published artifacts in scope, read through the query builder.
+     * Every artifact in scope, exempt ones included, read through the query builder and
+     * streamed in id order.
      *
-     * Eloquent's soft-delete scope on `envelopes` would do the right thing here by accident;
-     * the join makes it a decision instead, and the same query then also carries the
-     * workspace filter without a second round trip.
+     * The rows come from {@see PublishedArtifactRule::rows()} so they are the restore drill's
+     * rows too, soft-deleted envelopes included; the caller applies the same rule's exemptions.
      *
-     * @return Collection<int, stdClass>
+     * @return iterable<stdClass>
      */
-    private function artifacts(?string $workspacePublicId, ?CarbonImmutable $since, ?string $sealKeyId = null)
+    private function artifacts(?string $workspacePublicId, ?CarbonImmutable $since, ?string $sealKeyId = null): iterable
     {
-        $query = $this->db->table('artifacts')
-            ->join('envelopes', 'envelopes.id', '=', 'artifacts.envelope_id')
-            ->join('workspaces', 'workspaces.id', '=', 'envelopes.workspace_id')
-            ->whereNotNull('artifacts.published_at')
-            ->whereNull('envelopes.deleted_at')
-            // Removed on purpose too, even if somebody has since cleared `deleted_at` by hand:
-            // the purge finishes what it decided, so these bytes are gone or going.
-            ->whereNull('envelopes.purge_decided_at')
-            ->orderBy('artifacts.id')
-            ->select([
-                'artifacts.public_id',
-                'artifacts.kind',
-                'artifacts.disk',
-                'artifacts.path',
-                'artifacts.sha256',
-                'artifacts.bytes',
-                'artifacts.seal_key_id',
-                'artifacts.seal_certificate_sha256',
-                'envelopes.public_id as envelope_public_id',
-                'workspaces.public_id as workspace_public_id',
-            ]);
+        $query = PublishedArtifactRule::rows($this->db);
 
         if ($workspacePublicId !== null) {
             $query->where('workspaces.public_id', $workspacePublicId);
@@ -197,7 +211,8 @@ final readonly class ArtifactIntegrityVerifier
             $query->where('artifacts.seal_key_id', $sealKeyId);
         }
 
-        return $query->get();
+        /** @var iterable<stdClass> */
+        return $query->lazyById(500, 'artifacts.id', 'id');
     }
 
     /**
@@ -349,6 +364,44 @@ final readonly class ArtifactIntegrityVerifier
             'kind' => (string) $artifact->kind,
             'problem' => $problem,
             'detail' => $detail,
+            'envelope_soft_deleted' => $artifact->envelope_deleted_at !== null,
+            'envelope_state' => $this->envelopeState($artifact),
         ];
+    }
+
+    /**
+     * What an operator needs to know about the envelope behind a finding, or null for a live,
+     * unheld one.
+     *
+     * A soft-deleted envelope with no purge decision is the case that needs explaining: its bytes
+     * are still promised, so the finding is real, but the object may have been removed by a purge
+     * that this database does not record (an older snapshot, or a purge from before decisions were
+     * recorded). Nothing here infers which; it only says the question exists. The hold's reason
+     * is not copied: the run row is read by an operational probe.
+     */
+    private function envelopeState(stdClass $artifact): ?string
+    {
+        $notes = [];
+
+        if ($artifact->envelope_deleted_at !== null) {
+            $notes[] = sprintf(
+                'envelope soft-deleted at %s with no purge decided, so its artifacts must still exist',
+                (string) $artifact->envelope_deleted_at,
+            );
+        }
+
+        if ($artifact->envelope_legal_hold_at !== null) {
+            $notes[] = 'envelope under legal hold';
+        }
+
+        $heldByAnchor = $this->anchors
+            ->whereHeld($this->db->table('envelopes')->where('envelopes.id', (int) $artifact->envelope_id))
+            ->exists();
+
+        if ($heldByAnchor) {
+            $notes[] = 'held by a contract it belongs to';
+        }
+
+        return $notes === [] ? null : implode('; ', $notes);
     }
 }

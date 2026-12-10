@@ -277,8 +277,9 @@ transactional and a delete can be slow, so the purge commits `purge_decided_at` 
 `retention.artifact_blobs.purge_decided` audit event naming every object) and only then deletes
 objects, outside the transaction. If it stops part-way, the next run resumes from the decision
 rather than re-deciding, so a hold or a correction that arrived in between cannot make
-half-destroyed bytes look kept. `esign:artifacts:verify` skips a decided envelope's artifacts
-as it skips a soft-deleted one's: their bytes are gone on purpose.
+half-destroyed bytes look kept. `esign:artifacts:verify` and `esign:restore:verify` skip a
+decided envelope's artifacts, and only those: their bytes are gone on purpose. A soft-deleted
+envelope without a decision is still verified (see [Integrity verification](#integrity-verification)).
 
 **A hold placed after destruction began says so.** On an envelope, it is refused with the time
 destruction began, and nothing is written: a placed hold would read as "this agreement is
@@ -457,9 +458,34 @@ The digest is always recomputed and never taken from an ETag: an ETag is a trans
 whose algorithm depends on how the object was uploaded, which `docs/HANDOFF.md` section 12
 forbids using as this application's document hash.
 
-It skips artifacts belonging to a soft-deleted envelope, or to one whose blob purge has been
-decided. Those bytes were removed on purpose, and reporting them as missing would make a
-correctly applied retention policy look like data loss.
+Which artifacts it reads is one rule, shared with the restore drill's inventory
+(`App\Domain\Evidence\Retention\Inventory\PublishedArtifactRule`):
+
+| Recorded state | Treatment |
+|---|---|
+| Artifact never published (`artifacts.published_at` null) | Exempt, counted as `unpublished` |
+| `envelopes.purge_decided_at` set, whether the purge finished or was interrupted | Exempt, counted as `purge_decided` |
+| The same, after somebody cleared `deleted_at` by hand | Still exempt: clearing the soft delete does not undo the decision |
+| Anything else — live, soft-deleted inside or past the grace period, held on the envelope or its contract, kept again by a contract correction | Verified: bytes, recorded digest, and the seal on an executed PDF |
+
+**Soft deletion is never an exemption.** `deleted_at` schedules the bytes for the purge; it
+does not remove them, and until the purge records its decision the grace period, a hold or a
+contract correction can still keep them. Neither elapsed time nor an object that happens to be
+missing creates an exemption. A finding on a soft-deleted envelope says so in brackets — for
+example `[envelope soft-deleted at … with no purge decided, so its artifacts must still exist;
+envelope under legal hold]` — and the command prints what to do about it; see
+[`backups.md`](backups.md#missing-artifacts-of-a-soft-deleted-envelope).
+
+The summary line counts how many checked artifacts belong to soft-deleted envelopes and how
+many were exempt, by reason. The exemption counts are printed only; the run row records what
+was checked and found, and the readiness probe reads that.
+
+**After upgrading from a release that skipped soft-deleted envelopes**, the first run can fail
+on an envelope whose bytes a purge removed before purge decisions were recorded in
+`purge_decided_at`: nothing in its row says the removal was intended. That is reported, not
+inferred away. Confirm it against the `retention.artifact_blobs.purged` audit event for that
+envelope and resolve it as a reviewed change, as described in
+[`backups.md`](backups.md#missing-artifacts-of-a-soft-deleted-envelope).
 
 An in-process validator is a self-check, not an independent one — it shares a library with
 the sealer. What it adds over the read-back check at publication time is elapsed time:
