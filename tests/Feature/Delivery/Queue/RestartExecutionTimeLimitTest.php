@@ -48,4 +48,20 @@ class RestartExecutionTimeLimitTest extends TestCase
         $this->assertStringContainsString('job 3 finished', $process->getOutput());
         $this->assertStringNotContainsString('Maximum execution time', $process->getOutput().$process->getErrorOutput());
     }
+
+    public function test_jobs_still_run_on_a_host_that_disables_set_time_limit(): void
+    {
+        // Shared hosts can list set_time_limit in disable_functions while keeping a positive
+        // max_execution_time. The jobs then run under the host's limit as it stands, rather than
+        // every job failing before it starts.
+        $process = new Process([
+            PHP_BINARY, '-d', 'max_execution_time=30', '-d', 'disable_functions=set_time_limit',
+            self::FIXTURE, '2', '0.05',
+        ]);
+        $process->setTimeout(60);
+        $process->run();
+
+        $this->assertSame(0, $process->getExitCode(), $process->getOutput().$process->getErrorOutput());
+        $this->assertStringContainsString('job 2 finished', $process->getOutput());
+    }
 }

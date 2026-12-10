@@ -18,7 +18,9 @@ use Illuminate\Queue\Events\JobProcessing;
  * resume sweep. `set_time_limit()` restarts the counter, so the limit becomes what php.ini says
  * it is: a per-job backstop beside the queue's own `--timeout`.
  *
- * A limit of 0 (unlimited, the CLI default without an ini file) is left alone.
+ * A limit of 0 (unlimited, the CLI default without an ini file) is left alone, and so is a host
+ * that lists `set_time_limit` in `disable_functions`: its jobs keep running under the limit as it
+ * stands rather than failing before they start.
  */
 final class RestartExecutionTimeLimit
 {
@@ -26,7 +28,7 @@ final class RestartExecutionTimeLimit
     {
         $limit = (int) ini_get('max_execution_time');
 
-        if ($limit > 0) {
+        if ($limit > 0 && function_exists('set_time_limit')) {
             set_time_limit($limit);
         }
     }
