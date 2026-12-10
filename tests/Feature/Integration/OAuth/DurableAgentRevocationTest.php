@@ -332,7 +332,7 @@ final class DurableAgentRevocationTest extends TestCase
             if (! $armed
                 || ! str_starts_with(strtolower($query->sql), 'update')
                 || ! str_contains($query->sql, 'oauth_refresh_tokens')
-                || ! str_contains($query->sql, '"revoked" = ?')) {
+                || preg_match('/["`]revoked["`] = \?/', $query->sql) !== 1) {
                 return;
             }
 
