@@ -1036,6 +1036,23 @@ function verifySealBinding(string $check, string $member, string $pdf, string $e
     $start = $match[0][1];
     $end = $start + strlen($match[0][0]);
 
+    // Which bytes the signature covers. Reading the /ByteRange numbers is the same PDF-syntax step
+    // the in-app validator (App\Domain\Evidence\Sealing\TcLibPdfArtifactValidator) performs;
+    // this script loads no PDF library, so it does it the same way. The numbers are only a
+    // candidate and are trusted for nothing on their own. The range is accepted only when what
+    // OpenSSL proves holds as well:
+    //
+    //   1. it covers the whole file, from byte zero to the last byte, except one hole;
+    //   2. the hole is exactly one PDF hex string, `<` and `>` included, and nothing else;
+    //   3. that hex string is a CMS that OpenSSL verifies over precisely the bytes outside it;
+    //   4. its signer is the seal certificate the evidence records.
+    //
+    // A decoy "/ByteRange [...]" — appended after the seal, or inside a stream — therefore cannot
+    // produce a PASS: a range that leaves appended bytes uncovered fails 1, and any other range
+    // has no CMS by the recorded key over exactly its bytes, so it fails 2, 3 or 4. This checks
+    // the binding, not the seal as a PAdES signature: the authority on that is the independent,
+    // library-backed validators (pyHanko and DSS through scripts/validate-seal.sh and
+    // scripts/validate-pades-profile.sh in CI).
     $range = signatureByteRange($pdf);
 
     if ($range === null) {
@@ -1045,8 +1062,12 @@ function verifySealBinding(string $check, string $member, string $pdf, string $e
     [$a, $b, $c, $d] = $range;
     $length = strlen($pdf);
 
-    if ($a !== 0 || $b < 2 || $c < $b + 2 || $c + $d !== $length) {
+    if ($a !== 0 || $b < 1 || $c < $b + 2 || $d < 0 || $c + $d !== $length) {
         return result(FAIL, $check, 'the signature /ByteRange of '.$member.' does not cover the whole file but the signature');
+    }
+
+    if ($pdf[$b] !== '<' || $pdf[$c - 1] !== '>') {
+        return result(FAIL, $check, 'the hole the signature /ByteRange of '.$member.' leaves is not exactly one hex string');
     }
 
     if (! (($start >= $a && $end <= $a + $b) || ($start >= $c && $end <= $c + $d))) {
@@ -1057,7 +1078,8 @@ function verifySealBinding(string $check, string $member, string $pdf, string $e
         return result(NOT_RECOMPUTABLE, $check, 'checking the PDF signature over its byte range needs the PHP openssl extension');
     }
 
-    // The /Contents hole, angle brackets excluded, handed to OpenSSL as it stands.
+    // The hole between the brackets, handed to OpenSSL as it stands: OpenSSL decides where the
+    // CMS ends inside the reserved space, and verifies it over exactly the bytes outside the hole.
     $cms = signatureContents(substr($pdf, $b + 1, $c - $b - 2));
     $signer = $cms === null ? null : cmsSignerFingerprint(substr($pdf, $a, $b).substr($pdf, $c, $d), $cms);
 
@@ -1152,8 +1174,13 @@ function sealBindingPayload(string $evidenceJson): string
 }
 
 /**
- * The four integers of the last /ByteRange in the file, or null. One seal per artifact is what
- * the service writes; the last dictionary is the one that must cover the file.
+ * The four integers of the last /ByteRange in the file, or null: the candidate signed range.
+ *
+ * The same PDF-syntax read TcLibPdfArtifactValidator makes, and only a candidate: the caller
+ * accepts it only once OpenSSL has verified a CMS by the recorded key over exactly the bytes it
+ * covers, and it covers the whole file but the signature (see verifySealBinding()). One seal per
+ * artifact is what the service writes, and the last dictionary is the one that must cover the
+ * file.
  *
  * @return array{int, int, int, int}|null
  */
@@ -1179,8 +1206,8 @@ function signatureByteRange(string $pdf): ?array
  */
 function signatureContents(string $hex): ?string
 {
-    $hex = trim($hex);
-
+    // Strictly hex: no whitespace or anything else is allowed in the hole, so no byte outside the
+    // signed range can carry content.
     if ($hex === '' || strlen($hex) % 2 === 1 || ! ctype_xdigit($hex)) {
         return null;
     }

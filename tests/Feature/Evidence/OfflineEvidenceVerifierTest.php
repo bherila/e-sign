@@ -287,6 +287,55 @@ class OfflineEvidenceVerifierTest extends TestCase
         }
     }
 
+    public function test_a_decoy_byte_range_or_unsigned_bytes_in_the_signature_hole_cannot_pass(): void
+    {
+        $scenario = FinalizationScenario::signed();
+        $scenario->finalizer()->finalize($scenario->envelope);
+        $zipPath = $this->bundle($scenario->envelope->refresh());
+
+        $pdf = (string) file_get_contents($this->extract($zipPath).'/executed-agreement.pdf');
+        [$a, $b, $c, $d] = SealingFixtures::byteRange($pdf);
+        $real = '/ByteRange ['.$a.' '.$b.' '.$c.' '.$d.']';
+
+        // A decoy claiming the whole of the longer file, appended so it is the last one read.
+        $appended = "\n%".$real."\n";
+        $claimsAll = '';
+
+        do {
+            $previous = $claimsAll;
+            $claimsAll = "\n%/ByteRange [".$a.' '.$b.' '.$c.' '.(strlen($pdf) + strlen($previous) - $c)."]\n";
+        } while (strlen($claimsAll) !== strlen($previous));
+
+        $this->assertSame(strlen($pdf) + strlen($claimsAll), $c + (int) substr(strrchr(trim($claimsAll, "\n]"), ' '), 1));
+
+        // Inside the signed content, after the signature dictionary (in the XMP packet's padding),
+        // a decoy repeating the real numbers, so the range read is unchanged but the bytes are not.
+        $padding = strpos($pdf, str_repeat(' ', strlen($real) + 2));
+        $this->assertNotFalse($padding);
+        $this->assertGreaterThan(strpos($pdf, $real), $padding);
+        $inStream = substr_replace($pdf, $real, $padding, strlen($real));
+
+        // The hole is not signed: whitespace in place of the last of its zero padding.
+        $hole = substr($pdf, $b + 1, $c - $b - 2);
+        $this->assertStringEndsWith('0000', $hole);
+        $spaced = substr_replace($pdf, '    ', $c - 5, 4);
+
+        foreach ([
+            'an appended decoy repeating the real range' => [$pdf.$appended, 'does not cover the whole file'],
+            'an appended decoy claiming the whole file' => [$pdf.$claimsAll, 'does not verify over its /ByteRange'],
+            'a decoy written into a stream' => [$inStream, 'does not verify over its /ByteRange'],
+            'whitespace in the signature hole' => [$spaced, 'does not verify over its /ByteRange'],
+        ] as $case => [$bytes, $why]) {
+            $directory = $this->extract($zipPath);
+            $this->rewrite($directory, 'executed-agreement.pdf', $bytes);
+
+            $result = $this->verify($directory)['by_check']['seal-binding'];
+
+            $this->assertSame('FAIL', $result['status'], $case.': '.$result['detail']);
+            $this->assertStringContainsString($why, $result['detail'], $case);
+        }
+    }
+
     public function test_an_export_from_before_the_seal_binding_reports_not_present_and_still_passes(): void
     {
         // Written by the exporter as it was before evidence was bound into the seal, with the

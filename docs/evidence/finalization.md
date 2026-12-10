@@ -128,8 +128,9 @@ trip to a timestamp authority.
 6. `ArtifactValidator::validate()` re-reads the produced bytes. Publication is refused unless
    the artifact's *own* properties reach the requested level. "The backend was asked for
    profile X" is not evidence that the bytes reach profile X. `EvidenceBinding::readSigned()`
-   then requires the requested binding, exactly once, inside the `/ByteRange` that was just
-   verified; a sealed PDF without it is not published.
+   then requires the requested binding, exactly once, inside the byte range the validator
+   reported and verified the CMS over (`ValidationReport::signedRangeContains()`; the binding
+   reader parses no `/ByteRange` of its own); a sealed PDF without it is not published.
 7. `EvidenceDocument::build()` writes the machine evidence, naming the other two artifacts by
    digest and describing the binding in `seal_binding`. The digest is recomputed from the
    bytes just written and must equal the one sealed in, or nothing is published.
@@ -537,10 +538,20 @@ manifest seal.
 For the executed agreement (`seal-binding`) and each document of a set
 (`seal-binding:executed_document:<n>`), the verifier finds the binding in the PDF and, before it
 believes it, requires: exactly one binding in the file, wholly inside the signature's `/ByteRange`;
-a `/ByteRange` that starts at byte zero and ends at the end of the file; a CMS that verifies over
-that range (OpenSSL, `NOVERIFY`: no trust path); and a signer whose certificate SHA-256 is the
-`seal.certificate_sha256` the evidence records — the certificate that sealed it, which after a
-rotation is not the key that signed the manifest. It then recomputes the digest from `evidence.json`.
+a `/ByteRange` that starts at byte zero and ends at the end of the file, leaving one hole that is
+exactly one hex string (brackets included, hex digits only); a CMS in that hole that OpenSSL
+verifies over precisely the bytes outside it (`NOVERIFY`: no trust path); and a signer whose
+certificate SHA-256 is the `seal.certificate_sha256` the evidence records — the certificate that
+sealed it, which after a rotation is not the key that signed the manifest. It then recomputes the
+digest from `evidence.json`.
+
+The script loads no PDF library, so it reads the `/ByteRange` numbers with the same PDF-syntax
+step the in-app validator uses. Those numbers are only a candidate: what makes the range
+trustworthy is the list above, which OpenSSL proves. A decoy `/ByteRange` appended after the seal
+leaves bytes uncovered or has no valid CMS over its bytes; one written inside the file changes
+signed bytes; either fails. The authority on the seal as a PAdES signature remains the
+independent, library-backed validators in CI (pyHanko and DSS via `scripts/validate-seal.sh` and
+`scripts/validate-pades-profile.sh`).
 
 | Result | When |
 |---|---|
