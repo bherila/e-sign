@@ -159,10 +159,11 @@ final class PruneUnusedUploadsTest extends TestCase
         $this->travel(9)->days();
 
         // Stand in for an import that claims the upload between the selection and the decision:
-        // the moment the candidates have been listed, the row is marked used.
+        // the moment the candidates have been listed, the row is marked used. The grammar quotes
+        // identifiers with double quotes on SQLite and with backticks on MySQL and MariaDB.
         $claimed = false;
         DB::listen(static function (QueryExecuted $query) use ($upload, &$claimed): void {
-            if ($claimed || ! str_contains($query->sql, 'contract_import_uploads') || ! str_starts_with(strtolower($query->sql), 'select "id"')) {
+            if ($claimed || preg_match('/^select ["`]id["`] from ["`]contract_import_uploads["`]/i', $query->sql) !== 1) {
                 return;
             }
 
