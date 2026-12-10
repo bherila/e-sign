@@ -6,6 +6,9 @@ namespace Tests\Feature\Contracts;
 
 use App\Domain\Contracts\Models\Contract;
 use App\Domain\Contracts\Models\ImportedRecord;
+use App\Domain\Delivery\Health\HealthStatus;
+use App\Domain\Delivery\Health\Probes\ArtifactIntegrityProbe;
+use App\Domain\Evidence\Retention\ArtifactIntegrityVerifier;
 use App\Domain\Evidence\Retention\ArtifactVerificationRun;
 use App\Domain\Identity\Credentials\Scope;
 use Carbon\CarbonImmutable;
@@ -73,7 +76,8 @@ final class ImportedDocumentIntegrityTest extends TestCase
         $this->assertSame(2, $run->artifacts_checked);
         $this->assertSame(1, $run->digest_mismatches);
         $this->assertSame(0, $run->missing_objects);
-        $this->assertSame([
+        // Compared without regard to key order: MySQL's JSON column stores object keys sorted.
+        $this->assertEqualsCanonicalizing([
             'document' => $record->public_id,
             'contract' => $contract->public_id,
             'workspace' => $this->scenario->workspace->public_id,
@@ -83,6 +87,28 @@ final class ImportedDocumentIntegrityTest extends TestCase
 
         // The finding names identifiers and digests, never the storage key.
         $this->assertStringNotContainsString($record->path, json_encode($run->findings, JSON_THROW_ON_ERROR));
+    }
+
+    public function test_a_run_that_leaves_out_imported_documents_is_not_recorded_over_one_that_read_them(): void
+    {
+        $record = $this->import('CORRUPTED');
+        $bytes = (string) Storage::disk('documents')->get($record->path);
+        $bytes[12] = $bytes[12] === 'x' ? 'y' : 'x';
+        Storage::disk('documents')->put($record->path, $bytes);
+
+        $this->artisan('esign:artifacts:verify')->assertFailed();
+        $failed = ArtifactVerificationRun::lastCompleted();
+
+        // The restore drill re-reads imported documents through its inventory and asks the
+        // verifier for published artifacts only. That run passes, but it did not look at the
+        // corrupted document, so it must not become the verdict the readiness probe reads.
+        $partial = app(ArtifactIntegrityVerifier::class)->verify(storedDocuments: false);
+
+        $this->assertTrue($partial->passed);
+        $this->assertSame(0, $partial->artifacts_checked);
+        $this->assertSame(1, ArtifactVerificationRun::query()->count());
+        $this->assertTrue($failed->is(ArtifactVerificationRun::lastCompleted()));
+        $this->assertSame(HealthStatus::Fail, (new ArtifactIntegrityProbe)->check()->status);
     }
 
     public function test_a_missing_imported_document_is_reported_and_fails_the_run(): void

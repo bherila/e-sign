@@ -453,7 +453,10 @@ php artisan esign:artifacts:verify
 Streams every published artifact back through the storage adapter, recomputes its SHA-256,
 compares it to the row, and re-runs `ArtifactValidator` on the executed PDFs. Exit status is
 non-zero the moment anything does not match. `routes/console.php` runs it weekly (Sunday
-03:10) and each run is recorded in `artifact_verification_runs`.
+03:10) and each run is recorded in `artifact_verification_runs`. `esign:restore:verify` asks the
+same verifier for published artifacts only, because its inventory re-reads imported contract
+documents as a class of their own; that narrower run is reported but not recorded, so the
+`artifact_integrity` probe never reads it as a verdict on documents it did not read.
 
 The digest is always recomputed and never taken from an ETag: an ETag is a transfer checksum
 whose algorithm depends on how the object was uploaded, which `docs/HANDOFF.md` section 12

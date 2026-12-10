@@ -134,7 +134,10 @@ final readonly class ArtifactIntegrityVerifier
      *                                  `artifacts` carry no seal and are skipped.
      * @param  bool  $storedDocuments  Also check the documents {@see VerifiableDocuments} lists.
      *                                 Off only for a caller that already re-reads them another
-     *                                 way (the restore drill's retained-object inventory).
+     *                                 way (the restore drill's retained-object inventory). A run
+     *                                 without them is returned but not recorded: the readiness
+     *                                 probe reads the last recorded run as the verdict on every
+     *                                 stored document, and this one did not read them all.
      */
     public function verify(
         ?string $workspacePublicId = null,
@@ -143,12 +146,16 @@ final readonly class ArtifactIntegrityVerifier
         ?string $sealKeyId = null,
         bool $storedDocuments = true,
     ): ArtifactVerificationRun {
-        $run = ArtifactVerificationRun::create([
+        $run = new ArtifactVerificationRun([
             'workspace_public_id' => $workspacePublicId,
             'published_since' => $since,
             'seal_key_id' => $sealKeyId,
             'started_at' => CarbonImmutable::now(),
         ]);
+
+        if ($storedDocuments) {
+            $run->save();
+        }
 
         $checked = 0;
         $mismatches = 0;
@@ -218,9 +225,12 @@ final readonly class ArtifactIntegrityVerifier
             'unresolvable_keys' => $unresolvable,
             'passed' => $mismatches + $missing + $invalid + $unresolvable === 0,
             'findings' => $findings === [] ? null : $findings,
-        ])->save();
+        ]);
 
-        $run->refresh();
+        if ($storedDocuments) {
+            $run->save();
+            $run->refresh();
+        }
         $run->exemptions = $exemptions;
         $run->softDeletedChecked = $softDeleted;
 
