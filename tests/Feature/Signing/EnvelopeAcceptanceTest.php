@@ -145,21 +145,30 @@ class EnvelopeAcceptanceTest extends TestCase
         // is why AttestationDigest re-minimizes it rather than hashing it as given.
         $attestation = RecipientAttestation::query()->findOrFail($written->getKey());
 
-        $recomputed = AttestationDigest::compute(
+        // A new acceptance is written under v2, which binds digests of the session reference
+        // and of the minimized client evidence rather than the values themselves.
+        $this->assertSame(AttestationDigest::ENCODING_V2, $attestation->encoding);
+        $this->assertSame(
+            AttestationDigest::clientEvidenceSha256($attestation->client_evidence),
+            $attestation->client_evidence_sha256,
+        );
+
+        $recomputed = AttestationDigest::computeV2(
             $envelope->refresh()->public_id,
             $attestation->recipient->public_id,
             $attestation->document_sha256,
             $attestation->field_schema_sha256,
             $attestation->material_values_sha256,
             $attestation->consent_policy_version,
-            $attestation->session_ref,
+            hash('sha256', $attestation->session_ref),
             $attestation->accepted_at->utc()->format(AttestationDigest::TIME_FORMAT),
             $attestation->verification_method,
-            $attestation->client_evidence,
+            $attestation->client_evidence_sha256,
             $attestation->prev_attestation_sha256,
         );
 
         $this->assertSame($attestation->attestation_sha256, $recomputed);
+        $this->assertTrue(AttestationDigest::verifies($attestation));
     }
 
     public function test_attestations_refuse_updates_and_deletes(): void

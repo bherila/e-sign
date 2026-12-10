@@ -27,6 +27,8 @@ final class SyntheticMailContext
 
     public const DOWNLOAD_URL = 'https://esign.example.test/agreements/01JQZX9K7M4N2P5R8T3V6W1Y0B/download';
 
+    public const CONSOLE_URL = 'https://esign.example.test/workspaces/01JQZX9K7M4N2P5R8T3V6W1Y0C/agreements/01JQZX9K7M4N2P5R8T3V6W1Y0B';
+
     public static function for(MailKind $kind): MailContext
     {
         return match ($kind) {
@@ -76,6 +78,15 @@ final class SyntheticMailContext
                 // Synthetic and fixed, so the rendering assertions are deterministic. A real
                 // code is six digits from random_int and never appears in a fixture.
                 otpCode: '135790',
+            ),
+
+            MailKind::SendRequest => new MailContext(
+                recipientName: 'Blake Sender',
+                senderName: 'Example Holdings',
+                agreementTitle: 'Mutual Nondisclosure Agreement',
+                actionUrl: self::CONSOLE_URL,
+                expiresAt: CarbonImmutable::parse('2026-10-08T12:00:00Z'),
+                actorName: 'Blake Sender\'s agent (Example Client)',
             ),
 
             MailKind::AdminFailure => new MailContext(

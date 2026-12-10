@@ -146,7 +146,11 @@ When this document was first written it was deliberately out of scope, on the gr
 artifacts were committed, synthetic and small, so a DSS pass could be added later **against
 exactly these bytes** without resealing anything. That is what happened, literally: the
 `pades-profile` CI job runs `scripts/validate-pades-profile.sh`, which reads the committed
-bytes in `tests/Fixtures/validation/` and never reseals.
+bytes in `tests/Fixtures/validation/` and never reseals. It now also reads a candidate set
+sealed by the change under test: CI's `seal-candidates` job seals once and publishes the bytes
+with a SHA-256 manifest, and the `validation` (pyHanko) and `pades-profile` (DSS) jobs each
+verify every digest and then validate those same bytes. A green DSS result is therefore a
+statement about what the candidate sealer emits, not only about what was committed earlier.
 
 **DSS 6.5 reports `PAdES_BASELINE_B` for the B-B artifacts and `PAdES_BASELINE_T` for the B-T
 artifacts.** The level claim in section 2 is now backed by a profile verdict and not only by
@@ -378,11 +382,18 @@ scripts/validate-seal.sh --regenerate
 
 # Ask DSS what profile the committed artifacts actually reach (needs a JDK 17+ and Maven)
 scripts/validate-pades-profile.sh
+
+# What CI does: seal one candidate set, verify its digests, hand the same bytes to both
+scripts/seal-candidates.sh generate /tmp/seal-candidates
+scripts/seal-candidates.sh verify /tmp/seal-candidates
+scripts/validate-seal.sh --dir /tmp/seal-candidates
+scripts/validate-pades-profile.sh --dir /tmp/seal-candidates --out /tmp/dss-candidates
 ```
 
-The `validation` CI job runs `scripts/validate-seal.sh --regenerate` (and the `pades-profile` job
-runs `scripts/validate-pades-profile.sh`) on every change under the backend or docker
-filters. When no timestamp authority answers, the B-T rows stay in the manifest and the script
+On every change under the backend or docker filters, the `seal-candidates` CI job runs
+`scripts/seal-candidates.sh generate`, and the `validation` and `pades-profile` jobs download
+that one artifact set, run `scripts/seal-candidates.sh verify` against the digest the producing
+job published, and validate it (`pades-profile` also re-checks the committed specimens). When no timestamp authority answers, the B-T rows stay in the manifest and the script
 reports them as `SKIPPED`, counts them in its own tally (`Checked N; M skipped`), and emits a
 `::warning::` plus a job-summary note. Listing them either way is the point: an artifact simply
 absent from the manifest would drop out of the tally silently, which is exactly how a run with

@@ -102,24 +102,30 @@ class MembershipRemovalTest extends TestCase
         // executed instrument or its evidence declares its workspace foreign key exactly
         // like this. If this assertion ever fails, a schema change has made it possible to
         // delete signed agreements by deleting a workspace row.
+        //
+        // On MySQL and MariaDB the CREATE implicitly commits RefreshDatabase's transaction;
+        // RefreshDatabase sees that at teardown and migrates afresh before the next test.
+        // Dropping in `finally` keeps the probe from outliving a failed assertion.
         Schema::create('restrict_rule_probe', function (Blueprint $table): void {
             $table->id();
             $table->foreignId('workspace_id')->constrained('workspaces')->restrictOnDelete();
         });
 
-        DB::table('restrict_rule_probe')->insert(['workspace_id' => $workspace->getKey()]);
-
         try {
-            $workspace->forceDelete();
-            $this->fail('A hard delete of a workspace referenced by evidence must be refused by the database.');
-        } catch (QueryException) {
-            // Expected: RESTRICT.
+            DB::table('restrict_rule_probe')->insert(['workspace_id' => $workspace->getKey()]);
+
+            try {
+                $workspace->forceDelete();
+                $this->fail('A hard delete of a workspace referenced by evidence must be refused by the database.');
+            } catch (QueryException) {
+                // Expected: RESTRICT.
+            }
+
+            $this->assertDatabaseCount('restrict_rule_probe', 1);
+            $this->assertDatabaseHas('workspaces', ['id' => $workspace->getKey()]);
+        } finally {
+            Schema::dropIfExists('restrict_rule_probe');
         }
-
-        $this->assertDatabaseCount('restrict_rule_probe', 1);
-        $this->assertDatabaseHas('workspaces', ['id' => $workspace->getKey()]);
-
-        Schema::drop('restrict_rule_probe');
     }
 
     public function test_a_workspace_with_memberships_cannot_be_hard_deleted(): void
@@ -185,7 +191,9 @@ class MembershipRemovalTest extends TestCase
     {
         // The structural reason the no-cascade rule holds: there is nothing downstream of a
         // membership to cascade into. A future "who did this" column stores user_id.
-        foreach (Schema::getTables() as $table) {
+        // Only this connection's schema: on MySQL and MariaDB the default lists the tables of
+        // every database the account can see, parallel test databases included.
+        foreach (Schema::getTables(Schema::getCurrentSchemaName()) as $table) {
             $name = $table['name'];
 
             foreach (Schema::getForeignKeys($name) as $foreignKey) {

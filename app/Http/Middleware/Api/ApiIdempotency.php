@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace App\Http\Middleware\Api;
 
-use App\Domain\Identity\Credentials\ServiceCredential;
+use App\Domain\Identity\Credentials\CurrentPrincipal;
 use App\Domain\Integration\Native\ApiException;
 use App\Domain\Integration\Native\ErrorCode;
+use App\Domain\Integration\Native\IdempotencyOwner;
 use App\Domain\Integration\Native\IdempotencyStore;
 use App\Domain\Integration\Native\Models\IdempotencyKey;
-use App\Http\Middleware\AuthenticateServiceCredential;
+use App\Domain\Integration\Observability\IdempotencyOutcome;
+use App\Domain\Integration\Observability\RequestCorrelation;
 use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -28,27 +30,59 @@ use Throwable;
  * break the first call every integrator writes; making it advisory and ignoring it would be
  * worse, because a client that sends one is entitled to assume it means something.
  *
- * Runs *inside* the credential middleware, because a key is scoped to the credential that
- * presented it: see {@see IdempotencyKey} for why not
- * to the workspace. It runs *inside* {@see ApiErrorBoundary} too, so a refusal raised here
+ * Runs *inside* the authentication middleware, because a key is scoped to the caller that
+ * presented it — a service credential, or an agent's OAuth grant ({@see IdempotencyOwner}):
+ * see {@see IdempotencyKey} for why not to the workspace. It runs *inside* {@see ApiErrorBoundary} too, so a refusal raised here
  * gets the same error envelope as everything else.
+ *
+ * It also runs *inside* every authorization check on the route — `require-scope`, and
+ * {@see RequireScopeForField} for a scope the body calls for — and so is listed in
+ * routes/api.php after them, on each group with a mutating route, never on the outer group. A
+ * replay answers the call being made now, and an agent's key outlives its person's role and the
+ * scopes of the token that first used it, which is what lets a retry replay across a refresh. A
+ * caller that may no longer make the call gets the refusal, never the stored response (which may
+ * hold a webhook secret). A route must therefore not decide authorization in its controller.
  *
  * Only 2xx responses are recorded. {@see IdempotencyStore} explains why replaying a failure
  * would be worse than re-running it.
+ *
+ * What it did with each write is reported for the log lines ({@see IdempotencyOutcome}): on the
+ * request's attributes under {@see self::OUTCOME_ATTRIBUTE}, for that request's own line, and on
+ * {@see RequestCorrelation}, for the line of the MCP tool call that made it. Never the key.
  */
 class ApiIdempotency
 {
     /** The methods a key is honoured on. A GET is already idempotent by definition. */
     public const METHODS = ['POST', 'PATCH', 'PUT', 'DELETE'];
 
-    public function __construct(private readonly IdempotencyStore $store) {}
+    /** The request attribute holding this request's {@see IdempotencyOutcome}. */
+    public const OUTCOME_ATTRIBUTE = 'idempotency_outcome';
+
+    public function __construct(
+        private readonly IdempotencyStore $store,
+        private readonly CurrentPrincipal $principal,
+        private readonly RequestCorrelation $correlation,
+    ) {}
 
     public function handle(Request $request, Closure $next): Response
     {
-        $key = $this->key($request);
-        $credential = $request->attributes->get(AuthenticateServiceCredential::CREDENTIAL_ATTRIBUTE);
+        if (! in_array($request->getMethod(), self::METHODS, true)) {
+            return $next($request);
+        }
 
-        if ($key === null || ! $credential instanceof ServiceCredential) {
+        try {
+            $key = $this->key($request);
+        } catch (ApiException $exception) {
+            $this->record($request, IdempotencyOutcome::Refused);
+
+            throw $exception;
+        }
+
+        $owner = $this->owner();
+
+        if ($key === null || $owner === null) {
+            $this->record($request, IdempotencyOutcome::None);
+
             return $next($request);
         }
 
@@ -62,9 +96,17 @@ class ApiIdempotency
             (string) $request->getQueryString(),
         );
 
-        $replay = $this->store->claim($credential, $key, $hash);
+        try {
+            $replay = $this->store->claim($owner, $key, $hash);
+        } catch (ApiException $exception) {
+            $this->record($request, IdempotencyOutcome::Refused);
+
+            throw $exception;
+        }
 
         if ($replay !== null) {
+            $this->record($request, IdempotencyOutcome::Replayed);
+
             return response($replay->body, $replay->status, [
                 'Content-Type' => 'application/json',
                 // So a client can tell a replay from a fresh result without diffing bodies.
@@ -72,18 +114,20 @@ class ApiIdempotency
             ]);
         }
 
+        $this->record($request, IdempotencyOutcome::First);
+
         try {
             $response = $next($request);
         } catch (Throwable $exception) {
             // The request produced no response at all. Release the claim so the client's
             // retry is a real attempt rather than a permanent 409.
-            $this->store->release($credential, $key);
+            $this->store->release($owner, $key);
 
             throw $exception;
         }
 
         $this->store->complete(
-            $credential,
+            $owner,
             $key,
             $response->getStatusCode(),
             (string) $response->getContent(),
@@ -92,15 +136,30 @@ class ApiIdempotency
         return $response;
     }
 
+    private function record(Request $request, IdempotencyOutcome $outcome): void
+    {
+        $request->attributes->set(self::OUTCOME_ATTRIBUTE, $outcome);
+        $this->correlation->recordIdempotency($outcome);
+    }
+
+    private function owner(): ?IdempotencyOwner
+    {
+        $grant = $this->principal->agentGrant();
+
+        if ($grant !== null) {
+            return IdempotencyOwner::agent($grant);
+        }
+
+        $credential = $this->principal->credential();
+
+        return $credential === null ? null : IdempotencyOwner::credential($credential);
+    }
+
     /**
      * @throws ApiException When the header is present but not usable as a key.
      */
     private function key(Request $request): ?string
     {
-        if (! in_array($request->getMethod(), self::METHODS, true)) {
-            return null;
-        }
-
         $key = trim((string) $request->header(IdempotencyStore::HEADER, ''));
 
         if ($key === '') {

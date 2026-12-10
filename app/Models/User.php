@@ -11,6 +11,8 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Carbon;
+use Laravel\Passport\Contracts\OAuthenticatable;
+use Laravel\Passport\HasApiTokens;
 
 /**
  * A person who can sign in to the administrative surface.
@@ -23,10 +25,16 @@ use Illuminate\Support\Carbon;
  * nothing may look a user up by it in order to decide who they are — see
  * `IdentityBinding::forIssuerSubject()`, which is the only supported identity lookup.
  *
+ * `HasApiTokens` is here for the agent authorization server (issue #242): a person can connect
+ * an agent to one of their workspaces, and the OAuth tokens it holds are this person's. Whether
+ * such a token may be used is never this model's call — see
+ * App\Http\Middleware\AuthenticateApiCaller and App\Domain\Identity\OAuth\AgentScopeCeiling.
+ *
  * @property Carbon|null $disabled_at
  */
-class User extends Authenticatable
+class User extends Authenticatable implements OAuthenticatable
 {
+    use HasApiTokens;
     use HasFactory;
     use Notifiable;
 

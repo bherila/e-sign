@@ -64,6 +64,12 @@ secret_key=$(awk -F': *' '/Secret key/{print $2}' <<<"$keys" | tr -d '[:space:]'
 garage bucket allow --read --write --owner esign-e2e --key esign-e2e >/dev/null
 [ -n "$access_key" ] && [ -n "$secret_key" ] || { echo "Garage issued no key"; exit 1; }
 
+# The OAuth server's token signing pair, generated per run and handed over as a deployment does:
+# one line each in the env file, newlines written as \n (docs/operations/agent-oauth.md).
+one_line() { awk '{printf "%s\\n", $0}'; }
+oauth_private=$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null)
+oauth_public=$(printf '%s\n' "$oauth_private" | openssl pkey -pubout)
+
 cat > e2e.env <<ENV
 APP_NAME="BWH eSign E2E"
 APP_ENV=production
@@ -99,6 +105,8 @@ ESIGN_SEAL_PRIVATE_KEY_PATH=/keys/seal.test.pkey
 ESIGN_SEAL_CHAIN_PATH=/keys/root.test.crt
 ESIGN_FINALIZATION_RESUME_AFTER_MINUTES=1
 ESIGN_SEAL_READINESS=attested
+PASSPORT_PRIVATE_KEY="$(printf '%s\n' "$oauth_private" | one_line)"
+PASSPORT_PUBLIC_KEY="$(printf '%s\n' "$oauth_public" | one_line)"
 ENV
 
 # --- 2. Release, roles ------------------------------------------------------------------------

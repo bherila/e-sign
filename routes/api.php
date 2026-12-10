@@ -8,13 +8,23 @@ use App\Http\Controllers\Api\V1\EnvelopeArtifactController;
 use App\Http\Controllers\Api\V1\EnvelopeController;
 use App\Http\Controllers\Api\V1\EnvelopeEventController;
 use App\Http\Controllers\Api\V1\EnvelopeValueController;
+use App\Http\Controllers\Api\V1\McpController;
 use App\Http\Controllers\Api\V1\MeController;
 use App\Http\Controllers\Api\V1\OpenApiController;
+use App\Http\Controllers\Api\V1\SignedDownloadController;
 use App\Http\Controllers\Api\V1\TemplateController;
 use App\Http\Controllers\Api\V1\UnknownEndpointController;
 use App\Http\Controllers\Api\V1\WebhookEndpointController;
 use App\Http\Middleware\Api\ApiErrorBoundary;
 use App\Http\Middleware\Api\ApiIdempotency;
+use App\Http\Middleware\Api\AssignRequestId;
+use App\Http\Middleware\Api\EnsureAgentMaySend;
+use App\Http\Middleware\Api\EnsureMcpEnabled;
+use App\Http\Middleware\Api\EnsureWorkspaceMcpEnabled;
+use App\Http\Middleware\Api\LogAgentRequest;
+use App\Http\Middleware\Api\RequireScopeForField;
+use Bherila\McpLaravelBridge\Http\McpHttpSecurityMiddleware;
+use BWH\Auth\Http\Middleware\ExpectOAuthResource;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -44,10 +54,14 @@ use Illuminate\Support\Facades\Route;
 | Read docs/api/native-v1.md for the contract this file implements. Four things
 | about it are decided here, in the route definitions, rather than anywhere else:
 |
-| 1. **Who the caller is.** `service-credential` authenticates a service
+| 1. **Who the caller is.** `api-caller` authenticates either a service
 |    principal from its API key, in either the raw or the Bearer syntax
-|    (docs/operations/service-credentials.md). There is no session, no user, and
-|    no membership on this surface.
+|    (docs/operations/service-credentials.md), or an agent holding a person's
+|    OAuth access token for one workspace (issue #242, docs/api/native-v1.md
+|    "Authentication"). `ExpectOAuthResource:rest` before it names this
+|    surface's audience, so a token issued for the MCP endpoint is refused here.
+|    There is no session on this surface; an OAuth caller's person and their
+|    membership are re-read on every request.
 |
 | 2. **What it may do.** `require-scope` names the scope beside the route that
 |    needs it, so an endpoint's authority is readable here instead of inside a
@@ -55,21 +69,31 @@ use Illuminate\Support\Facades\Route;
 |    grant `envelopes:read`, and a route that reads and writes names both.
 |
 | 3. **Which tenant it sees.** Nowhere in this file is there a workspace
-|    parameter, and no request body carries one. The credential's workspace is
-|    the tenant for every lookup, and every lookup is constrained by it *before*
+|    parameter, and no request body carries one. The credential's workspace (for
+|    an OAuth token, the one its person chose when they consented) is the tenant
+|    for every lookup, and every lookup is constrained by it *before*
 |    the identifier from the URL is used (docs/HANDOFF.md section 10). That is
 |    why another tenant's id is a 404 here and never a 403.
 |
 | 4. **What a failure looks like.** `ApiErrorBoundary` is the outermost
-|    middleware, so every error — including the 401 and 403 raised by the shared
+|    middleware but for `AssignRequestId` (the request id, and `X-Request-Id` on
+|    the way out) and `LogAgentRequest` (one line per OAuth caller's request,
+|    outside the boundary so it logs the status the caller got), so every error — including the 401 and 403 raised by the shared
 |    credential middleware — leaves as `{"error": {"code", "message", "details"}}`
 |    with a stable machine code. It is a middleware rather than a change to
 |    bootstrap/app.php's handler because the facade owes different error bodies
 |    on its own routes and must not inherit these.
 |
-| `ApiIdempotency` sits just inside authentication, because an `Idempotency-Key`
-| is scoped to the credential that presented it. It is honoured on every mutating
-| method and ignored on GET, which is already idempotent.
+| `ApiIdempotency` sits inside authentication, because an `Idempotency-Key` is
+| scoped to the caller that presented it, and inside every scope check the route
+| names, because a replay hands back what the first call returned (a webhook
+| secret, say) and must only reach a caller that may make the call *now*: a key's
+| owner outlives a role change or a narrower grant. So it is listed after
+| `require-scope` on each group with a mutating route, and after any check of a
+| scope the body calls for (`RequireScopeForField`), never on the outer group.
+| tests/Feature/Integration/Native/IdempotencyReplayAuthorizationTest.php fails a
+| mutating route without it or with an authorization check after it. It is
+| honoured on every mutating method and ignored on GET, which is already idempotent.
 |
 | Identifiers in URLs are public ULIDs. Constraining them keeps a malformed id a
 | 404 at the router instead of a database query, and keeps autoincrement ids off
@@ -77,9 +101,63 @@ use Illuminate\Support\Facades\Route;
 |
 */
 
+/*
+|--------------------------------------------------------------------------
+| The MCP endpoint (issue #240, docs/api/mcp-v1.md)
+|--------------------------------------------------------------------------
+|
+| An MCP server over the routes below: every tool is one of their GET operations, run
+| in-process with the caller's own credential: a service credential, or a person's OAuth token
+| (issue #242) bound to this endpoint's own audience. Declared before the native API's group so
+| that its own order of middleware holds rather than that group's:
+|
+|   AssignRequestId            the request id on every line it logs and in `X-Request-Id`,
+|                              first so every answer carries it; a tool's in-process REST
+|                              request keeps it. Also a global middleware (bootstrap/app.php),
+|                              for answers given before any route runs (413, 405)
+|   EnsureMcpEnabled           the kill switch, first, so a switched-off endpoint is a 404 like
+|                              any address that does not exist
+|   McpHttpSecurityMiddleware  the bridge's HTTP edge: exact Host, allow-listed browser Origin,
+|                              bounded body, no JSON-RPC batch, private no-store on every
+|                              response including the refusals after it. Outside the error
+|                              boundary so its JSON-RPC refusal keeps its shape
+|   ApiErrorBoundary           so a 401 or 403 below reads like the native API's
+|   ExpectOAuthResource:mcp    this endpoint's OAuth audience: a token for the REST API is
+|                              refused here, and a 401 names this endpoint's resource metadata
+|   api-caller                 the same middleware, and so the same failure throttling, as REST
+|   EnsureWorkspaceMcpEnabled  the workspace's own switch ("MCP access", issue #243): off, its
+|                              callers get the same 404 as a switched-off endpoint
+|   require-scope:mcp:use      admission to the endpoint; each tool also needs its own scope
+|
+| GET and DELETE reach the SDK, which answers 405: the server keeps no session, so there is no
+| stream to open and none to close. OPTIONS is the browser preflight and is answered by the
+| edge alone.
+|
+*/
+
+Route::prefix('v1')
+    ->name('api.v1.mcp')
+    ->group(function (): void {
+        Route::match(['GET', 'POST', 'DELETE'], '/mcp', McpController::class)
+            ->middleware([
+                AssignRequestId::class,
+                EnsureMcpEnabled::class,
+                McpHttpSecurityMiddleware::class,
+                ApiErrorBoundary::class,
+                ExpectOAuthResource::class.':mcp',
+                'api-caller',
+                EnsureWorkspaceMcpEnabled::class,
+                'require-scope:mcp:use',
+            ]);
+
+        Route::options('/mcp', McpController::class)
+            ->middleware([EnsureMcpEnabled::class, McpHttpSecurityMiddleware::class])
+            ->name('.preflight');
+    });
+
 Route::prefix('v1')
     ->name('api.v1.')
-    ->middleware([ApiErrorBoundary::class])
+    ->middleware([AssignRequestId::class, LogAgentRequest::class, ApiErrorBoundary::class])
     ->group(function (): void {
 
         /*
@@ -107,7 +185,25 @@ Route::prefix('v1')
             // A contract with App\Domain\Contracts\Import\ImportedDocuments::CONTENT_ROUTE.
             ->name('contracts.import.uploads.content');
 
-        Route::middleware(['service-credential', ApiIdempotency::class])->group(function (): void {
+        /*
+         * The bytes behind a link `GET /envelopes/{envelope}/download-links` issued. Outside the
+         * authenticated group for the same reason as the upload PUT above: the link is the
+         * capability, signed, expiring after fifteen minutes, and naming one file of one envelope
+         * (App\Domain\Integration\Native\EnvelopeDownloadLinks). The bytes still stream through
+         * this application and nothing is presigned (docs/BLOB_STORAGE.md rule 1).
+         */
+        Route::get('/downloads/{envelope}/{artifact}', SignedDownloadController::class)
+            ->middleware('signed')
+            ->whereUlid('envelope')
+            ->where('artifact', '[A-Za-z0-9._-]{1,128}')
+            // A contract with App\Domain\Integration\Native\EnvelopeDownloadLinks::ROUTE.
+            ->name('downloads.show');
+
+        // EnsureAgentMaySend: a person's agent whose agent permissions do not let it send is
+        // refused send, cancel and resend with `403 agent_send_disabled` (issue #249). Like every
+        // authorization check it runs before ApiIdempotency (listed last on each mutating group),
+        // so a refusal is never stored or replayed.
+        Route::middleware([ExpectOAuthResource::class.':rest', 'api-caller', EnsureAgentMaySend::class])->group(function (): void {
 
             // No scope. Every credential may ask what it is; requiring a resource scope to
             // answer "which workspace is this" would leave a webhooks-only credential unable
@@ -143,6 +239,12 @@ Route::prefix('v1')
                     Route::get('/{envelope}/artifacts', [EnvelopeArtifactController::class, 'index'])
                         ->name('artifacts.index');
 
+                    // Short-lived signed links to the same files, for a caller that must hand a
+                    // download to someone without this credential (an agent, through the MCP
+                    // endpoint). Issued to the credential that could fetch the bytes itself.
+                    Route::get('/{envelope}/download-links', [EnvelopeArtifactController::class, 'links'])
+                        ->name('download-links');
+
                     // The whole evidence export as one archive, under `envelopes:read` like
                     // any other read of the agreement: it contains nothing a caller holding
                     // that scope cannot already fetch file by file, only assembled with the
@@ -159,10 +261,25 @@ Route::prefix('v1')
                 });
 
                 Route::middleware('require-scope:envelopes:write')->group(function (): void {
-                    Route::post('/', [EnvelopeController::class, 'store'])->name('store');
-                    Route::patch('/{envelope}', [EnvelopeController::class, 'update'])->name('update');
-                    Route::post('/{envelope}/send', [EnvelopeController::class, 'send'])->name('send');
-                    Route::post('/{envelope}/cancel', [EnvelopeController::class, 'cancel'])->name('cancel');
+                    // Sending against a contract writes to its history, so a body that names
+                    // one needs `contracts:write` too: checked here, before the replay, rather
+                    // than in the controller, which a replayed response never reaches.
+                    Route::middleware([RequireScopeForField::class.':contract,contracts:write', ApiIdempotency::class])
+                        ->group(function (): void {
+                            Route::post('/', [EnvelopeController::class, 'store'])->name('store');
+                            Route::patch('/{envelope}', [EnvelopeController::class, 'update'])->name('update');
+                        });
+
+                    Route::middleware(ApiIdempotency::class)->group(function (): void {
+                        Route::post('/{envelope}/send', [EnvelopeController::class, 'send'])->name('send');
+                        Route::post('/{envelope}/cancel', [EnvelopeController::class, 'cancel'])->name('cancel');
+                        // The sender's "Resend invitation" (InvitationResender), for one recipient, with
+                        // its rules: only the recipient being waited on, and not again inside the
+                        // cooldown since their last invitation or reminder.
+                        Route::post('/{envelope}/recipients/{recipient}/resend', [EnvelopeController::class, 'resendInvitation'])
+                            ->whereUlid('recipient')
+                            ->name('recipients.resend');
+                    });
                 });
             });
 
@@ -185,7 +302,7 @@ Route::prefix('v1')
                             ->name('instruments.document');
                     });
 
-                    Route::middleware('require-scope:contracts:write')->group(function (): void {
+                    Route::middleware(['require-scope:contracts:write', ApiIdempotency::class])->group(function (): void {
                         // Import: one document, a manifest of uploaded ones, and upload-first.
                         Route::post('/import', [ContractImportController::class, 'store'])->name('import');
                         Route::post('/import/manifests', [ContractImportController::class, 'manifest'])->name('import.manifests');
@@ -206,7 +323,7 @@ Route::prefix('v1')
              * an integration that reads agreements has no business redirecting a workspace's
              * event stream.
              */
-            Route::middleware('require-scope:webhooks:manage')
+            Route::middleware(['require-scope:webhooks:manage', ApiIdempotency::class])
                 ->prefix('webhooks/endpoints')
                 ->name('webhooks.endpoints.')
                 ->whereUlid('endpoint')

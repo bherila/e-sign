@@ -36,10 +36,24 @@ interface ErrorBody {
   errors?: unknown;
 }
 
+/**
+ * Save values, quoting the review the page is displaying.
+ *
+ * `clear` lists fields the signer emptied. The server removes their saved values, under the
+ * same rules as writing one, and refuses it for a required field (`field_required`); the
+ * response's `field_ids` acknowledges cleared fields alongside written ones.
+ *
+ * The server compares `reviewed` with the agreement as it now stands before writing anything.
+ * If the terms have changed since the page loaded, the save is refused with the reason
+ * `stale_review` (see `isStaleReview`) and no review comes back: the page has to reload and
+ * show the current terms rather than adopt a review of terms it never displayed.
+ */
 export async function saveValues(
   url: string,
   csrfToken: string,
-  values: Record<string, FieldValue>,
+  values: Record<string, Exclude<FieldValue, null>>,
+  reviewed: ReviewedState,
+  clear: readonly string[] = [],
 ): Promise<SaveValuesResponse> {
   let response: Response;
 
@@ -53,7 +67,14 @@ export async function saveValues(
         "X-CSRF-TOKEN": csrfToken,
         "X-Requested-With": "XMLHttpRequest",
       },
-      body: JSON.stringify({ values }),
+      body: JSON.stringify({
+        values,
+        // Only when there is something to clear, so a save that empties nothing sends what
+        // it always has.
+        ...(clear.length > 0 ? { clear } : {}),
+        reviewed_material_sha256: reviewed.material_values_sha256,
+        reviewed_envelope_version: reviewed.envelope_version,
+      }),
     });
   } catch {
     // A network failure is not a server refusal, and telling the signer their value was
@@ -85,6 +106,11 @@ export async function saveValues(
   }
 
   return body;
+}
+
+/** The agreement changed since the page loaded; reload and review it again. */
+export function isStaleReview(error: unknown): boolean {
+  return error instanceof SigningApiError && error.reason === "stale_review";
 }
 
 function reasonFrom(body: unknown): string | null {

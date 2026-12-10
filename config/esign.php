@@ -27,13 +27,13 @@ return [
     'health' => [
         // Queue lag thresholds, in seconds, based on the oldest pending job's
         // available_at timestamp.
-        'queue_warn_seconds' => (int) env('ESIGN_HEALTH_QUEUE_WARN_SECONDS', 120),
-        'queue_fail_seconds' => (int) env('ESIGN_HEALTH_QUEUE_FAIL_SECONDS', 600),
+        'queue_warn_seconds' => 120,
+        'queue_fail_seconds' => 600,
 
         // Scheduler heartbeat thresholds, in seconds, based on a cache key a
         // scheduled task refreshes every minute (see routes/console.php).
-        'scheduler_warn_seconds' => (int) env('ESIGN_HEALTH_SCHEDULER_WARN_SECONDS', 180),
-        'scheduler_fail_seconds' => (int) env('ESIGN_HEALTH_SCHEDULER_FAIL_SECONDS', 600),
+        'scheduler_warn_seconds' => 180,
+        'scheduler_fail_seconds' => 600,
 
         // Signing certificate expiry threshold, in days, for the signing-material probe.
         'cert_warn_days' => (int) env('ESIGN_HEALTH_CERT_WARN_DAYS', 30),
@@ -332,14 +332,46 @@ return [
 
             // Bytes of a receiver's response body retained for diagnosis, after
             // redaction. Never the whole body.
-            'response_excerpt_bytes' => (int) env('ESIGN_WEBHOOK_RESPONSE_EXCERPT_BYTES', 1024),
+            'response_excerpt_bytes' => 1024,
 
-            'user_agent' => env('ESIGN_WEBHOOK_USER_AGENT', 'BWH-eSign-Webhooks/1'),
+            'user_agent' => 'BWH-eSign-Webhooks/1',
 
             // Age of the oldest overdue delivery, in seconds, at which the
             // webhook-backlog health probe warns and then fails.
             'backlog_warn_seconds' => (int) env('ESIGN_WEBHOOK_BACKLOG_WARN_SECONDS', 300),
             'backlog_fail_seconds' => (int) env('ESIGN_WEBHOOK_BACKLOG_FAIL_SECONDS', 1800),
+        ],
+
+        /*
+        | The delivery relay, `esign:delivery:relay`, scheduled every minute in
+        | routes/console.php. The queue jobs dispatched after each commit are
+        | the fast path; the relay reads the durable rows and recovers what a
+        | lost job left behind: events never fanned out, attempts and messages
+        | whose job vanished, retries whose successor was never written, and
+        | envelope events whose mail was never written. docs/delivery/webhooks.md
+        | and docs/delivery/mail.md, "Durability".
+        |
+        | `lease_seconds` is how long a dispatched job is presumed alive before
+        | its row counts as stranded (minimum 60). It is also how long a worker's
+        | claim on an attempt holds, so it must comfortably exceed one attempt:
+        | the webhook timeouts above, or one SMTP/API hand-off. Lowering it
+        | speeds recovery and costs only redundant jobs, which the claims turn
+        | into no-ops.
+        |
+        | `batch` bounds each category per pass, so a large backlog drains over
+        | a few minutes rather than in one long run. `retry_lookback_hours` is
+        | how far back the relay looks for a failed attempt whose successor was
+        | never written; this release writes the two together, so only rows
+        | from an earlier release can be in that state.
+        */
+        'relay' => [
+            'lease_seconds' => (int) env('ESIGN_DELIVERY_RELAY_LEASE_SECONDS', 300),
+            'batch' => (int) env('ESIGN_DELIVERY_RELAY_BATCH', 200),
+            'retry_lookback_hours' => (int) env('ESIGN_DELIVERY_RELAY_RETRY_LOOKBACK_HOURS', 168),
+            // Send attempts after which the relay gives a stranded message up as failed rather
+            // than dispatching it again: a message whose workers keep stopping without an
+            // outcome is otherwise re-sent every lease, forever.
+            'mail_attempt_ceiling' => (int) env('ESIGN_DELIVERY_RELAY_MAIL_ATTEMPT_CEILING', 10),
         ],
     ],
 
@@ -615,6 +647,8 @@ return [
             'pdflatex' => (string) env('ESIGN_DRAFTING_PDFLATEX', '/usr/bin/pdflatex'),
             'env' => (string) env('ESIGN_DRAFTING_ENV', '/usr/bin/env'),
             'prlimit' => (string) env('ESIGN_DRAFTING_PRLIMIT', '/usr/bin/prlimit'),
+            // Landlock confinement (util-linux 2.40+). Required: nothing renders without it.
+            'setpriv' => '/usr/bin/setpriv',
         ],
 
         // PATH inside the sandbox: where pdfTeX finds its helpers (kpsewhich,
@@ -664,6 +698,82 @@ return [
 
     'api' => [
         'auth_failures_per_minute' => (int) env('ESIGN_API_AUTH_FAILURES_PER_MINUTE', 30),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | MCP endpoint (issue #240)
+    |--------------------------------------------------------------------------
+    |
+    | `POST /api/v1/mcp`: an MCP server whose tools are operations of the
+    | native API, called in-process with the caller's own service credential
+    | (docs/api/mcp-v1.md).
+    |
+    | `enabled` is the kill switch. Off, every MCP route answers 404 as if it
+    | did not exist; the REST API is untouched either way. On by default,
+    | because the endpoint is unreachable until an operator issues a
+    | credential holding `mcp:use`, which no credential issued before this
+    | release holds.
+    |
+    | `allowed_origins` lists the browser origins (`https://app.example.test`,
+    | exact, no wildcards) allowed to call the endpoint. Empty refuses every
+    | browser `Origin`, which is right for the desktop and command-line
+    | clients a service credential is for; a request with no `Origin` header
+    | is not a browser and is unaffected. The Host the request names must be
+    | the one in APP_URL in any case.
+    |
+    | The byte limits bound one JSON-RPC message in and one response out.
+    |
+    | `limits` (issue #243) bound `tools/call` per caller: a service
+    | credential's own allowance, or a person's, shared by every OAuth client
+    | they have connected (App\Domain\Integration\Mcp\ToolCallLimits). Every
+    | call counts against `tool_calls_per_minute`; the tools that email people
+    | (send, cancel, resend) also against `send_calls_per_hour`. A call over
+    | either is refused with the REST API's 429 body and Retry-After. 0 turns a
+    | limit off. The REST API is not limited by these.
+    |
+    | `log_channel` is where each tool call's log line goes (tool, outcome,
+    | duration, request id, idempotency outcome, caller kind, workspace, and
+    | opaque references to an OAuth caller's person, connection and token;
+    | never arguments or results); null is the default channel.
+    |
+    | Each workspace can also switch the endpoint off for its own callers
+    | ("MCP access" on its Settings page, App\Domain\Identity\Agents\
+    | McpAccessSetting); `enabled` here is the switch for the whole instance.
+    |
+    */
+
+    'mcp' => [
+        'enabled' => (bool) env('ESIGN_MCP_ENABLED', true),
+        'allowed_origins' => array_values(array_filter(array_map(
+            'trim',
+            explode(',', (string) env('ESIGN_MCP_ALLOWED_ORIGINS', ''))
+        ))),
+        'max_request_bytes' => (int) env('ESIGN_MCP_MAX_REQUEST_BYTES', 262_144),
+        'max_response_bytes' => (int) env('ESIGN_MCP_MAX_RESPONSE_BYTES', 4_194_304),
+        'limits' => [
+            'tool_calls_per_minute' => (int) env('ESIGN_MCP_TOOL_CALLS_PER_MINUTE', 120),
+            'send_calls_per_hour' => (int) env('ESIGN_MCP_SEND_CALLS_PER_HOUR', 30),
+        ],
+        'log_channel' => env('ESIGN_MCP_LOG_CHANNEL'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Agent send requests (issue #252)
+    |--------------------------------------------------------------------------
+    |
+    | An agent that may not send asks to instead, and a person approves or
+    | declines the request in the app (App\Domain\Integration\SendRequests\
+    | SendRequests). `send_request_ttl_hours` is how long a request waits
+    | before it lapses: seven days by default. Reads report a request past its
+    | time as `expired` at once; `esign:agents:settle-send-requests`, run
+    | hourly by the scheduler, records it.
+    |
+    */
+
+    'agents' => [
+        'send_request_ttl_hours' => (int) env('ESIGN_AGENT_SEND_REQUEST_TTL_HOURS', 168),
     ],
 
     /*
@@ -845,6 +955,16 @@ return [
             // Verification attempts accepted from one client address per hour,
             // independent of which challenge they are aimed at.
             'verify_per_ip_per_hour' => (int) env('ESIGN_SIGNING_OTP_VERIFY_PER_IP_PER_HOUR', 30),
+
+            // "Send me a code" on a refused invitation link (re-verifying the
+            // mailbox from a spent link, docs/signing/guest-access.md). Presses
+            // per client address per hour, counted for every token alike; codes
+            // per recipient per hour; and the shortest gap between two codes to
+            // one recipient. Over any of them the page is the same and nothing
+            // is mailed.
+            'reverify_per_ip_per_hour' => (int) env('ESIGN_SIGNING_OTP_REVERIFY_PER_IP_PER_HOUR', 20),
+            'reverify_per_recipient_per_hour' => (int) env('ESIGN_SIGNING_OTP_REVERIFY_PER_RECIPIENT_PER_HOUR', 3),
+            'reverify_cooldown_seconds' => (int) env('ESIGN_SIGNING_OTP_REVERIFY_COOLDOWN_SECONDS', 60),
         ],
 
         // Attempts to exchange an invitation for a session, per client address
@@ -898,6 +1018,12 @@ return [
 
     'finalization' => [
         'resume_after_minutes' => (int) env('ESIGN_FINALIZATION_RESUME_AFTER_MINUTES', 10),
+
+        // Where an evidence export stages its members and builds its ZIP before the response
+        // streams it, both removed afterwards (App\Domain\Evidence\Finalization\ExportStaging).
+        // Unset, the system temporary directory. Set it to a private, local directory with room
+        // for the largest export when /tmp is small or shared.
+        'export_working_directory' => env('ESIGN_EXPORT_WORKING_DIRECTORY') ?: null,
     ],
 
     /*
@@ -1022,7 +1148,7 @@ return [
         // Uploaded workspace logos. PNG and JPEG only: SVG can carry script and
         // most mail clients will not render it. Small on purpose, since every
         // signing page and message carries it.
-        'logo_max_bytes' => (int) env('ESIGN_BRANDING_LOGO_MAX_BYTES', 524_288),
+        'logo_max_bytes' => 524_288,
         'logo_max_width' => 2000,
         'logo_max_height' => 1000,
     ],

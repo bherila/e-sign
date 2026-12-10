@@ -11,6 +11,9 @@ See docs/ARCHITECTURE.md for what this module owns. Keep cross-module calls behi
 - `Events/` — the join between the signing state machine and the two outboxes: the
   `signing_request.*` payload builder, the event sink, the mail fan-out, and the scheduled
   reminder and expiry commands. `docs/delivery/envelope-events.md`.
+- `Relay/` — `esign:delivery:relay`, the every-minute pass that finishes whatever a lost
+  after-commit dispatch left undone in the other two outboxes. `docs/delivery/webhooks.md`
+  and `docs/delivery/mail.md`, "Durability".
 - `Health/` — readiness probes. `docs/operations/health.md`.
 
 ## Mail outbox
@@ -37,7 +40,9 @@ an unconfigured deployment fails closed. `docs/delivery/mail.md` has the whole s
 
 The rule that shapes `Events/`: the webhook row is written **inside** the transition's
 transaction and the mail is scheduled **after** it commits. An event and its state change are
-one atomic fact; a message is not, because mail has no undo.
+one atomic fact; a message is not, because mail has no undo. What is written inside the
+transaction is the *obligation* to write the mail, an `envelope_mail_intents` row, so a lost
+scheduling job is recovered by the relay rather than lost with it.
 
 `SigningUrlMinter` throws when no link can be issued and `DownloadUrlMinter` returns null when
 there is nothing to link to. That asymmetry is deliberate: an invitation without a working

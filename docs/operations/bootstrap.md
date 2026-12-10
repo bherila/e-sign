@@ -66,8 +66,10 @@ OAUTH_PROVIDER=your-provider-key
 OAUTH_PROVIDER_URL=https://identity.example.com
 OAUTH_CLIENT_ID=...
 OAUTH_CLIENT_SECRET=...
-OAUTH_REDIRECT_URI="${APP_URL}/auth/callback"
 ```
+
+The callback is derived from `APP_URL`. Set `OAUTH_REDIRECT_URI` only if the provider has a
+different callback registered.
 
 `OAUTH_PROVIDER` is the issuer key you will pass to `--issuer`. It is stored on every
 identity binding, so changing it later invalidates every existing binding — decide it once.

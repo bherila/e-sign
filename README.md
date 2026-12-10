@@ -117,7 +117,7 @@ restore drill, against a release bundle (its header lists what it needs).
 | `docs/contracts/` | [`README.md`](docs/contracts/README.md): contracts and their instruments — what a contract is, how every completed envelope becomes one, the backfill to run on deploy, the contract-level legal hold, and how retention counts from a contract's end. |
 | `docs/compatibility/` | [`firma-capability-matrix.md`](docs/compatibility/firma-capability-matrix.md): every in-profile Firma route, member and behaviour, its status (supported, intentionally different, unsupported) and the test that proves it. |
 | `docs/ux/` | Design canvases (HTML) for the signing, admin and sender flows. |
-| `docs/api/` | The HTTP surfaces. [`native-v1.md`](docs/api/native-v1.md) documents `/api/v1`: authentication, scopes, idempotency, pagination, errors, and the endpoint table. The OpenAPI 3.1 document is committed at [`resources/api/openapi-v1.json`](resources/api/openapi-v1.json) and served at `GET /api/v1/openapi.json`. [`firma-compat-v1.md`](docs/api/firma-compat-v1.md) documents the compatibility facade at `/functions/v1/signing-request-api`: the raw-key header, the percent coordinate convention, the three status representations, the download URL semantics, every intentional difference, and what is deliberately not impersonated. |
+| `docs/api/` | The HTTP surfaces. [`native-v1.md`](docs/api/native-v1.md) documents `/api/v1`: authentication, scopes, idempotency, pagination, errors, and the endpoint table. The OpenAPI 3.1 document is committed at [`resources/api/openapi-v1.json`](resources/api/openapi-v1.json) and served at `GET /api/v1/openapi.json`. [`firma-compat-v1.md`](docs/api/firma-compat-v1.md) documents the compatibility facade at `/functions/v1/signing-request-api`: the raw-key header, the percent coordinate convention, the three status representations, the download URL semantics, every intentional difference, and what is deliberately not impersonated. [`mcp-v1.md`](docs/api/mcp-v1.md) documents the read-only MCP endpoint at `/api/v1/mcp`: the `mcp:use` scope, connecting a client, the kill switch, and the generated tool catalog. |
 | `docs/operations/` | Operator runbooks. [`bootstrap.md`](docs/operations/bootstrap.md) provisions the first workspace owner; there is no default administrator. [`retention.md`](docs/operations/retention.md) covers deletion policies and legal hold — executed agreements are never deleted automatically until an operator configures a reviewed policy — and [`backups.md`](docs/operations/backups.md) covers the four separate backups and the restore drill. [`provider-identity.md`](docs/operations/provider-identity.md) lists every credential the application accepts and how to turn on (and lock) the identity provider's lifecycle enforcement. |
 | `docs/stage0/` | Stage 0 feasibility findings, including what PAdES level the sealing pipeline actually reaches and how that was verified: [docs/stage0/sealing.md](docs/stage0/sealing.md) (soundness and trust, pyHanko) and [docs/stage0/pades-profile.md](docs/stage0/pades-profile.md) (ETSI profile conformance, European Commission DSS). |
 | `tests/Fixtures/` | Synthetic PDFs, captured API fixtures, synthetic key material, and validation vectors. Never real agreements or real people. |
@@ -139,9 +139,8 @@ invite, sign, seal, download, validate, recover from a worker interruption) befo
   one agreement end to end, kills the worker mid-finalization, and verifies the recovered sealed
   PDF.
 - **cPanel / shared hosting**: prebuilt assets, `public/` as document root, cron-driven bounded
-  queue work with a database lease. `.github/workflows/deploy.yml` calls a commit-pinned shared
-  action for guarded rsync, migrations, cron and health checks, and is off until `DEPLOY_ENABLED`
-  is set. Keys, `.env`, and private storage stay outside the synced tree.
+  queue work with a database lease. Keys, `.env`, and private storage stay outside the synced
+  tree.
   See [docs/operations/cpanel.md](docs/operations/cpanel.md) for the release bundle
   (`scripts/build-release.sh`), install steps, `esign:doctor`, the crontab lines, and the
   shared-account key-isolation limitation. **Proven in CI:** the `cpanel-e2e` job installs the
@@ -149,6 +148,13 @@ invite, sign, seal, download, validate, recover from a worker interruption) befo
   scenario as `compose-e2e` with the bounded worker killed mid-finalization and recovered by cron
   alone, then backs the instance up, destroys it, and restores it in a restore drill
   ([#37](https://github.com/bherila/e-sign/issues/37)).
+
+The repository's own production deploy, `.github/workflows/deploy.yml`, runs the cPanel-profile
+release (prebuilt assets, bounded cron worker) on a dedicated account on a plain Linux host: nginx
+and the account's own PHP-FPM pool, with the host's crontab paused and resumed around each
+release. It calls a commit-pinned shared action for guarded rsync, migrations and health checks,
+and is off until `DEPLOY_ENABLED` is set. See
+[.github/workflows/README.md](.github/workflows/README.md).
 
 ## Secrets
 

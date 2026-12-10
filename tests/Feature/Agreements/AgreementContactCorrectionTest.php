@@ -21,8 +21,10 @@ use App\Domain\Signing\Models\EnvelopeRecipient;
 use App\Domain\Signing\Sessions\InvitationIssuer;
 use App\Domain\Signing\Sessions\Models\RecipientInvitation;
 use App\Domain\Signing\Sessions\OtpChallenges;
+use App\Domain\Signing\Sessions\OtpFlow;
 use App\Domain\Signing\Sessions\OtpPurpose;
 use App\Domain\Signing\Sessions\SigningSessionManager;
+use App\Domain\Signing\Sessions\SigningToken;
 use App\Domain\Signing\Sessions\SigningVerification;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -66,9 +68,10 @@ final class AgreementContactCorrectionTest extends TestCase
         $session = $this->app->make(SigningSessionManager::class)
             ->start($link->invitation, Request::create('/sign'), SigningVerification::Link, $issuer)
             ->session;
-        $code = $this->app->make(OtpChallenges::class)->issue($buyer, $envelope, OtpPurpose::SessionStart, Request::create('/sign'));
+        $flow = new OtpFlow(SigningToken::generate(), $link->invitation->getKey());
+        $code = $this->app->make(OtpChallenges::class)->issue($buyer, $envelope, OtpPurpose::SessionStart, Request::create('/sign'), $flow);
         $code->forceFill(['verified_at' => Carbon::now()])->save();
-        $this->assertTrue($this->app->make(OtpChallenges::class)->hasRecentVerification($buyer, OtpPurpose::SessionStart));
+        $this->assertTrue($this->app->make(OtpChallenges::class)->hasRecentVerification($buyer, OtpPurpose::SessionStart, $flow));
 
         $this->actingAs($this->sender)
             ->patchJson($this->url($envelope, "/recipients/{$buyer->public_id}/contact"), [
@@ -94,7 +97,7 @@ final class AgreementContactCorrectionTest extends TestCase
         $this->assertNotNull($session->fresh()?->ended_at);
         $this->assertSame('contact_corrected', $session->fresh()?->ended_reason);
         $this->assertNotNull($code->fresh()?->burned_at);
-        $this->assertFalse($this->app->make(OtpChallenges::class)->hasRecentVerification($buyer, OtpPurpose::SessionStart));
+        $this->assertFalse($this->app->make(OtpChallenges::class)->hasRecentVerification($buyer, OtpPurpose::SessionStart, $flow));
 
         // A fresh invitation to the new address; the old message keeps its bounce.
         $latest = $this->invitationTo($buyer);

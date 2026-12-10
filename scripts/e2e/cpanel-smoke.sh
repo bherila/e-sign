@@ -284,6 +284,12 @@ log "Migrating"
 artisan migrate --force --no-interaction
 artisan bherila-auth:provider-identity-cutover check
 
+# The OAuth server's token signing pair, as the runbook has it on shared hosting: generated once
+# into storage/, which every release shares (docs/operations/agent-oauth.md). The pair is what
+# turns the server on; there is no other switch.
+artisan passport:keys --no-interaction >/dev/null
+[ -s "$APP/storage/oauth-private.key" ] && [ -s "$APP/storage/oauth-public.key" ] || die "passport:keys wrote no key pair"
+
 # --- 2. Web, cron, diagnostics -------------------------------------------------------------------
 log "Serving public/ with PHP-FPM behind TLS"
 mkdir -p "$WORK/tls"

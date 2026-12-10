@@ -26,6 +26,7 @@ Run every command as the application user, from the application root, with the d
 | `contracts:write` | Record contract terms |
 | `webhooks:manage` | Administer webhook endpoints and inspect deliveries |
 | `compat:firma-v1` | Call the Firma-compatible facade under `/functions/v1/signing-request-api` |
+| `mcp:use` | Connect an MCP client to `/api/v1/mcp` ([docs/api/mcp-v1.md](../api/mcp-v1.md)) |
 
 Two rules, both deliberate:
 
@@ -36,7 +37,15 @@ Two rules, both deliberate:
   call the compatibility facade". The facade's routes still require the same resource scopes
   as the native API, because both surfaces call the same domain services
   (`docs/ARCHITECTURE.md`). A credential for the consumer's migration therefore looks like
-  `--scope=compat:firma-v1 --scope=envelopes:read --scope=envelopes:write`.
+  `--scope=compat:firma-v1 --scope=envelopes:read --scope=envelopes:write`. `mcp:use` is the
+  same kind of ticket for the MCP endpoint: each tool still needs its route's scope, so a
+  read-only agent looks like `--scope=mcp:use --scope=envelopes:read --scope=templates:read
+  --scope=contracts:read`. An agent with `envelopes:write` prepares drafts; it also sends,
+  cancels and resends invitations over MCP only once an owner or administrator ticks the
+  credential's **May send** box on the Connected agents page
+  ([workspace-settings.md](workspace-settings.md#service-credentials)); a rotated credential keeps
+  it. Its REST access is what its scopes allow. The endpoint can
+  be switched off for every credential at once with `ESIGN_MCP_ENABLED=false`.
 
 An unknown scope is rejected at issue time and the whole command fails; it is never silently
 dropped. `App\Domain\Identity\Credentials\Scope` is the authority.

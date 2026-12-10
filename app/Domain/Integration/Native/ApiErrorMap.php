@@ -24,6 +24,7 @@ use App\Domain\Signing\Exceptions\InvalidEnvelopeSnapshot;
 use App\Domain\Signing\Exceptions\SendPreconditionsFailed;
 use App\Domain\Signing\Exceptions\SigningException;
 use App\Domain\Signing\Exceptions\StaleEnvelope;
+use BWH\Auth\OAuth\Session\ProviderStatusUnavailable;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Routing\Exceptions\InvalidSignatureException;
@@ -109,11 +110,11 @@ final class ApiErrorMap
                 ['reason' => $exception->reason] + $exception->details,
             ),
 
-            // A signed upload URL that was altered or has expired. The signature is this route's
-            // credential, so it is answered like any other unusable credential.
+            // A signed upload or download URL that was altered or has expired. The signature is
+            // the route's credential, so it is answered like any other unusable credential.
             $exception instanceof InvalidSignatureException => ApiException::of(
                 ErrorCode::InvalidCredential,
-                'This upload URL is not valid or has expired. Request a new upload.',
+                'This signed URL is not valid or has expired. Request a new one.',
             ),
 
             // The move is illegal from this state no matter who asks: send twice, cancel a
@@ -145,6 +146,15 @@ final class ApiErrorMap
             $exception instanceof DocumentReadUnavailable => ApiException::of(
                 ErrorCode::DocumentUnavailable,
                 $exception->publicMessage(),
+                ['retryable' => true],
+            ),
+
+            // The identity provider could not vouch for an OAuth token's person. Fail closed, and
+            // say it is retryable: the package's own rendering of this is a 503 with Retry-After,
+            // and a 500 would put a provider outage in the bucket clients never retry.
+            $exception instanceof ProviderStatusUnavailable => ApiException::of(
+                ErrorCode::IdentityProviderUnavailable,
+                'Sign-in verification is temporarily unavailable. Please retry.',
                 ['retryable' => true],
             ),
 
@@ -278,6 +288,7 @@ final class ApiErrorMap
         return match ($code) {
             ErrorCode::InvalidCredential => 'No usable API credential was presented.',
             ErrorCode::InsufficientScope => 'This API credential is not granted the scope this endpoint requires.',
+            ErrorCode::AgentSendDisabled => 'This connection may not cancel envelopes or resend invitations in this workspace.',
             ErrorCode::NotFound => 'No resource with that id exists in this workspace.',
             ErrorCode::MethodNotAllowed => 'That HTTP method is not allowed on this endpoint.',
             ErrorCode::TooManyRequests => 'Too many failed authentication attempts. Try again shortly.',

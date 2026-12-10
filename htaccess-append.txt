@@ -1,6 +1,8 @@
 
-# Appended to public/.htaccess by a manual release-bundle install. The GitHub deploy workflow's
-# pinned shared cPanel action applies and verifies the equivalent handler and memory settings.
+# Appended to public/.htaccess by a manual release-bundle install on a cPanel account. A deploy
+# through the shared deployment action's cPanel profile applies and verifies the equivalent
+# handler and memory settings. This repository's own deploy targets an nginx host, where
+# public/.htaccess is ignored.
 #
 # Two reasons this file exists rather than the handler just living on the server:
 #

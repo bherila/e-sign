@@ -26,9 +26,21 @@ abstract class TestCase extends SafeTestCase
      */
     protected array $envOverrides = [];
 
+    /**
+     * Everything to put in the environment before the application is created: the
+     * {@see $envOverrides}, plus whatever a support trait adds (InteractsWithAgentOAuth adds the
+     * OAuth signing keys, whose presence decides at boot whether that server runs).
+     *
+     * @return array<string, string>
+     */
+    protected function bootEnvironment(): array
+    {
+        return $this->envOverrides;
+    }
+
     protected function setUp(): void
     {
-        foreach ($this->envOverrides as $key => $value) {
+        foreach ($this->bootEnvironment() as $key => $value) {
             $_ENV[$key] = $value;
             $_SERVER[$key] = $value;
             putenv("{$key}={$value}");
@@ -43,7 +55,7 @@ abstract class TestCase extends SafeTestCase
     {
         // Unset before the next test in this process builds its application; a leaked
         // override would silently reconfigure an unrelated test.
-        foreach (array_keys($this->envOverrides) as $key) {
+        foreach (array_keys($this->bootEnvironment()) as $key) {
             unset($_ENV[$key], $_SERVER[$key]);
             putenv($key);
         }

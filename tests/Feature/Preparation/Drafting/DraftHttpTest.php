@@ -52,10 +52,17 @@ final class DraftHttpTest extends TestCase
             'esign.drafting.binaries.pandoc' => '/usr/bin/true',
             'esign.drafting.binaries.pdflatex' => '/usr/bin/true',
             'esign.drafting.binaries.prlimit' => '',
+            // Stands in for setpriv: the engines are faked, so nothing is confined or run.
+            'esign.drafting.binaries.setpriv' => '/usr/bin/true',
             'esign.drafting.latex_passes' => 1,
         ]);
 
         Process::fake(function (PendingProcess $process) {
+            // The confinement probe runs with no render directory and needs only to succeed.
+            if ($process->path === null) {
+                return Process::result();
+            }
+
             // What the draft became, once per render: Markdown is read by Pandoc and then
             // pdfTeX, so only the first process of a render records it.
             $name = is_file($process->path.'/draft.md') ? 'draft.md' : 'draft.tex';
@@ -139,7 +146,8 @@ final class DraftHttpTest extends TestCase
         $this->postJson($this->url('drafts/preview'), ['draft_id' => $draft->public_id, 'values' => ['client' => 'A']])->assertForbidden();
         $this->postJson($this->url('drafts/render'), ['draft_id' => $draft->public_id, 'values' => ['client' => 'A']])->assertForbidden();
 
-        Process::assertNothingRan();
+        // Listing asks once whether the kernel can confine a render (no directory); no engine ran.
+        Process::assertDidntRun(fn (PendingProcess $process): bool => $process->path !== null);
     }
 
     public function test_another_workspaces_draft_is_not_found(): void
@@ -303,6 +311,14 @@ final class DraftHttpTest extends TestCase
         $this->assertStringEndsWith('/drafts/render', $this->composePage()['urls']['draftsRender']);
 
         config(['esign.drafting.enabled' => false]);
+        $this->assertSame([], $this->composePage()['drafting']['formats']);
+    }
+
+    public function test_the_compose_page_offers_no_drafting_where_the_kernel_cannot_confine_it(): void
+    {
+        Process::fake(fn () => Process::result(errorOutput: "setpriv: landlock_create_ruleset failed: Function not implemented\n", exitCode: 1));
+        $this->actingAs($this->sender);
+
         $this->assertSame([], $this->composePage()['drafting']['formats']);
     }
 

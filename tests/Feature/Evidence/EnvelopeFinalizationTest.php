@@ -196,7 +196,7 @@ class EnvelopeFinalizationTest extends TestCase
         );
 
         $this->assertSame(EvidenceDocument::VERSION, $evidence['evidence_version']);
-        $this->assertSame('esign.evidence.v1', $evidence['encoding']);
+        $this->assertSame('esign.evidence.v2', $evidence['encoding']);
 
         $byKind = [];
         foreach ($evidence['artifacts'] as $entry) {
@@ -242,10 +242,14 @@ class EnvelopeFinalizationTest extends TestCase
             $evidence['attestation_chain'][1]['prev_attestation_sha256'],
         );
 
-        // Minimized: the raw session reference is never exported.
+        // Minimized: the raw session reference and client evidence are never exported, only
+        // their digests, which are what an esign.attestation.v2 digest binds.
         foreach ($evidence['attestation_chain'] as $entry) {
             $this->assertArrayNotHasKey('session_ref', $entry);
+            $this->assertArrayNotHasKey('client_evidence', $entry);
             $this->assertMatchesRegularExpression('/^[0-9a-f]{64}$/', $entry['session_ref_sha256']);
+            $this->assertMatchesRegularExpression('/^[0-9a-f]{64}$/', $entry['client_evidence_sha256']);
+            $this->assertSame('esign.attestation.v2', $entry['encoding']);
         }
     }
 
@@ -463,6 +467,114 @@ class EnvelopeFinalizationTest extends TestCase
             [2],
             Artifact::query()->distinct()->pluck('generation')->all(),
         );
+    }
+
+    /**
+     * An attempt that has been overtaken cannot fail the attempt that overtook it.
+     *
+     * Generation 1 starts; generation 2 starts while it works and gets as far as its
+     * publication; generation 1 then errors. Generation 1 is obsolete by then — it could never
+     * have published — so its failure is recorded on its own run and the envelope is left
+     * `finalizing` for generation 2, which publishes exactly once. Before this was guarded the
+     * obsolete failure put the envelope in `finalization_failed`, and the healthy attempt then
+     * found nothing to publish into.
+     *
+     * Generation 2 runs in a Fiber so it can be paused at a precise point — every object
+     * uploaded and read back, the publishing transaction not yet begun — and resumed after
+     * generation 1 has failed. That is the interleaving two workers produce.
+     */
+    public function test_an_obsolete_attempt_failing_does_not_fail_the_newer_attempt(): void
+    {
+        $scenario = FinalizationScenario::signed();
+        $first = [];
+        $second = [];
+
+        $newer = new \Fiber(function () use ($scenario, &$second): FinalizationRun {
+            $paused = new RecordingArtifactStore(
+                app(ArtifactStore::class),
+                $second,
+                static function (): void {
+                    \Fiber::suspend('before-publication');
+                },
+                afterPut: 3,
+            );
+
+            return $scenario->finalizer(store: $paused)->finalize($scenario->envelope->fresh());
+        });
+
+        $failing = new RecordingArtifactStore(
+            app(ArtifactStore::class),
+            $first,
+            function () use ($newer): void {
+                $this->assertSame('before-publication', $newer->start());
+
+                throw new \RuntimeException('Simulated storage failure in the older attempt.');
+            },
+            afterPut: 1,
+        );
+
+        try {
+            $scenario->finalizer(store: $failing)->finalize($scenario->envelope);
+            $this->fail('The older attempt was expected to fail.');
+        } catch (FinalizationException) {
+            // expected
+        }
+
+        $obsolete = FinalizationRun::query()->where('generation', 1)->sole();
+        $this->assertSame(FinalizationRunState::Failed, $obsolete->state);
+        $this->assertStringContainsString('Simulated storage failure', (string) $obsolete->error);
+
+        // The older attempt's failure did not reach the envelope the newer one is working on.
+        $envelope = $scenario->envelope->refresh();
+        $this->assertSame(EnvelopeState::Finalizing, $envelope->state);
+        $this->assertNull($envelope->finalization_failure_reason);
+
+        $newer->resume();
+        $this->assertTrue($newer->isTerminated());
+
+        $published = $newer->getReturn();
+        $this->assertSame(2, $published->generation);
+        $this->assertSame(FinalizationRunState::Published, $published->state);
+        $this->assertNull($published->error);
+
+        $this->assertSame(EnvelopeState::Completed, $scenario->envelope->refresh()->state);
+        $this->assertSame(3, Artifact::query()->count());
+        $this->assertSame([2], Artifact::query()->distinct()->pluck('generation')->all());
+        $this->assertSame(1, FinalizationRun::query()->where('state', FinalizationRunState::Published->value)->count());
+    }
+
+    /** The current attempt failing still fails the envelope visibly; only obsolete ones are held back. */
+    public function test_the_current_attempt_failing_still_marks_the_envelope_failed(): void
+    {
+        $scenario = FinalizationScenario::signed();
+        $log = [];
+
+        // Generation 1 fails and is retried; generation 2 is then the current attempt, and
+        // its own failure must still reach the envelope.
+        $failing = static fn (array &$log): RecordingArtifactStore => new RecordingArtifactStore(
+            app(ArtifactStore::class),
+            $log,
+            static function (): void {
+                throw new \RuntimeException('Simulated storage failure.');
+            },
+            afterPut: 1,
+        );
+
+        foreach ([1, 2] as $generation) {
+            try {
+                $scenario->finalizer(store: $failing($log))->finalize($scenario->envelope->refresh());
+                $this->fail('Generation '.$generation.' was expected to fail.');
+            } catch (FinalizationException) {
+                // expected
+            }
+
+            $this->assertSame(EnvelopeState::FinalizationFailed, $scenario->envelope->refresh()->state);
+            $this->assertSame(FinalizationRunState::Failed, FinalizationRun::query()->where('generation', $generation)->sole()->state);
+
+            if ($generation === 1) {
+                $scenario->machine()->retryFinalization($scenario->envelope->refresh());
+            }
+        }
     }
 
     /**

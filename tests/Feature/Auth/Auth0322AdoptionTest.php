@@ -23,20 +23,28 @@ class Auth0322AdoptionTest extends TestCase
 
     public function test_recipient_migration_is_idempotent_and_preserves_legacy_attempts_in_the_configured_table(): void
     {
+        // On MySQL and MariaDB this DDL implicitly commits RefreshDatabase's transaction;
+        // RefreshDatabase sees that at teardown and migrates afresh before its next test. The
+        // table is still dropped here, so it never outlives this test in this process's database.
         Schema::create('synthetic_attempts', static function (Blueprint $table): void {
             $table->id();
             $table->string('token');
         });
-        DB::table('synthetic_attempts')->insert(['token' => 'legacy-challenge']);
-        config(['bherila-auth.two_factor.table' => 'synthetic_attempts']);
-        $migration = require database_path('migrations/2026_11_27_000000_add_recipient_hash_to_two_factor_attempts.php');
-        $migration->up();
-        $migration->up();
 
-        $row = DB::table('synthetic_attempts')->sole();
-        $this->assertSame('legacy-challenge', $row->token);
-        $this->assertNull($row->recipient_hash);
-        $this->assertFalse((new TwoFactorAttempt((array) $row))->wasMailedTo('person@example.test'));
+        try {
+            DB::table('synthetic_attempts')->insert(['token' => 'legacy-challenge']);
+            config(['bherila-auth.two_factor.table' => 'synthetic_attempts']);
+            $migration = require database_path('migrations/2026_11_27_000000_add_recipient_hash_to_two_factor_attempts.php');
+            $migration->up();
+            $migration->up();
+
+            $row = DB::table('synthetic_attempts')->sole();
+            $this->assertSame('legacy-challenge', $row->token);
+            $this->assertNull($row->recipient_hash);
+            $this->assertFalse((new TwoFactorAttempt((array) $row))->wasMailedTo('person@example.test'));
+        } finally {
+            Schema::dropIfExists('synthetic_attempts');
+        }
     }
 
     public function test_local_challenge_records_its_actual_delivery_destination_without_enabling_related_origins(): void

@@ -7,7 +7,11 @@ use App\Domain\Identity\Credentials\Console\ListServiceCredentialsCommand;
 use App\Domain\Identity\Credentials\Console\RevokeServiceCredentialCommand;
 use App\Domain\Identity\Credentials\Console\RotateServiceCredentialCommand;
 use App\Domain\Integration\Native\ErrorCode;
+use App\Domain\Integration\SendRequests\Console\SettleSendRequestsCommand;
 use App\Domain\Preparation\Drafting\Console\DraftingEnginesCommand;
+use App\Http\Middleware\Api\AssignRequestId;
+use App\Http\Middleware\Api\McpRequestSizeLimit;
+use App\Http\Middleware\AuthenticateApiCaller;
 use App\Http\Middleware\AuthenticateServiceCredential;
 use App\Http\Middleware\Compat\FirmaRequestSizeLimit;
 use App\Http\Middleware\RequireScope;
@@ -38,6 +42,7 @@ return Application::configure(basePath: dirname(__DIR__))
             Route::group([], base_path('routes/documents.php'));
             Route::group([], base_path('routes/members.php'));
             Route::group([], base_path('routes/settings.php'));
+            Route::group([], base_path('routes/agents.php'));
             Route::group([], base_path('routes/agreements.php'));
             Route::group([], base_path('routes/contracts.php'));
             Route::group([], base_path('routes/templates.php'));
@@ -45,6 +50,7 @@ return Application::configure(basePath: dirname(__DIR__))
             Route::group([], base_path('routes/editor.php'));
             Route::group([], base_path('routes/mail-webhooks.php'));
             Route::group([], base_path('routes/signing.php'));
+            Route::group([], base_path('routes/oauth.php'));
         },
     )
     // Domain commands live under app/Domain/<Module>/Console, which Laravel's
@@ -57,6 +63,7 @@ return Application::configure(basePath: dirname(__DIR__))
         RevokeServiceCredentialCommand::class,
         ListServiceCredentialsCommand::class,
         DraftingEnginesCommand::class,
+        SettleSendRequestsCommand::class,
     ])
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->authenticateSessions();
@@ -77,6 +84,9 @@ return Application::configure(basePath: dirname(__DIR__))
         // without it. One alias() call: each call replaces the previous list.
         $middleware->alias([
             'service-credential' => AuthenticateServiceCredential::class,
+            // A service credential or an agent's OAuth token, on /api/v1 and the MCP endpoint
+            // (issue #242). The compatibility facade keeps `service-credential` alone.
+            'api-caller' => AuthenticateApiCaller::class,
             'require-scope' => RequireScope::class,
             'provider-session' => RequireActiveProviderSession::class,
         ]);
@@ -93,8 +103,14 @@ return Application::configure(basePath: dirname(__DIR__))
         // that surface's path inside the middleware. It has to run ahead of the framework's
         // default global stack: TrimStrings and ConvertEmptyStringsToNull decode and walk a
         // JSON body before any route middleware runs, which is the work the ceiling exists
-        // to refuse.
-        $middleware->prepend([SecurityHeaders::class, FirmaRequestSizeLimit::class]);
+        // to refuse. McpRequestSizeLimit is the same ceiling for the MCP endpoint
+        // (`esign.mcp.max_request_bytes`), for the same reason.
+        //
+        // AssignRequestId comes right after SecurityHeaders so that an `/api/v1` response these
+        // ceilings or the router answer on their own (413, 405) still carries `X-Request-Id`; it
+        // is also on the API route groups, for the in-process requests MCP tools make
+        // (App\Http\Middleware\Api\AssignRequestId).
+        $middleware->prepend([SecurityHeaders::class, AssignRequestId::class, FirmaRequestSizeLimit::class, McpRequestSizeLimit::class]);
 
         // A draft's source and its values are text whose edges matter: four leading spaces
         // open a Markdown code block, and a value's leading spaces and line breaks are kept on

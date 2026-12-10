@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Delivery\Mail\Console;
 
+use App\Domain\Delivery\Events\Models\EnvelopeMailIntent;
 use App\Domain\Delivery\Mail\MailState;
 use App\Domain\Delivery\Mail\Models\OutboundMail;
 use Illuminate\Console\Command;
@@ -56,6 +57,12 @@ class MailBacklogCommand extends Command
                 $oldestQueued->created_at?->diffForHumans(syntax: Carbon::DIFF_ABSOLUTE) ?? 'an unknown time',
                 $oldestQueued->public_id,
             ));
+
+        $unscheduled = EnvelopeMailIntent::query()->whereNull('scheduled_at')->count();
+
+        if ($unscheduled > 0) {
+            $this->line("{$unscheduled} envelope event(s) have mail not yet written; esign:delivery:relay writes them once they are a lease old.");
+        }
 
         $failedLast24h = OutboundMail::query()
             ->inState(MailState::Failed)

@@ -52,7 +52,8 @@ The HTTP adapters for credentials are `app/Http/Middleware/AuthenticateServiceCr
   Workspace-scoped means the workspace comes from the credential, never from the request.
 - **Scopes imply nothing.** `envelopes:write` does not grant `envelopes:read`, and
   `compat:firma-v1` grants no resource access at all — it only admits a credential to the
-  compatibility facade, whose routes require the same scopes as the native API.
+  compatibility facade, whose routes require the same scopes as the native API. `mcp:use` is
+  the same for the MCP endpoint, whose tools require their REST routes' scopes.
 - **Scope the query, do not check the row.** Constrain by
   `CurrentPrincipal::workspaceIdOrFail()` before using an identifier from the request.
   Loading by id and comparing the workspace afterwards leaks existence even when it 403s.

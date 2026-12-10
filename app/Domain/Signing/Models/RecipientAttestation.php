@@ -40,8 +40,10 @@ use RuntimeException;
  * @property VerificationMethod $verification_method
  * @property string|null $otp_challenge_ref Public id of the one-time code that verified the session this acceptance was made in.
  * @property array<string, mixed> $client_evidence
+ * @property string|null $client_evidence_sha256 What `esign.attestation.v2` binds in place of the evidence; null on a v1 row.
  * @property string|null $prev_attestation_sha256
  * @property string $attestation_sha256
+ * @property string|null $encoding The attestation encoding the digest was computed under; null is `esign.attestation.v1`.
  */
 class RecipientAttestation extends Model
 {
@@ -60,8 +62,10 @@ class RecipientAttestation extends Model
         'verification_method',
         'otp_challenge_ref',
         'client_evidence',
+        'client_evidence_sha256',
         'prev_attestation_sha256',
         'attestation_sha256',
+        'encoding',
     ];
 
     protected function casts(): array

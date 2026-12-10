@@ -6,20 +6,27 @@ namespace App\Providers;
 
 use App\Domain\Integration\Firma\FirmaErrorMap;
 use App\Domain\Integration\Firma\FirmaProfile;
+use App\Domain\Integration\Mcp\McpToolCatalog;
+use App\Domain\Integration\Mcp\ToolCallLimits;
 use App\Domain\Integration\Native\ApiErrorMap;
 use App\Domain\Integration\Native\ArtifactLocator;
 use App\Domain\Integration\Native\Console\PruneIdempotencyKeysCommand;
 use App\Domain\Integration\Native\FinalizedArtifactLocator;
+use App\Domain\Integration\Native\OpenApiDocument;
+use App\Domain\Integration\Observability\RequestCorrelation;
+use Bherila\McpLaravelBridge\Http\McpHttpPolicy;
+use Bherila\McpLaravelBridge\OpenApi\SchemaCatalog;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Foundation\Exceptions\Handler;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
+use InvalidArgumentException;
 use Throwable;
 
 /**
  * Wires the Integration module: the native API's one port, the compatibility facade's routes,
- * and this module's one command.
+ * the MCP endpoint's catalog and HTTP edge, and this module's one command.
  *
  * {@see ArtifactLocator} is bound to {@see FinalizedArtifactLocator}, the `artifacts` table.
  * It was bound to `NoArtifactsYetLocator` — which finds nothing, and so made every artifact
@@ -38,6 +45,52 @@ final class IntegrationServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->bind(ArtifactLocator::class, FinalizedArtifactLocator::class);
+
+        $this->registerMcp();
+    }
+
+    /**
+     * The MCP endpoint (docs/api/mcp-v1.md): the tool catalog, the OpenAPI document its output
+     * schemas are read from, and the bridge's HTTP edge policy.
+     *
+     * The policy's closures are read per request, so configuration changes reach a long-lived
+     * worker. The only Host accepted is the one in APP_URL: the bridge ignores forwarded host
+     * headers, and so does this. When APP_URL names a port, the same host without it is accepted
+     * too, because the production image cannot pass the port on: Debian's nginx sends PHP
+     * `HTTP_HOST` as `$host`, which drops it, on purpose (the distribution's fastcgi_params calls
+     * this a security workaround). The host name is what keeps a rebound DNS name out, and it is
+     * still matched exactly.
+     */
+    private function registerMcp(): void
+    {
+        $this->app->singleton(SchemaCatalog::class, static fn (): SchemaCatalog => new SchemaCatalog(
+            resource_path(OpenApiDocument::PATH),
+        ));
+        $this->app->singleton(McpToolCatalog::class);
+        // Per request: it remembers the request's last limit refusal for the Retry-After header.
+        $this->app->scoped(ToolCallLimits::class);
+        // Per request, and shared with the in-process REST requests an MCP tool makes: the request
+        // id and the idempotency outcome their log lines report.
+        $this->app->scoped(RequestCorrelation::class);
+
+        $this->app->singleton(McpHttpPolicy::class, static fn (): McpHttpPolicy => new McpHttpPolicy(
+            allowedOrigins: static fn (): array => array_values((array) config('esign.mcp.allowed_origins', [])),
+            allowedHosts: static function (): array {
+                try {
+                    $host = McpHttpPolicy::hostFromUrl((string) config('app.url'));
+                } catch (InvalidArgumentException) {
+                    // No usable APP_URL: no Host is accepted, so the endpoint refuses everything
+                    // rather than trusting whatever Host a request names.
+                    return [];
+                }
+
+                return preg_match('/\A(\[[^\]]+\]|[^:]+):\d+\z/', $host, $matches) === 1
+                    ? [$host, $matches[1]]
+                    : [$host];
+            },
+            maxRequestBodyBytes: max(1, (int) config('esign.mcp.max_request_bytes', 262_144)),
+            maxResponseBodyBytes: max(1, (int) config('esign.mcp.max_response_bytes', 4_194_304)),
+        ));
     }
 
     public function boot(): void

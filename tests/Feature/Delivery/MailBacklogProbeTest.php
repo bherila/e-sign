@@ -4,13 +4,17 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Delivery;
 
+use App\Domain\Delivery\Events\Models\EnvelopeMailIntent;
 use App\Domain\Delivery\Health\HealthStatus;
 use App\Domain\Delivery\Health\Probes\MailBacklogProbe;
 use App\Domain\Delivery\Health\ReadinessChecker;
 use App\Domain\Delivery\Mail\MailState;
 use App\Domain\Delivery\Mail\Models\OutboundMail;
+use App\Domain\Delivery\Webhooks\Models\OutboxEvent;
+use App\Domain\Identity\Models\Workspace;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 /**
@@ -122,6 +126,58 @@ class MailBacklogProbeTest extends TestCase
         $report = $this->app->make(ReadinessChecker::class)->run()->toArray();
 
         $this->assertArrayHasKey('mail_backlog', $report['probes']);
+    }
+
+    public function test_envelope_mail_not_yet_written_is_backlog_although_no_message_exists(): void
+    {
+        config()->set('esign.mail.backlog_warn_seconds', 300);
+        config()->set('esign.mail.backlog_fail_seconds', 1800);
+
+        // A committed envelope event that owes mail, whose scheduling job was lost: there is
+        // no outbound_mails row to be old.
+        $this->unscheduledIntent(Carbon::now()->subSeconds(600));
+
+        $warned = $this->probe()->check();
+
+        $this->assertSame(HealthStatus::Warn, $warned->status);
+        $this->assertStringContainsString('No queued mail', $warned->message);
+        $this->assertStringContainsString('1 envelope event(s) have mail not yet written, the oldest 600s old.', $warned->message);
+
+        $this->unscheduledIntent(Carbon::now()->subSeconds(3600));
+        $this->assertSame(HealthStatus::Fail, $this->probe()->check()->status);
+    }
+
+    public function test_envelope_mail_already_written_is_not_backlog(): void
+    {
+        $intent = $this->unscheduledIntent(Carbon::now()->subSeconds(3600));
+        $intent->forceFill(['scheduled_at' => Carbon::now()])->save();
+
+        $this->assertSame(HealthStatus::Ok, $this->probe()->check()->status);
+    }
+
+    private function unscheduledIntent(Carbon $createdAt): EnvelopeMailIntent
+    {
+        $workspace = Workspace::factory()->create();
+
+        $event = new OutboxEvent([
+            'workspace_id' => $workspace->getKey(),
+            'event_name' => 'signing_request.completed',
+            'payload' => [],
+            'canonical_body' => '{}',
+            'occurred_at' => $createdAt,
+        ]);
+        $event->public_id = (string) Str::ulid();
+        $event->save();
+
+        $intent = new EnvelopeMailIntent([
+            'outbox_event_id' => $event->getKey(),
+            'envelope_public_id' => (string) Str::ulid(),
+            'event_name' => 'signing_request.completed',
+        ]);
+        $intent->created_at = $createdAt;
+        $intent->save();
+
+        return $intent;
     }
 
     private function probe(): MailBacklogProbe

@@ -100,7 +100,7 @@ class GuestSigningAcceptanceTest extends TestCase
 
         $scenario = GuestSigningScenario::sent();
         $issued = $scenario->invite();
-        $this->post(GuestSigningScenario::startUrl($scenario->envelope, GuestSigningScenario::tokenOf($issued)))->assertOk();
+        $this->keepOtpFlow($this->post(GuestSigningScenario::startUrl($scenario->envelope, GuestSigningScenario::tokenOf($issued))))->assertOk();
         $cookie = $this->startSigningSession($scenario, $issued, ['code' => $this->mailedOtpCode()]);
         $reviewed = $this->fillRequiredFields($scenario, $cookie);
 
@@ -368,7 +368,7 @@ class GuestSigningAcceptanceTest extends TestCase
     {
         $response = $this->asSigner($cookie)->postJson(
             GuestSigningScenario::sessionUrl($scenario->envelope, '/values'),
-            ['values' => $values],
+            ['values' => $values, ...$this->displayedReview($scenario, $cookie)],
         );
 
         $response->assertOk();

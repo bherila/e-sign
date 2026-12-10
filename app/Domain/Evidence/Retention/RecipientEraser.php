@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\Evidence\Retention;
 
 use App\Domain\Evidence\Contracts\RecipientContactCopies;
+use App\Domain\Evidence\Contracts\RetentionAnchors;
 use App\Domain\Evidence\Retention\Exceptions\LegalHoldActive;
 use App\Domain\Evidence\Retention\Exceptions\RetentionRefused;
 use App\Domain\Identity\Audit\AuditActor;
@@ -105,6 +106,7 @@ final readonly class RecipientEraser
         private AuditRecorder $audit,
         private LegalHold $legalHold,
         private RecipientContactCopies $copies,
+        private RetentionAnchors $anchors,
     ) {}
 
     /**
@@ -216,6 +218,13 @@ final readonly class RecipientEraser
         $previousEmail = (string) $recipient->email;
 
         $counts = $this->db->transaction(function () use ($recipient, $previousEmail, $tombstone, $erasedAt, $actor, $reason, $envelope, &$columns): array {
+            // The hold check above was a first look. Asked again under the envelope's row lock
+            // and then its contracts' — the locks a hold is placed under — so a hold that
+            // committed after that look stops the erasure instead of being overtaken by it.
+            $locked = Envelope::query()->withTrashed()->whereKey($envelope->getKey())->lockForUpdate()->firstOrFail();
+            $this->anchors->lockFor((int) $locked->getKey());
+            $this->legalHold->assertNotHeld($locked);
+
             $recipient->name = self::NAME_TOMBSTONE;
             $recipient->email = $tombstone;
             $recipient->identity_snapshot = [

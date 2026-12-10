@@ -229,6 +229,19 @@ The order of checks in `accept()` is deliberate:
    the sweep is going to close.
 4. **Consent**, **eligibility**, **required fields**, then the **reviewed material digest**.
 
+`submitValues()` takes the same two reviewed values as an optional `ReviewedContent`, and the
+guest signing page always sends it. Under the envelope lock, after eligibility and before any
+write, the digest and then the version are compared with what the page displayed, and a
+mismatch is the same `StaleReview`. Without it, a save from a page still showing superseded
+terms would succeed and return the current digest and version, and the page would carry a
+review of terms it never displayed into its acceptance.
+
+`submitValues()` also takes `clear`, field ids whose stored value is deleted. Each is checked
+like a value (`assertRecipientMaySubmit`: own, not read-only, not service-supplied, not frozen)
+and additionally refused for a required field (`field_required`). A deleted row advances the
+version, and the material digest when the field is material; a clear of a field with no row is
+acknowledged in `fieldIds` without a transition.
+
 **A required field is complete when it holds a value somebody supplied, not when it holds a
 row.** `null` is nothing, `false` is a refusal rather than an answer, and a string that trims to
 empty is a blank box. Counting rows meant a required checkbox — which `FieldMateriality`
@@ -243,6 +256,15 @@ The chain shows the sequence has not been edited by something that did not also 
 It lives in a database the application can write to, so it is **not** an independent witness,
 and `docs/HANDOFF.md` section 8 requires saying so rather than implying tamper-proof storage.
 Off-host checkpoints and signer copies are what would make it one, and they are separate work.
+
+Each row records the encoding its digest was computed under in `encoding`
+(`App\Domain\Signing\Envelopes\AttestationDigest`). Null is `esign.attestation.v1`, which hashes
+the raw `session_ref` and the minimized `client_evidence`; every acceptance written since is
+`esign.attestation.v2`, which hashes their SHA-256 digests instead (`session_ref_sha256`,
+`client_evidence_sha256`) so the digest can be recomputed from an evidence export without
+disclosing either. A stored digest is never re-encoded; anything that re-verifies a chain goes
+through `AttestationDigest::recompute()`, which dispatches on the row's encoding, and the chain
+links across the change because `prev` is the previous row's digest whichever encoding made it.
 
 `client_evidence` is minimized by an allowlist (`ip`, `user_agent`, `accept_language`,
 `client_timezone`, `channel`), not by a scrubber: an allowlist only has to be right about

@@ -4,7 +4,7 @@
     "title": "BWH eSign native API",
     "version": "1.0.0",
     "summary": "Prepare, send, track, and retrieve signed PDF agreements.",
-    "description": "The native HTTP surface of BWH eSign. It and the Firma-compatible facade under `/functions/v1/signing-request-api` call the same domain services; signing rules live in the state machine and never in an HTTP controller.\n\n**Tenancy.** There is no workspace parameter anywhere in this API. The credential presented in `Authorization` belongs to exactly one workspace, and that is the tenant for every lookup. An id belonging to another workspace answers `404`, identical to an id that does not exist, so a caller cannot probe for the existence of another tenant's records.\n\n**Errors.** Every failure is `{\"error\": {\"code\", \"message\", \"details\"}}`. Switch on `code`; the message is for a human reading a log. Codes are stable and renaming one is a breaking change.\n\n**Honest language.** Humans provide electronic signatures and assent; the service seals the finished PDF under its own certificate. Nothing here is a per-signer certificate, and no assurance level beyond the PAdES baselines named in `assurance_level` is claimed.",
+    "description": "The native HTTP surface of BWH eSign. It and the Firma-compatible facade under `/functions/v1/signing-request-api` call the same domain services; signing rules live in the state machine and never in an HTTP controller.\n\n**Authentication.** Two kinds of credential, both in `Authorization`: a service credential (`serviceCredential`), issued by a workspace owner for an integration, or an OAuth access token (`agentOAuth`) that a person granted an agent for one of their workspaces. An OAuth token is accepted only when it was issued for this API's own resource (`<origin>/api/v1`); a token for the MCP endpoint is refused here. Its scopes count only as far as the person's role in that workspace allows, checked on every request.\n\n**Tenancy.** There is no workspace parameter anywhere in this API. The credential presented in `Authorization` belongs to exactly one workspace (for an OAuth token, the one its person chose when they approved it), and that is the tenant for every lookup. An id belonging to another workspace answers `404`, identical to an id that does not exist, so a caller cannot probe for the existence of another tenant's records.\n\n**Errors.** Every failure is `{\"error\": {\"code\", \"message\", \"details\"}}`. Switch on `code`; the message is for a human reading a log. Codes are stable and renaming one is a breaking change.\n\n**Honest language.** Humans provide electronic signatures and assent; the service seals the finished PDF under its own certificate. Nothing here is a per-signer certificate, and no assurance level beyond the PAdES baselines named in `assurance_level` is claimed.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -19,6 +19,9 @@
   "security": [
     {
       "serviceCredential": []
+    },
+    {
+      "agentOAuth": []
     }
   ],
   "tags": [
@@ -85,11 +88,11 @@
           "Principal"
         ],
         "operationId": "getPrincipal",
-        "summary": "The credential, its workspace, and its scopes.",
-        "description": "Requires authentication and no scope: every credential may ask what it is, and the answer contains nothing the caller did not already hold. This is how an integration confirms which workspace it is talking to, since the workspace is never a parameter.",
+        "summary": "The credential or OAuth connection, its workspace, and its scopes.",
+        "description": "Requires authentication and no scope: every credential may ask what it is, an OAuth connection included, and the answer contains nothing the caller did not already hold. This is how an integration confirms which workspace it is talking to, since the workspace is never a parameter.",
         "responses": {
           "200": {
-            "description": "The authenticated service principal.",
+            "description": "The authenticated principal: a service credential, or an agent's OAuth connection.",
             "content": {
               "application/json": {
                 "schema": {
@@ -168,22 +171,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "meta"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/Template"
-                      }
-                    },
-                    "meta": {
-                      "$ref": "#/components/schemas/PageMeta"
-                    }
-                  }
+                  "$ref": "#/components/schemas/TemplatePage"
                 }
               }
             }
@@ -311,7 +299,7 @@
         ],
         "operationId": "listEnvelopes",
         "summary": "Envelopes in this workspace, newest first.",
-        "description": "Cursor-paginated, newest first. Each row is a summary (no digests or document set); fetch the envelope for those. `state` filters to one or more states, comma-separated; an unknown state is `422 validation_failed` naming the alternatives, never ignored. `q` matches the title and the parties' names and email addresses as a plain substring (`%` and `_` are not wildcards).",
+        "description": "Cursor-paginated, newest first. Each row is a summary (no digests or document set); fetch the envelope for those. `state` filters to one or more states, comma-separated; an unknown state is `422 validation_failed` naming the alternatives, never ignored. `q` matches the title and the parties' names and email addresses as a plain substring (`%` and `_` are not wildcards). The date filters are half-open ranges: `*_from` includes its instant and `*_before` excludes its own, so consecutive ranges never overlap. Every filter given must hold.",
         "parameters": [
           {
             "name": "cursor",
@@ -352,6 +340,56 @@
               "type": "string",
               "maxLength": 100
             }
+          },
+          {
+            "name": "created_from",
+            "in": "query",
+            "required": false,
+            "description": "Only envelopes created at or after this instant. A date (`YYYY-MM-DD`, midnight UTC) or an RFC 3339 date-time with an offset. Anything else is `422 validation_failed` naming the field.",
+            "schema": {
+              "type": "string",
+              "maxLength": 40
+            }
+          },
+          {
+            "name": "created_before",
+            "in": "query",
+            "required": false,
+            "description": "Only envelopes created strictly before this instant. A date (`YYYY-MM-DD`, midnight UTC) or an RFC 3339 date-time with an offset. Anything else is `422 validation_failed` naming the field.",
+            "schema": {
+              "type": "string",
+              "maxLength": 40
+            }
+          },
+          {
+            "name": "completed_from",
+            "in": "query",
+            "required": false,
+            "description": "Only envelopes that completed at or after this instant. An envelope that has not completed never matches. A date (`YYYY-MM-DD`, midnight UTC) or an RFC 3339 date-time with an offset. Anything else is `422 validation_failed` naming the field.",
+            "schema": {
+              "type": "string",
+              "maxLength": 40
+            }
+          },
+          {
+            "name": "completed_before",
+            "in": "query",
+            "required": false,
+            "description": "Only envelopes that completed strictly before this instant. An envelope that has not completed never matches. A date (`YYYY-MM-DD`, midnight UTC) or an RFC 3339 date-time with an offset. Anything else is `422 validation_failed` naming the field.",
+            "schema": {
+              "type": "string",
+              "maxLength": 40
+            }
+          },
+          {
+            "name": "recipient_email",
+            "in": "query",
+            "required": false,
+            "description": "Only envelopes with a recipient at exactly this address, compared case-insensitively. Unlike `q`, not a substring.",
+            "schema": {
+              "type": "string",
+              "maxLength": 255
+            }
           }
         ],
         "responses": {
@@ -360,28 +398,13 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "meta"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/EnvelopeSummary"
-                      }
-                    },
-                    "meta": {
-                      "$ref": "#/components/schemas/PageMeta"
-                    }
-                  }
+                  "$ref": "#/components/schemas/EnvelopeSummaryPage"
                 }
               }
             }
           },
           "422": {
-            "description": "The cursor is not one this API issued, or `state` names an unknown state.",
+            "description": "The cursor is not one this API issued, `state` names an unknown state, or a date filter is not a date.",
             "content": {
               "application/json": {
                 "schema": {
@@ -716,7 +739,7 @@
         ],
         "operationId": "sendEnvelope",
         "summary": "Issue the invitations.",
-        "description": "Legal from `draft` only; sending twice is `409 illegal_transition`.\n\nThis is the last cheap moment: after it, correcting material content means a new envelope. The gate is strict and reports **every** problem at once under `details.problems`, so a caller fixing an envelope sees the whole list rather than discovering the next problem after fixing the previous one.\n\nA requested assurance level the deployment cannot actually meet is a problem here, never a silent downgrade.\n\nSending resolves every text anchor against the envelope's document and stores the resulting rectangles with the transition. An anchor that cannot be placed is one of the problems; an absent optional anchor omits its field, recorded in `omitted_anchor_fields`.",
+        "description": "Legal from `draft` only; sending twice is `409 illegal_transition`.\n\nThis is the last cheap moment: after it, correcting material content means a new envelope. The gate is strict and reports **every** problem at once under `details.problems`, so a caller fixing an envelope sees the whole list rather than discovering the next problem after fixing the previous one.\n\nA requested assurance level the deployment cannot actually meet is a problem here, never a silent downgrade.\n\nSending resolves every text anchor against the envelope's document and stores the resulting rectangles with the transition. An anchor that cannot be placed is one of the problems; an absent optional anchor omits its field, recorded in `omitted_anchor_fields`.\n\nAn agent that may not send (one acting for a person whose agent permissions do not let it send, or a service credential calling `send_envelope` over MCP while it may not send) does not send: the call records a send request for a person in the workspace to approve, and answers `202` with the draft, its `send_request`, and `approval: pending`. Asking again while a request is pending answers `202` with the same request. Follow it with `GET /envelopes/{envelope}`.",
         "parameters": [
           {
             "name": "envelope",
@@ -745,6 +768,35 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Envelope"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Nothing was sent: this caller may not send, so a person was asked to approve the send. The draft, with its pending `send_request` and `approval: pending`. Open `console_url` to see it in the app.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Envelope"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "approval",
+                        "send_request"
+                      ],
+                      "properties": {
+                        "approval": {
+                          "type": "string",
+                          "enum": [
+                            "pending"
+                          ]
+                        }
+                      }
+                    }
+                  ]
                 }
               }
             }
@@ -800,7 +852,7 @@
             }
           },
           "403": {
-            "description": "The credential is valid but was not granted the scope this endpoint requires. `error.code` is `insufficient_scope`.",
+            "description": "The credential is valid but was not granted the scope this endpoint requires (`error.code` is `insufficient_scope`). An agent that may not send is not refused here: it is answered `202` instead.",
             "content": {
               "application/json": {
                 "schema": {
@@ -913,7 +965,7 @@
             }
           },
           "403": {
-            "description": "The credential is valid but was not granted the scope this endpoint requires. `error.code` is `insufficient_scope`.",
+            "description": "The credential is valid but was not granted the scope this endpoint requires (`error.code` is `insufficient_scope`), or it is an agent holding a person's OAuth token and that person's agent permissions in the workspace do not let their agents send, cancel or resend invitations (`error.code` is `agent_send_disabled`). A service credential is never refused `agent_send_disabled`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1002,6 +1054,118 @@
           },
           "403": {
             "description": "The credential is valid but was not granted the scope this endpoint requires. `error.code` is `insufficient_scope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An unexpected failure. The body carries no stack trace, no file path, and no SQL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/envelopes/{envelope}/recipients/{recipient}/resend": {
+      "post": {
+        "tags": [
+          "Envelopes"
+        ],
+        "operationId": "resendEnvelopeInvitation",
+        "summary": "Send a recipient a fresh invitation.",
+        "description": "Requires `envelopes:write`. For a recipient being waited on, on a `sent` or `in_progress` envelope. Emails a new signing link and revokes the one sent before, so a link that was lost or forwarded stops working. Refused inside a cooldown after the last invitation or reminder to that recipient, so a retried call never mails somebody twice.",
+        "parameters": [
+          {
+            "name": "envelope",
+            "in": "path",
+            "required": true,
+            "description": "The envelope's public id (ULID).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "recipient",
+            "in": "path",
+            "required": true,
+            "description": "The recipient's public id (ULID), from `recipients[].id` on the envelope.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Replay protection. Retrying with the same key and the same request replays the first response byte for byte, with `Idempotency-Replayed: true`. The same key with a different request is `422 idempotency_key_reused`. Keys expire 24 hours after their first use.",
+            "schema": {
+              "type": "string",
+              "maxLength": 255
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The envelope, unchanged in state; the recipient's invitation was sent again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No envelope with that id in this credential's workspace, or no such recipient on it. Another tenant's id is indistinguishable from one that does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the recipient cannot be sent a new invitation. `details.reason` is `not_open` (the envelope is not out for signature) or `not_waiting` (the recipient has finished, only receives a copy, or their stage has not been reached).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`too_many_requests`, `details.reason` `too_soon`: an invitation or reminder went to this recipient within the cooldown. `details.retry_after_seconds` says when another may go.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that is unknown, revoked, or expired. `error.code` is `invalid_credential`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential is valid but was not granted the scope this endpoint requires (`error.code` is `insufficient_scope`), or it is an agent holding a person's OAuth token and that person's agent permissions in the workspace do not let their agents send, cancel or resend invitations (`error.code` is `agent_send_disabled`). A service credential is never refused `agent_send_disabled`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1179,22 +1343,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "meta"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/Event"
-                      }
-                    },
-                    "meta": {
-                      "$ref": "#/components/schemas/PageMeta"
-                    }
-                  }
+                  "$ref": "#/components/schemas/EventPage"
                 }
               }
             }
@@ -1293,6 +1442,99 @@
                       "$ref": "#/components/schemas/PageMeta"
                     }
                   }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No envelope with that id exists in this credential's workspace. Another tenant's id is indistinguishable from one that does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The envelope has not completed, so no artifact exists.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The envelope completed and this build published no artifact for it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that is unknown, revoked, or expired. `error.code` is `invalid_credential`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential is valid but was not granted the scope this endpoint requires. `error.code` is `insufficient_scope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An unexpected failure. The body carries no stack trace, no file path, and no SQL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/envelopes/{envelope}/download-links": {
+      "get": {
+        "tags": [
+          "Artifacts"
+        ],
+        "operationId": "getEnvelopeDownloadLinks",
+        "summary": "Short-lived signed links to the finished files.",
+        "description": "For a caller that must hand a download to someone holding no credential, such as an agent working through the MCP endpoint (docs/api/mcp-v1.md). Everything else should download from the routes above with its own credential. Each link names one file of this envelope, works with no credential, and expires fifteen minutes after it was issued; the expiry is inside the signature. The bytes still stream through this application, and nothing is presigned. A link outlives the credential it was issued to by at most those fifteen minutes. The same refusals as the artifact list: `409 not_completed` and `501 unsupported`.",
+        "parameters": [
+          {
+            "name": "envelope",
+            "in": "path",
+            "required": true,
+            "description": "The envelope's public id (ULID).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The links.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DownloadLinks"
                 }
               }
             }
@@ -1569,6 +1811,110 @@
         }
       }
     },
+    "/downloads/{envelope}/{artifact}": {
+      "get": {
+        "tags": [
+          "Artifacts"
+        ],
+        "operationId": "downloadSignedEnvelopeFile",
+        "summary": "Fetch a file through a signed download link.",
+        "description": "A `url` from `GET /envelopes/{envelope}/download-links`, exactly as returned. No credential: the signed URL is the authority, and it names one file. The envelope must still be completed and the artifact still published; the bytes stream through this application with the same headers as the authenticated download.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "envelope",
+            "in": "path",
+            "required": true,
+            "description": "The envelope's public id (ULID).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "artifact",
+            "in": "path",
+            "required": true,
+            "description": "An artifact id, or `evidence-bundle` for the whole export.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file's bytes.",
+            "headers": {
+              "X-Artifact-Sha256": {
+                "description": "Digest recorded at finalization. Absent for the evidence bundle.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "`attachment` with an ASCII filename.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`invalid_credential`: the link is not valid or has expired. Request new links.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: the envelope or the artifact no longer exists.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The envelope is no longer completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An unexpected failure. The body carries no stack trace, no file path, and no SQL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/contracts": {
       "get": {
         "tags": [
@@ -1645,22 +1991,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "meta"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/Contract"
-                      }
-                    },
-                    "meta": {
-                      "$ref": "#/components/schemas/PageMeta"
-                    }
-                  }
+                  "$ref": "#/components/schemas/ContractPage"
                 }
               }
             }
@@ -2113,7 +2444,7 @@
         ],
         "operationId": "requestContractImportUpload",
         "summary": "Start an upload-first import.",
-        "description": "Requires `contracts:write`. For a PDF too large to send as base64, up to 50 MB, and for every manifest line. Returns a `document_id` and a signed `upload_url`; PUT the raw bytes there, then name the `document_id` in `POST /contracts/import` or a manifest line within 24 hours. An upload is used by one import only.",
+        "description": "Requires `contracts:write`. For a PDF too large to send as base64, up to 50 MB, and for every manifest line. Returns a `document_id` and a signed `upload_url`; PUT the raw bytes there, then name the `document_id` in `POST /contracts/import`, a manifest line, or `POST /contracts/{contract}/notices` within 24 hours. An upload is used by one import only.",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -2893,22 +3224,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "meta"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/ContractHistoryEntry"
-                      }
-                    },
-                    "meta": {
-                      "$ref": "#/components/schemas/PageMeta"
-                    }
-                  }
+                  "$ref": "#/components/schemas/ContractHistoryPage"
                 }
               }
             }
@@ -2973,7 +3289,7 @@
         ],
         "operationId": "recordContractNotice",
         "summary": "Record a notice that was given but not signed here.",
-        "description": "Requires `contracts:write`. Adds a `termination`, `non_renewal_notice` or `notice` instrument with `source: recorded`, labelled \"Recorded — not signed\", placed in the history by the day it was given. A termination's effective date is recorded as the `termination_effective_date` term, so status and `terminates_on` follow at once; a non-renewal notice stops an auto-renewing contract at the end of its current term. The optional letter is stored like an imported document. Flags are worked out again. A legal hold does not prevent recording a notice.",
+        "description": "Requires `contracts:write`. Adds a `termination`, `non_renewal_notice` or `notice` instrument with `source: recorded`, labelled \"Recorded — not signed\", placed in the history by the day it was given. A termination's effective date is recorded as the `termination_effective_date` term, so status and `terminates_on` follow at once; a non-renewal notice stops an auto-renewing contract at the end of its current term. The optional letter, inline or as an upload named by `document_id`, is stored like an imported document. Flags are worked out again. A legal hold does not prevent recording a notice.",
         "parameters": [
           {
             "name": "contract",
@@ -3017,7 +3333,7 @@
             }
           },
           "404": {
-            "description": "No contract with that id in this credential's workspace.",
+            "description": "No contract with that id in this credential's workspace. Also `not_found` for a `document_id` that names no usable upload.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3198,6 +3514,26 @@
         "type": "http",
         "scheme": "bearer",
         "description": "A service credential in `Authorization`. Both syntaxes authenticate and are equivalent:\n\n    Authorization: esk_<prefix>_<secret>\n    Authorization: Bearer esk_<prefix>_<secret>\n\nThe raw form is accepted because the API this application is compatible with sends its key with no scheme. Native callers should use `Bearer`. Credentials are issued, rotated, and revoked from the console (`docs/operations/service-credentials.md`); there is no self-service route and no way to read a secret back."
+      },
+      "agentOAuth": {
+        "type": "oauth2",
+        "description": "A person's OAuth 2.1 access token, held by an agent they connected to one of their workspaces (docs/api/native-v1.md \"Authentication\"). Discovery: `/.well-known/oauth-protected-resource/api/v1` names this resource and its authorization server; clients register themselves at `/oauth/register` (public clients, S256 PKCE). Request tokens with `resource=<origin>/api/v1`: a token issued for the MCP endpoint is refused here. The person picks the workspace on the consent screen, and every request is also limited to what their role there allows. Available only where the deployment has turned the OAuth server on.",
+        "flows": {
+          "authorizationCode": {
+            "authorizationUrl": "/oauth/authorize",
+            "tokenUrl": "/oauth/token",
+            "refreshUrl": "/oauth/token",
+            "scopes": {
+              "envelopes:read": "Read envelopes, recipients, fields, and downloads",
+              "envelopes:write": "Create, send, patch, and cancel envelopes",
+              "templates:read": "Read templates and template versions",
+              "templates:write": "Create and version templates",
+              "contracts:read": "Read contracts and their instruments",
+              "contracts:write": "Record contract terms",
+              "webhooks:manage": "Administer webhook endpoints and inspect deliveries"
+            }
+          }
+        }
       }
     },
     "schemas": {
@@ -3220,6 +3556,7 @@
                 "enum": [
                   "invalid_credential",
                   "insufficient_scope",
+                  "agent_send_disabled",
                   "not_found",
                   "method_not_allowed",
                   "illegal_transition",
@@ -3238,6 +3575,7 @@
                   "too_many_requests",
                   "destination_refused",
                   "document_unavailable",
+                  "identity_provider_unavailable",
                   "unknown_event_name",
                   "unsupported",
                   "internal_error"
@@ -3281,7 +3619,10 @@
         ],
         "properties": {
           "credential": {
-            "type": "object",
+            "type": [
+              "object",
+              "null"
+            ],
             "properties": {
               "prefix": {
                 "type": "string",
@@ -3312,7 +3653,52 @@
                 ],
                 "format": "date-time"
               }
+            },
+            "description": "The service credential; null for an OAuth connection."
+          },
+          "connection": {
+            "type": "object",
+            "description": "Present only for an OAuth connection: the client the person authorized, and the resource its token was issued for (`rest` for this API, `mcp` for the MCP endpoint).",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "oauth"
+                ]
+              },
+              "client_id": {
+                "type": "string"
+              },
+              "client_name": {
+                "type": "string"
+              },
+              "resource": {
+                "type": "string",
+                "enum": [
+                  "rest",
+                  "mcp"
+                ]
+              }
             }
+          },
+          "person": {
+            "type": "object",
+            "description": "Present only for an OAuth connection: the person the agent acts for.",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            }
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "owner",
+              "admin",
+              "sender",
+              "auditor"
+            ],
+            "description": "Present only for an OAuth connection: the person's role in the workspace right now, which bounds every scope."
           },
           "workspace": {
             "type": "object",
@@ -3340,12 +3726,14 @@
                 "contracts:read",
                 "contracts:write",
                 "webhooks:manage",
-                "compat:firma-v1"
+                "compat:firma-v1",
+                "mcp:use"
               ]
             },
-            "description": "Exactly what was granted. Nothing is implied: `envelopes:write` does not grant `envelopes:read`."
+            "description": "Exactly what was granted. Nothing is implied: `envelopes:write` does not grant `envelopes:read`. For an OAuth connection, the token's scopes that the person's role in the workspace allows."
           }
-        }
+        },
+        "description": "What authenticated this request. For a service credential, `credential` describes it. For an agent holding a person's OAuth token, `credential` is null and `connection`, `person` and `role` say which client it is, whom it acts for, and their role in the workspace."
       },
       "Template": {
         "type": "object",
@@ -3474,6 +3862,51 @@
               "additionalProperties": true
             },
             "description": "The roles to be addressed. Each entry's `id` is the `recipients[].id` `POST /envelopes` expects."
+          },
+          "sender_fields": {
+            "type": "array",
+            "description": "The fields only the sender can fill, as `values` in `POST /envelopes` or `PATCH /envelopes/{envelope}`, keyed by `id`: a `read_only` field, which signers see as written, and a field whose recipient acts only after the agreement's content is frozen (a later stage, a second party sharing the first stage, or anyone in parallel mode). Sending refuses a `required` one left empty. Signature, initials and date-signed fields are never listed: only a recipient makes those, and the service dates them.",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "type",
+                "recipient_id",
+                "required",
+                "read_only"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "alias": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "A stable name for the field, usable as its key in `values`."
+                },
+                "type": {
+                  "type": "string"
+                },
+                "recipient_id": {
+                  "type": "string",
+                  "description": "The template recipient role the field belongs to."
+                },
+                "required": {
+                  "type": "boolean"
+                },
+                "read_only": {
+                  "type": "boolean"
+                }
+              }
+            }
           },
           "term_roles": {
             "type": "object",
@@ -3627,6 +4060,12 @@
       "EnvelopePatch": {
         "type": "object",
         "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Drafts only. Renames the draft; the name recipients see in their invitation. On an envelope that has been sent, `409 illegal_transition`."
+          },
           "values": {
             "type": "object",
             "additionalProperties": true,
@@ -3776,7 +4215,7 @@
                 "type": "null"
               }
             ],
-            "description": "Null for an envelope sent against no contract."
+            "description": "Null while nothing ties the envelope to a contract: a draft or an envelope in progress sent against none, or one that ended without completing."
           },
           "expires_in_hours": {
             "type": [
@@ -3811,6 +4250,22 @@
               "string",
               "null"
             ]
+          },
+          "console_url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Where a person in the workspace opens this agreement in the app, to review a draft and send it, or to follow it. Requires signing in; it grants nothing by itself."
+          },
+          "send_request": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SendRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The latest request an agent made to send this envelope and where it stands; null when no agent has asked."
           },
           "created_at": {
             "type": [
@@ -3939,6 +4394,87 @@
             ],
             "format": "date-time",
             "description": "When they were last nudged. Null means never reminded, which is a different fact from reminded long ago."
+          },
+          "delivery": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RecipientDelivery"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What is known about the last signing message this party was sent: their invitation or their latest reminder, whichever is newer. Null until one is sent. Present on `GET /envelopes/{envelope}` and the envelope every write returns; absent from lists, which would read it once per row."
+          }
+        }
+      },
+      "RecipientDelivery": {
+        "type": "object",
+        "required": [
+          "kind",
+          "state",
+          "at",
+          "bounce",
+          "needs_attention"
+        ],
+        "description": "Did the link reach them? The signing state cannot say: a recipient is `active` whether their invitation was delivered or bounced, and signing never depends on any of this (docs/delivery/mail.md).",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "invitation",
+              "reminder"
+            ],
+            "description": "Which message this is."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "sent_to_provider",
+              "accepted",
+              "delivered",
+              "bounced",
+              "complained",
+              "failed"
+            ],
+            "description": "The furthest the provider has reported. `bounced`, `complained` (marked as spam) and `failed` (given up on) mean it did not reach them."
+          },
+          "at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it reached that state."
+          },
+          "bounce": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The provider's bounce report, when it bounced.",
+            "properties": {
+              "type": {
+                "type": "string"
+              },
+              "sub_type": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "message": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "needs_attention": {
+            "type": "boolean",
+            "description": "True while that message did not reach them, they are still the one being waited on, and it went to their current address. Clears by itself on a delivered resend, a corrected address, their signing anyway, or the envelope closing."
           }
         }
       },
@@ -5810,7 +6346,7 @@
           "instrument_id",
           "instrument_contract_id"
         ],
-        "description": "The contract this envelope was sent against, and once it completes, the instrument it became and the contract that instrument is in now (which differs when the instrument was later moved, or when the contract named was no longer in the workspace at completion).",
+        "description": "The contract this envelope belongs to. Sent against a contract: that contract, and once it completes, the instrument it became and the contract that instrument is in now (which differs when the instrument was later moved, or when the contract named was no longer in the workspace at completion). Sent against none: null until it completes and starts one, then the `original` instrument it became and its contract.",
         "properties": {
           "contract_id": {
             "type": [
@@ -5821,6 +6357,7 @@
           "kind": {
             "type": "string",
             "enum": [
+              "original",
               "amendment",
               "renewal",
               "termination",
@@ -5828,7 +6365,7 @@
               "notice",
               "other"
             ],
-            "description": "What it is attached as."
+            "description": "What it is attached as. `original` is an envelope sent against no contract, which started the contract it names."
           },
           "restates": {
             "type": "boolean"
@@ -5838,7 +6375,8 @@
               "string",
               "null"
             ],
-            "format": "date"
+            "format": "date",
+            "description": "The effective date given when it was sent against a contract. Null for an `original`, whose dates are in the contract's terms."
           },
           "instrument_id": {
             "type": [
@@ -5895,7 +6433,14 @@
               "null"
             ],
             "contentEncoding": "base64",
-            "description": "Optional: the letter, a PDF, base64-encoded, at most 4.5 MB. Stored byte for byte and read back from `GET /contracts/{contract}/instruments/{instrument}/document`."
+            "description": "Optional: the letter, a PDF, base64-encoded, at most 4.5 MB. Stored byte for byte and read back from `GET /contracts/{contract}/instruments/{instrument}/document`. Not with `document_id`."
+          },
+          "document_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional, instead of `document`: an upload from `POST /contracts/import/uploads` whose bytes were PUT, for a letter up to 50 MB. Used once; an unknown, expired or used upload is `404`. Its file name is the upload's."
           },
           "file_name": {
             "type": [
@@ -6067,6 +6612,298 @@
             "type": "object",
             "additionalProperties": true,
             "description": "What changed, by type: instrument ids, kinds, term changes (`changes.<field>.from`/`to`), status `from`/`to`, flags `raised`/`cleared`, a move's contracts, sequences and `reason`, a hold's `reason`."
+          }
+        }
+      },
+      "TemplatePage": {
+        "type": "object",
+        "description": "A page of published templates. Named so that it can be referred to; the shape is every list's: `data` and `meta`.",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Template"
+            }
+          },
+          "meta": {
+            "$ref": "#/components/schemas/PageMeta"
+          }
+        }
+      },
+      "EnvelopeSummaryPage": {
+        "type": "object",
+        "description": "A page of envelope summaries. Named so that it can be referred to; the shape is every list's: `data` and `meta`.",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EnvelopeSummary"
+            }
+          },
+          "meta": {
+            "$ref": "#/components/schemas/PageMeta"
+          }
+        }
+      },
+      "EventPage": {
+        "type": "object",
+        "description": "A page of events. Named so that it can be referred to; the shape is every list's: `data` and `meta`.",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Event"
+            }
+          },
+          "meta": {
+            "$ref": "#/components/schemas/PageMeta"
+          }
+        }
+      },
+      "ContractPage": {
+        "type": "object",
+        "description": "A page of contracts. Named so that it can be referred to; the shape is every list's: `data` and `meta`.",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Contract"
+            }
+          },
+          "meta": {
+            "$ref": "#/components/schemas/PageMeta"
+          }
+        }
+      },
+      "ContractHistoryPage": {
+        "type": "object",
+        "description": "A page of history entries. Named so that it can be referred to; the shape is every list's: `data` and `meta`.",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContractHistoryEntry"
+            }
+          },
+          "meta": {
+            "$ref": "#/components/schemas/PageMeta"
+          }
+        }
+      },
+      "DownloadLink": {
+        "type": "object",
+        "required": [
+          "kind",
+          "artifact_id",
+          "document_position",
+          "filename",
+          "content_type",
+          "sha256",
+          "bytes",
+          "url"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "An artifact's `kind`, or `evidence_bundle` for the whole export as one zip.",
+            "examples": [
+              "executed_pdf",
+              "evidence_bundle"
+            ]
+          },
+          "artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The artifact's `id`. Null for the evidence bundle, which is built on demand."
+          },
+          "document_position": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "As on the artifact."
+          },
+          "filename": {
+            "type": "string"
+          },
+          "content_type": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The digest recorded at finalization. Null for the evidence bundle; its `manifest.json` carries a digest for every member."
+          },
+          "bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Null for the evidence bundle."
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Absolute, signed, and expiring at `expires_at`. Fetch it with no credential."
+          }
+        }
+      },
+      "DownloadLinks": {
+        "type": "object",
+        "required": [
+          "expires_at",
+          "links"
+        ],
+        "description": "Signed links to every file of a completed envelope: each published artifact, then the evidence bundle.",
+        "properties": {
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When every link in this response stops working: fifteen minutes after it was issued."
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DownloadLink"
+            }
+          }
+        }
+      },
+      "SendRequest": {
+        "type": "object",
+        "description": "An agent's request to send a draft it was not allowed to send itself. A person in the workspace approves it (the envelope is then sent as them, exactly as the draft stood when the agent asked) or declines it, with a reason the agent can read. Any edit to the draft, a send or cancel by a person, or `expires_at` passing settles it otherwise. `state` is where it stands now: a pending request whose time has passed reads `expired`, and one whose draft has changed reads `invalidated`, even before anything has recorded that.",
+        "required": [
+          "id",
+          "state",
+          "requested_at",
+          "expires_at",
+          "requested_via",
+          "requested_by",
+          "content_sha256"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "approved",
+              "declined",
+              "expired",
+              "invalidated"
+            ],
+            "description": "`pending`: waiting for a person. `approved`: a person approved it and the envelope was sent as them. `declined`: a person declined it; see `decline_reason`. `expired`: nobody decided before `expires_at`. `invalidated`: the request no longer describes the envelope; see `invalidated_reason`."
+          },
+          "requested_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "requested_via": {
+            "type": "string",
+            "enum": [
+              "mcp",
+              "rest"
+            ]
+          },
+          "requested_by": {
+            "type": "object",
+            "required": [
+              "type",
+              "name",
+              "client_name"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "person",
+                  "service_credential"
+                ],
+                "description": "`person`: an agent acting for a person with their OAuth token. `service_credential`: a service credential."
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The person's name, or the service credential's label."
+              },
+              "client_name": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The OAuth client acting for the person; null for a service credential."
+              }
+            }
+          },
+          "content_sha256": {
+            "type": "string",
+            "description": "The digest of the draft as it stood when the agent asked: its title, documents, recipients, filled-in values, contract and settings. What a person approves is exactly this."
+          },
+          "settled_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "settled_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of the person who approved or declined it."
+          },
+          "decline_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the person who declined it wrote, if anything."
+          },
+          "invalidated_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "draft_changed",
+              "envelope_sent",
+              "envelope_closed",
+              null
+            ],
+            "description": "`draft_changed`: the draft was edited after the agent asked. `envelope_sent`: a person sent it. `envelope_closed`: it was cancelled or otherwise left `draft` unsent."
           }
         }
       }

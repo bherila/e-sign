@@ -23,6 +23,11 @@ use Illuminate\Http\Response;
  * the sender to send it again — so that is what the page says, whichever refusal produced
  * it.
  *
+ * The agreement's title follows the same rule. A caller passes it only once the request has
+ * shown a live credential for that envelope — an invitation token that resolved, or a session
+ * — and never on the strength of an envelope identifier alone, which is in the URL of every
+ * refusal and proves nothing about who is holding it.
+ *
  * Rate limiting is the exception that proves the rule. It is not a statement about the
  * credential, the same request may well succeed later, and the answer therefore carries
  * `Retry-After` and a different status. It still does not say *which* ceiling was hit:
@@ -31,12 +36,23 @@ use Illuminate\Http\Response;
  */
 trait RendersGuestRefusals
 {
-    /** 403 with the same page for every access refusal. */
-    protected function refuse(GuestAccessDenied $denied, ?string $agreementTitle = null): Response
-    {
+    /**
+     * 403 with the same page for every access refusal.
+     *
+     * `$reverifyUrl` is passed for a refused invitation link, and for every refused invitation
+     * link alike, whatever the reason: it is the "Send me a code" button, which re-verifies the
+     * mailbox from a spent link (`SpentLinkReverification`). Offering it only where the token
+     * was spent would make the button itself the oracle the page exists to avoid.
+     */
+    protected function refuse(
+        GuestAccessDenied $denied,
+        ?string $agreementTitle = null,
+        ?string $reverifyUrl = null,
+    ): Response {
         return response()->view('signing.unavailable', [
             'reason' => $denied->reason,
             'title' => $agreementTitle,
+            'reverifyUrl' => $reverifyUrl,
         ], 403);
     }
 

@@ -2,7 +2,8 @@
 #
 # Wait for every already-running eSign Artisan invocation before shared storage
 # is moved into the atomic deployment area. The shared action has already
-# paused eSign's tagged cron lines and put the selected release into maintenance
+# paused cron (it removes the host cron wrapper's gate marker, so no new
+# scheduler or worker tick starts) and put the selected release into maintenance
 # mode. The bounded queue worker (esign:queue:work-bounded, started by cron every
 # minute) and any manual command must finish here instead of racing a storage move.
 #
@@ -45,8 +46,10 @@ while :; do
         test "$process_uid" = "$expected_uid" || continue
 
         executable=$(readlink -f -- "$process/exe" 2>/dev/null || true)
+        # The PHP CLI, also under a versioned name: /usr/bin/php is often an
+        # alternatives link to php8.5, and /proc/<pid>/exe names the real binary.
         case ${executable##*/} in
-            php | php-cgi | lsphp | ea-php*) ;;
+            php | php[0-9]* | php-cgi | php-cgi[0-9]*) ;;
             *) continue ;;
         esac
 

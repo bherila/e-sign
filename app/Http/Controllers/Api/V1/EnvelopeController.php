@@ -4,11 +4,15 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Domain\Identity\Audit\AuditChannel;
 use App\Domain\Integration\Native\EnvelopeCatalog;
 use App\Domain\Integration\Native\EnvelopeService;
+use App\Domain\Integration\SendRequests\SendRequester;
+use App\Domain\Integration\SendRequests\SendRequests;
 use App\Http\Requests\Api\V1\CancelEnvelopeRequest;
 use App\Http\Requests\Api\V1\EnvelopeRequest;
 use App\Http\Requests\Api\V1\ListEnvelopesRequest;
+use App\Http\Requests\Api\V1\ResendInvitationRequest;
 use App\Http\Requests\Api\V1\StoreEnvelopeRequest;
 use App\Http\Requests\Api\V1\UpdateEnvelopeRequest;
 use App\Http\Resources\Api\V1\EnvelopeResource;
@@ -18,7 +22,7 @@ use Illuminate\Http\JsonResponse;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
- * The envelope lifecycle, as five calls.
+ * The envelope lifecycle, as six calls.
  *
  * Every one of them delegates to {@see EnvelopeService}, which delegates in turn to the
  * signing state machine. There is no rule in this class about who may act, when, or what a
@@ -31,7 +35,8 @@ use Symfony\Component\HttpFoundation\Response;
  * | Situation | Status |
  * |---|---|
  * | created | `201` |
- * | read, patched, sent, cancelled | `200` |
+ * | send asked for, waiting for a person to approve it (an agent that may not send) | `202` |
+ * | read, patched, sent, cancelled, invitation resent | `200` |
  * | id belongs to another workspace, or to nothing | `404` |
  * | the transition is illegal from this state (send twice, cancel a completed envelope) | `409` |
  * | the request or a value in it is wrong | `422` |
@@ -44,6 +49,8 @@ class EnvelopeController extends ApiController
     public function __construct(
         private readonly EnvelopeService $envelopes,
         private readonly EnvelopeCatalog $catalog,
+        private readonly SendRequests $sendRequests,
+        private readonly AuditChannel $channel,
     ) {}
 
     /**
@@ -59,6 +66,11 @@ class EnvelopeController extends ApiController
                 $request->search(),
                 $request->cursor(),
                 $request->limit(),
+                createdFrom: $request->createdFrom(),
+                createdBefore: $request->createdBefore(),
+                completedFrom: $request->completedFrom(),
+                completedBefore: $request->completedBefore(),
+                recipientEmail: $request->recipientEmail(),
             ),
             EnvelopeSummaryResource::class,
         );
@@ -66,12 +78,11 @@ class EnvelopeController extends ApiController
 
     public function store(StoreEnvelopeRequest $request): JsonResponse
     {
-        $request->assertMaySendAgainstContract();
-
         $envelope = $this->envelopes->create(
             $request->workspace(),
             $request->envelopeInput(),
             $request->credential(),
+            $request->person(),
         );
 
         return $this->item(
@@ -90,15 +101,15 @@ class EnvelopeController extends ApiController
      */
     public function update(UpdateEnvelopeRequest $request): JsonResponse
     {
-        $request->assertMaySendAgainstContract();
-
         $envelope = $this->envelopes->updateDraft(
             $request->envelope(),
             $request->prefills(),
             $request->recipientCorrections(),
             $request->credential(),
+            $request->person(),
             contract: $request->contractLink(),
             contractSpecified: $request->contractSpecified(),
+            title: $request->title(),
         );
 
         return $this->item(EnvelopeResource::make($envelope)->resolve($request));
@@ -113,7 +124,23 @@ class EnvelopeController extends ApiController
      */
     public function send(EnvelopeRequest $request): JsonResponse
     {
-        $envelope = $this->envelopes->send($request->envelope());
+        // An agent that may not send asks instead (issue #252): the request is recorded on the
+        // draft, a person approves or declines it in the app, and the answer is `202` with the
+        // draft, its `send_request`, and `approval: pending`. Asking again while one is pending
+        // returns that one.
+        $requester = SendRequester::forSend($request->principal(), $this->channel);
+
+        if ($requester !== null) {
+            $this->sendRequests->request($request->envelope(), $requester);
+            $envelope = $request->envelope()->refresh()->load('recipients');
+
+            return $this->item(
+                [...EnvelopeResource::make($envelope)->resolve($request), 'approval' => 'pending'],
+                Response::HTTP_ACCEPTED,
+            );
+        }
+
+        $envelope = $this->envelopes->send($request->envelope(), $request->credential(), $request->person());
 
         return $this->item(EnvelopeResource::make($envelope)->resolve($request));
     }
@@ -129,7 +156,21 @@ class EnvelopeController extends ApiController
      */
     public function cancel(CancelEnvelopeRequest $request): JsonResponse
     {
-        $envelope = $this->envelopes->cancel($request->envelope(), $request->reason());
+        $envelope = $this->envelopes->cancel($request->envelope(), $request->reason(), $request->credential(), $request->person());
+
+        return $this->item(EnvelopeResource::make($envelope)->resolve($request));
+    }
+
+    /**
+     * "Resend invitation" for one recipient: the sender's button and the facade's resend, on this
+     * API. A fresh link, the previous one revoked, a new message; refused when the agreement is
+     * not out for signature (`409 conflict`, `details.reason` `not_open`), when this recipient is
+     * not the one being waited on (`not_waiting`), or inside the cooldown since their last
+     * message (`429 too_many_requests`, `details.retry_after_seconds`).
+     */
+    public function resendInvitation(ResendInvitationRequest $request): JsonResponse
+    {
+        $envelope = $this->envelopes->resendInvitation($request->envelope(), $request->recipientId(), $request->credential(), $request->person());
 
         return $this->item(EnvelopeResource::make($envelope)->resolve($request));
     }

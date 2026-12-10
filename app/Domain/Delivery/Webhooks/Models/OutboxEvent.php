@@ -21,6 +21,11 @@ use RuntimeException;
  * silently invalidate signatures already delivered, so the model refuses
  * updates and deletes the way the audit trail does.
  *
+ * One column is not part of the event: `fanned_out_at`, the relay's bookkeeping
+ * for whether the event's first attempts exist yet. It is written only by
+ * `WebhookDispatcher::fanOut()`, through the query builder, so the model's
+ * refusal to update still holds for everything a receiver can see.
+ *
  * @property int $id
  * @property string $public_id
  * @property int $workspace_id
@@ -29,6 +34,7 @@ use RuntimeException;
  * @property string $canonical_body
  * @property CarbonImmutable $occurred_at
  * @property CarbonImmutable|null $created_at
+ * @property CarbonImmutable|null $fanned_out_at
  */
 class OutboxEvent extends Model
 {
@@ -48,6 +54,7 @@ class OutboxEvent extends Model
             'payload' => 'array',
             'occurred_at' => 'immutable_datetime',
             'created_at' => 'immutable_datetime',
+            'fanned_out_at' => 'immutable_datetime',
         ];
     }
 

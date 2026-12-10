@@ -28,7 +28,8 @@ use Illuminate\Support\Facades\DB;
  * 1. The row is rewritten by the state machine's `correct_contact` transition, which decides
  *    whether the correction is allowed at all (EnvelopeStateMachine::correctRecipientContact()).
  * 2. When the address changed, everything the old address was given stops working: every live
- *    signing link is revoked, every open signing session is ended, and every code sent to it is
+ *    signing link is revoked (and every spent one, which could otherwise ask for a code to
+ *    re-verify the mailbox), every open signing session is ended, and every code sent to it is
  *    burned, verified or not. Whoever holds the old mailbox can do nothing from here on, whether
  *    it is a stranger who received a mistyped invitation or a former address of the right person.
  * 3. The correction is audited by who asked and what changed — `name`, `email` or both — but not
@@ -94,6 +95,9 @@ final readonly class RecipientContactCorrector
     private function withdrawFromOldAddress(EnvelopeRecipient $recipient): void
     {
         $this->invitations->revokeAllFor($recipient, 'contact_corrected');
+        // A spent link can still ask for a code to re-verify the mailbox it went to. That
+        // mailbox is no longer this recipient's, so the link is withdrawn too.
+        $this->invitations->revokeAllSpentFor($recipient, 'contact_corrected');
 
         SigningSession::query()
             ->where('recipient_id', $recipient->getKey())

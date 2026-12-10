@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Domain\Integration\Native;
 
-use App\Domain\Identity\Credentials\ServiceCredential;
 use App\Domain\Integration\Native\Models\IdempotencyKey;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\QueryException;
@@ -106,9 +105,9 @@ final class IdempotencyStore
      *
      * @throws ApiException On reuse with a different request, or on a claim still in flight.
      */
-    public function claim(ServiceCredential $credential, string $key, string $requestHash): ?IdempotentResponse
+    public function claim(IdempotencyOwner $owner, string $key, string $requestHash): ?IdempotentResponse
     {
-        $existing = $this->existing($credential, $key);
+        $existing = $this->existing($owner, $key);
 
         if ($existing !== null) {
             return $this->replay($existing, $requestHash);
@@ -116,14 +115,14 @@ final class IdempotencyStore
 
         try {
             IdempotencyKey::query()->create([
-                'credential_id' => $credential->getKey(),
+                ...$owner->attributes(),
                 'key' => $key,
                 'request_hash' => $requestHash,
             ]);
         } catch (QueryException) {
             // Another request claimed the same key between the read and the insert. The
             // unique index is the authority; re-read and answer from whatever it holds.
-            $raced = $this->existing($credential, $key);
+            $raced = $this->existing($owner, $key);
 
             if ($raced === null) {
                 throw ApiException::of(
@@ -145,10 +144,10 @@ final class IdempotencyStore
      * payload and retries with the same key gets a real attempt rather than its own old
      * error back.
      */
-    public function complete(ServiceCredential $credential, string $key, int $status, string $body): void
+    public function complete(IdempotencyOwner $owner, string $key, int $status, string $body): void
     {
         $row = IdempotencyKey::query()
-            ->where('credential_id', $credential->getKey())
+            ->where($owner->column, $owner->value)
             ->where('key', $key)
             ->first();
 
@@ -169,10 +168,10 @@ final class IdempotencyStore
     }
 
     /** Release a claim whose request never produced a response (an exception, a crash). */
-    public function release(ServiceCredential $credential, string $key): void
+    public function release(IdempotencyOwner $owner, string $key): void
     {
         IdempotencyKey::query()
-            ->where('credential_id', $credential->getKey())
+            ->where($owner->column, $owner->value)
             ->where('key', $key)
             ->whereNull('response_status')
             ->delete();
@@ -190,10 +189,10 @@ final class IdempotencyStore
         return IdempotencyKey::query()->where('created_at', '<=', $cutoff)->delete();
     }
 
-    private function existing(ServiceCredential $credential, string $key): ?IdempotencyKey
+    private function existing(IdempotencyOwner $owner, string $key): ?IdempotencyKey
     {
         $row = IdempotencyKey::query()
-            ->where('credential_id', $credential->getKey())
+            ->where($owner->column, $owner->value)
             ->where('key', $key)
             ->first();
 

@@ -16,8 +16,9 @@ use Illuminate\Testing\TestResponse;
  *
  * Each person is a subject with a credential generation, which a test can reset (a new
  * generation, as a password reset at the provider does), disable (inactive) or take offline
- * (the status endpoint answers 503). Status requests are counted, so a test can say the
- * provider was never asked.
+ * (the status endpoint answers 503). A test can also give the provider a recovery epoch and
+ * raise it, as a provider restored from a backup does. Status requests are counted, so a test
+ * can say the provider was never asked.
  *
  * The using test must run in SSO mode (`$envOverrides = ['ESIGN_AUTH_MODE' => 'sso']`) for
  * the callback route to exist.
@@ -32,6 +33,9 @@ trait FakesProviderIdentity
     private array $providerIdentities = [];
 
     private bool $providerOffline = false;
+
+    /** The provider's recovery epoch, reported at sign-in and in every active status; null: none. */
+    private ?int $providerRecoveryEpoch = null;
 
     private int $providerStatusRequests = 0;
 
@@ -67,7 +71,8 @@ trait FakesProviderIdentity
 
                 return Http::response($generation === null
                     ? ['contract_version' => 1, 'active' => false]
-                    : ['contract_version' => 1, 'active' => true, 'subject' => $subject, 'credential_version' => $generation]);
+                    : ['contract_version' => 1, 'active' => true, 'subject' => $subject, 'credential_version' => $generation]
+                        + ($this->providerRecoveryEpoch === null ? [] : ['recovery_epoch' => $this->providerRecoveryEpoch]));
             }
             if ($request->url() === self::PROVIDER_URL.'/oauth/token') {
                 return Http::response(['access_token' => 'synthetic-provider-access-token']);
@@ -94,6 +99,12 @@ trait FakesProviderIdentity
     protected function takeProviderOffline(bool $offline = true): void
     {
         $this->providerOffline = $offline;
+    }
+
+    /** The recovery epoch the provider reports; raising it is what a restore from backup does. */
+    protected function providerRecoveryEpoch(?int $epoch): void
+    {
+        $this->providerRecoveryEpoch = $epoch;
     }
 
     /** A local account bound to the provider subject, as the SSO callback leaves it. */
@@ -125,6 +136,7 @@ trait FakesProviderIdentity
             'name' => 'Bound '.$subject,
             'email' => $subject.'@example.test',
             'credential_version' => $generation,
+            'recovery_epoch' => $this->providerRecoveryEpoch,
         ], static fn (mixed $value): bool => $value !== null);
 
         return $this->withSession([

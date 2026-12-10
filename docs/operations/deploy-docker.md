@@ -138,7 +138,13 @@ from the database. See [`backups.md`](backups.md).
 | `OAUTH_PROVIDER`, `OAUTH_PROVIDER_URL` | Issuer. |
 | `OAUTH_CLIENT_ID` | Per-environment client id. |
 | `OAUTH_CLIENT_SECRET` | **Secret.** |
-| `OAUTH_REDIRECT_URI` | Must match the registered callback for `APP_URL`. |
+| `OAUTH_REDIRECT_URI` | Optional: defaults to `APP_URL` + `/auth/callback`. Set it only if the provider has a different callback registered. |
+
+### OAuth for agents (optional — off unless set)
+
+| Variable | Notes |
+|---|---|
+| `PASSPORT_PRIVATE_KEY`, `PASSPORT_PUBLIC_KEY` | **Secret** (the private half). The RSA pair that signs and verifies access tokens, one line each with newlines written as `\n`; generate it as [agent-oauth.md](agent-oauth.md#docker) shows. Setting both is what lets people connect agents to one of their workspaces with OAuth ([agent-oauth.md](agent-oauth.md)); unset, the OAuth server answers nothing. Set them here, not as `passport:keys` files: the containers keep no `storage/` between restarts. Not related to the SSO variables above: those make e-sign a client of an identity provider, this makes it a server for agents. |
 
 ### Document sealing — **worker only in principle; every container gets these vars, but only `esign-worker` mounts the files they point at**
 
@@ -207,6 +213,28 @@ job starts the production image and asserts `document_isolation` is `ok` through
 Override these in `/etc/esign/esign.env` only deliberately: `auto` accepts the in-process fallback, and
 a different binary must be a CLI of the same PHP version with the required extensions. See
 `docs/operations/health.md` for the probe.
+
+### Evidence export: memory and temporary space
+
+The evidence export (the `evidence-bundle` downloads of the REST API, signed download links and
+the agreement page) runs in the **web** container, inside the request. It never holds a member in PHP memory:
+each file is streamed from storage into a private staging file (`0600`, in a `0700` directory under
+`sys_get_temp_dir()`), hashed on the way, and the ZIP is built from those files
+(`App\Domain\Evidence\Finalization\ExportStaging`). What it needs at the configured ceilings:
+
+| | At the ceilings | Where the number comes from |
+|---|---|---|
+| Largest single document | 32 MiB | `ESIGN_DOCUMENTS_MAX_BYTES` (`config/esign.php` → `documents.max_bytes`) |
+| Largest document set | 20 documents, 100 MiB of reviewed revisions | `DocumentSet::MAX_DOCUMENTS`, `DocumentSet::MAX_TOTAL_BYTES` |
+| Export members | about 300 MiB: the reviewed revisions, one executed PDF per set member, and the combined executed PDF (each executed PDF is its revisions plus the completion report); about 400 MiB when normalization keeps a separate original upload per document | `EvidenceExporter` |
+| PHP memory (`memory_limit`) | about 1–2 MiB over the request's baseline, independent of the export's size | `tests/Feature/Evidence/EvidenceExportMemoryTest.php` measures 1.2 MB of peak growth exporting 48 MiB of incompressible members; the previous in-memory exporter grew by 101 MB on the same set, about twice the member total, which at the ceilings (600–800 MiB) is over the shipped 512 MB `memory_limit` |
+| Temporary space (`/tmp`) | about twice the member total, 600–800 MiB, at the moment the archive is closed: the staged copies plus the archive itself (PDF members barely compress) | The staged copies are removed before the response starts; the archive when the download finishes or the request ends |
+
+`/tmp` is a `tmpfs` in `docker-compose.prod.example.yml`, and tmpfs pages are charged to the
+container's memory cgroup. If the web container has a memory limit (the example's commented `1G`),
+an export at the ceilings can need most of it for temporary files alone, on top of PHP-FPM's
+workers. Either give the web container room for that (about 1 GiB over its normal working set), or
+mount a disk-backed volume at `/tmp` instead of the tmpfs. Smaller exports scale down linearly.
 
 ## Key directory contract (`/etc/esign/keys`, mounted `:ro` into `esign-worker` only)
 

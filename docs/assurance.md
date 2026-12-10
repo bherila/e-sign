@@ -221,8 +221,13 @@ Three points that are easy to get wrong and are pinned by tests:
 - **An object store's ETag is never any of these.** An ETag is a transfer checksum whose
   algorithm depends on how the object was uploaded. A test greps the whole of `app/` for the
   word and fails if it appears.
-- **The manifest is not signed**, deliberately. Signing an inventory of one's own evidence with
-  the same key adds no independent assurance. The seal that matters is inside the executed PDF.
+- **The export manifest is sealed, and that is still the service vouching for itself.**
+  `manifest.json.p7s` is a detached CMS signature over the exact manifest bytes, made at export
+  time by the active seal key. It means the export cannot be rewritten consistently after it
+  left the service without that key. It adds no independent assurance: a party who does not
+  trust the service's copy of the evidence has no more reason to trust its signature over its own
+  list of it. An export made with no usable seal key says plainly that its manifest is unsealed
+  ([finalization.md](evidence/finalization.md#the-export-manifest-is-sealed)).
 
 The recorded evidence about a *person* is deliberately narrow: an identity snapshot, the
 claimed organizational capacity, the verification method and its result, the consent version
@@ -236,8 +241,8 @@ identity proof** and nothing in the pipeline treats them as any.
 
 | Tool | What it is run against | What it establishes |
 |---|---|---|
-| **pyHanko** (+ `pyhanko-cli`; the current release, unpinned, so validator fixes are picked up), in the `validation` CI job via `scripts/validate-seal.sh` | every committed synthetic artifact in `tests/Fixtures/validation/`, **resealed first** | the CMS verifies over the byte-ranged content, the signer's certificate chains to a configured anchor, and the signature covers the whole file |
-| **European Commission DSS 6.5**, in the `pades-profile` CI job via `scripts/validate-pades-profile.sh` | the same artifacts, **committed bytes, not resealed**, against `tests/Fixtures/validation/pades-profile-manifest.tsv`; the two seal-key rotation artifacts under **both** anchors | which ETSI EN 319 142-1 baseline profile each signature actually satisfies — reported as a `SignatureLevel` — plus DSS's own AdES conclusion and a separate conclusion per timestamp token |
+| **pyHanko** (+ `pyhanko-cli`; the current release, unpinned, so validator fixes are picked up), in the `validation` CI job via `scripts/validate-seal.sh` | every synthetic validation artifact, **sealed once by the change under test** in the `seal-candidates` job and SHA-256-verified before validation | the CMS verifies over the byte-ranged content, the signer's certificate chains to a configured anchor, and the signature covers the whole file |
+| **European Commission DSS 6.5**, in the `pades-profile` CI job via `scripts/validate-pades-profile.sh` | the **same verified candidate bytes** pyHanko judged, plus the committed specimens as a regression corpus, never resealed, against `tests/Fixtures/validation/pades-profile-manifest.tsv`; the two seal-key rotation artifacts under **both** anchors | which ETSI EN 319 142-1 baseline profile each signature actually satisfies — reported as a `SignatureLevel` — plus DSS's own AdES conclusion and a separate conclusion per timestamp token |
 | **`ArtifactValidator`** (in-process, tc-lib-pdf) | the sealer's own output, before it is returned | the produced artifact reaches the level that was requested; below it, `SealFailedException` |
 
 The two external validators share no code, run in separate CI jobs so that neither's

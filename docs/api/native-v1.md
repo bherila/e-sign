@@ -34,6 +34,16 @@ exists, and one forgotten comparison is a cross-tenant read
 
 ## Authentication
 
+Two ways in, accepted on every route below:
+
+1. **A service credential** — an integration's own key, issued by an operator for one workspace
+   ([below](#service-credentials)).
+2. **A person's OAuth connection** — an agent acting for one person in one of their workspaces,
+   which the person approves in the browser ([below](#oauth-for-a-persons-agent)). Only where the
+   deployment has turned the OAuth server on.
+
+### Service credentials
+
 A service credential in `Authorization`. Both syntaxes authenticate and are equivalent:
 
 ```http
@@ -61,6 +71,64 @@ attempt cost a query and a log line
 ([docs/security/review-2026-09.md](../security/review-2026-09.md), finding A-1). Set the value to
 `0` where an edge proxy already owns the ceiling.
 
+### OAuth for a person's agent
+
+Where the deployment has configured its token signing keys
+([docs/operations/agent-oauth.md](../operations/agent-oauth.md)), e-sign is also an OAuth 2.1
+authorization server, and an agent can act **for one person in one workspace** with a short-lived
+access token instead of a shared key (issue #242). The flow a client library runs by itself:
+
+1. **Discovery.** A request without a token is answered `401` with
+   `WWW-Authenticate: Bearer ..., resource_metadata="<origin>/.well-known/oauth-protected-resource/api/v1"`.
+   That document (RFC 9728) names the resource, `<origin>/api/v1`, and the authorization server;
+   `/.well-known/oauth-authorization-server` (RFC 8414) lists its endpoints and scopes.
+2. **Registration.** The client registers itself at `POST /oauth/register` (RFC 7591) as a public
+   client: no secret, `token_endpoint_auth_method` `none`, a loopback or HTTPS redirect URI.
+3. **Consent.** The person signs in and is sent to `GET /oauth/authorize` with S256 PKCE and
+   `resource=<origin>/api/v1`. The screen names the client, lists what it asks for, and makes the
+   person **pick one workspace** from those they belong to, with their role in each. A workspace
+   they do not belong to is refused (`403`), and nothing the client sends can choose it for them.
+4. **Token.** `POST /oauth/token` exchanges the code (with `code_verifier` and the same
+   `resource`). Access tokens last 15 minutes; refresh tokens 30 days, and each is used once.
+5. **Calls.** `Authorization: Bearer <access token>`, exactly like a service credential.
+
+What a call may do is decided again on every request:
+
+- **One workspace.** The token is bound, on the server, to the workspace the person picked. It
+  never reads or writes another, even one the same person belongs to.
+- **The role is a ceiling.** The token's scopes count only as far as the person's role in that
+  workspace allows them today ([the map](#scopes-and-roles)). An `auditor` connection reads and
+  never writes, whatever it was granted; a role change applies to the next request, and removing
+  the person from the workspace revokes the connection's tokens there.
+- **One audience.** A token for `<origin>/api/v1` is refused by the MCP endpoint and a token for
+  the MCP endpoint is refused here, both `401 invalid_credential` with the challenge above.
+- **A disabled account** cannot hold or use a connection.
+
+`GET /me` answers an OAuth caller with `credential: null` and a `connection` (`type` `oauth`, the
+client's id and name, and `resource`), the `person`, their `role`, the workspace, and the scopes in
+effect now. What the connection writes is audited as the person, with the client's id and name
+(`oauth_client`) beside it. `compat:firma-v1` is never available over OAuth: the compatibility
+facade takes service credentials only.
+
+A connection also follows the person's **agent permissions** in the workspace
+([workspace-settings.md](../operations/workspace-settings.md#agent-permissions)), set by owners and
+administrators for each member and narrowed by the person themselves:
+
+- **Connect.** While the person may not connect agents to the workspace, consent cannot choose it,
+  no token is issued or refreshed for it, and a token already held is answered `401`; turning it
+  off revokes every token their clients hold there.
+- **Send.** Unless the person's agents may send, cancelling an envelope and resending an
+  invitation (`POST /envelopes/{envelope}/cancel`,
+  `POST /envelopes/{envelope}/recipients/{recipient}/resend`) answer `403 agent_send_disabled`
+  before anything runs, and nothing is stored against the `Idempotency-Key`, so the same request
+  works once it is allowed. Sending (`POST /envelopes/{envelope}/send`) asks instead: it answers
+  `202` with a send request for a person to approve ([Asking to send](#asking-to-send)). A
+  caller without `envelopes:write` is told `insufficient_scope` first. Everything else, drafts
+  included, is unaffected; the MCP send tools follow the same permission
+  ([mcp-v1.md](mcp-v1.md#sending)).
+
+Service credentials are not affected: an integration sends as its scopes allow.
+
 There is deliberately **no** overall request limit on this API. Choosing one without knowing an
 integration's polling volume is an outage waiting for a busy afternoon; rate limiting the whole
 surface belongs at the edge, where the operator can see the traffic.
@@ -71,11 +139,23 @@ surface belongs at the edge, where the operator can see the traffic.
 |---|---|
 | `templates:read` | `GET /templates`, `GET /templates/{template}` |
 | `envelopes:read` | `GET /envelopes/{envelope}` and everything under it |
-| `envelopes:write` | `POST /envelopes`, `PATCH`, `send`, `cancel` |
+| `envelopes:write` | `POST /envelopes`, `PATCH`, `send`, `cancel`, `recipients/{recipient}/resend` |
 | `contracts:read` | `GET /contracts`, `GET /contracts/{contract}`, `GET /contracts/{contract}/history`, `GET /contracts/{contract}/instruments/{instrument}/document` |
 | `contracts:write` | `POST /contracts/{contract}/instruments/{instrument}/terms`, `POST /contracts/{contract}/notices`, `POST /contracts/{contract}/instruments/{instrument}/move`, `POST /contracts/import`, `POST /contracts/import/manifests`, `POST /contracts/import/uploads`; and, with `envelopes:write`, a `contract` on `POST /envelopes` or `PATCH /envelopes/{envelope}` |
 | `webhooks:manage` | everything under `/webhooks/endpoints` |
+| `mcp:use` | `/mcp`, the MCP endpoint ([mcp-v1.md](mcp-v1.md)). Admission only: each tool also needs the scope of the route it calls |
 | *(none)* | `GET /me`, `GET /openapi.json` |
+
+#### Scopes and roles
+
+An OAuth connection's scopes are cut down to the person's role in its workspace
+(`App\Domain\Identity\OAuth\AgentScopeCeiling`, the only place this is decided):
+
+| Role | Scopes a connection may use |
+|---|---|
+| `owner`, `admin` | every scope above except `compat:firma-v1` |
+| `sender` | every scope above except `webhooks:manage` and `compat:firma-v1` |
+| `auditor` | `envelopes:read`, `templates:read`, `contracts:read`, `mcp:use` |
 
 **Nothing is implied.** `envelopes:write` does not grant `envelopes:read`; an integration that
 reads and writes is granted both. Implication rules read as convenience and behave as privilege
@@ -108,6 +188,7 @@ human reading a log, and `details` appears only when there is something structur
 |---|---|---|
 | `invalid_credential` | 401 | No credential, or one that is unknown, revoked, or expired |
 | `insufficient_scope` | 403 | Valid credential, not granted the scope this route names (`details.required_scope`) |
+| `agent_send_disabled` | 403 | A person's agent asked to cancel or resend while that person's agents may not send ([OAuth](#oauth-for-a-persons-agent)); sending is asked for instead ([Asking to send](#asking-to-send)) |
 | `not_found` | 404 | No such resource **in your workspace** — identical to one that does not exist |
 | `method_not_allowed` | 405 | |
 | `illegal_transition` | 409 | The move is illegal from this state, whoever asks (`details.transition`, `details.from`) |
@@ -128,6 +209,7 @@ human reading a log, and `details` appears only when there is something structur
 | `too_many_requests` | 429 | Too many **failed** authentications from this client address in the last minute; `Retry-After` says how long |
 | `unsupported` | 501 | Declared here and not implemented in this build — never a successful no-op |
 | `document_unavailable` | 503 | A document could not be read because of a failure on the service side — for example while resolving anchors at send. Nothing about the request needs to change, nothing changed, and `details.retryable` is `true` |
+| `identity_provider_unavailable` | 503 | OAuth (agent) callers only, while provider identity enforcement is on: the identity provider could not confirm the person is still active. Nothing ran and the token is not revoked; `details.retryable` is `true` and `Retry-After` says when to try again ([provider-identity.md](../operations/provider-identity.md)) |
 | `internal_error` | 500 | Something unanticipated; the detail is in the server's log, not in your body |
 
 A `409` is never retried into success by the same request. A `422` usually is, after you fix
@@ -157,6 +239,11 @@ Idempotency-Key: 3f7d1c2e-...
   Retry once it finishes.
 - **Keys expire after 24 hours.** Past that the key is not a record of anything, so a retry is
   a real attempt rather than a replay of day-old content.
+- **A replay is authorized like a fresh call.** The key belongs to the credential, or for an OAuth
+  connection to the person, workspace and client (so a retry still replays after a token
+  refresh), but the scopes the route and the body need are checked against what you hold *now*
+  before anything is replayed. If the person's role changed, the connection was granted less, or
+  the credential was revoked, the retry gets that `401` or `403`, not the stored response.
 
 Two details worth knowing:
 
@@ -177,13 +264,67 @@ Two details worth knowing:
 
 Keys are scoped to the **credential**, not the workspace: two integrations sharing a tenant
 generate keys independently, and a collision between them must not make one replay the other's
-response.
+response. For an OAuth caller the owner is the person, the workspace and the client together, so
+a person's two agents, or one agent in two workspaces, never replay each other either.
 
 The table is pruned hourly by `esign:api:prune-idempotency-keys`
 (scheduled in `routes/console.php`).
 
 Idempotency is ours, not the upstream contract's; `docs/HANDOFF.md` §10 calls for exactly this
 where the upstream contract lacks it.
+
+---
+
+## Observability
+
+**Every response carries `X-Request-Id`**, a ULID the server generates for the request, errors
+and refusals included. Quote it when reporting a problem: it is on every log line the request
+wrote. An `X-Request-Id` the client sends is ignored, not echoed or logged, because a client could
+put anything in it. An MCP tool's in-process REST call keeps the MCP request's id
+([mcp-v1.md](mcp-v1.md#observability)).
+
+**Every request an agent makes with a person's OAuth token** writes one structured line, `API
+agent request`, at `info`, to the default log channel, after the error boundary has rendered any
+failure:
+
+```json
+{"method": "POST", "route": "/api/v1/envelopes/{envelope}/send", "status": 200, "duration_ms": 31.4,
+ "via": "rest", "request_id": "01J…", "caller_kind": "oauth", "workspace_id": 7,
+ "oauth_client_id": "…", "person_ref": "prs_…", "connection_id": "01J…", "token_ref": "tok_…",
+ "idempotency": "first"}
+```
+
+| Field | |
+|---|---|
+| `method`, `route`, `status` | the route's **template**, never its path: no id from the URL, nothing from the query |
+| `duration_ms` | from the request reaching the line's middleware to its response |
+| `via` | `rest` for a request from outside; `mcp` for the in-process call an MCP tool made |
+| `request_id` | the response's `X-Request-Id` |
+| `workspace_id` | the workspace's internal id |
+| `oauth_client_id` | the OAuth client's id |
+| `person_ref` | the person, as `prs_` and 20 hex characters: an HMAC-SHA256 of their internal user id under a key derived from `APP_KEY`. Stable for a person, meaningless without the key. Never a name or an email address |
+| `connection_id` | the public id of the connection (this person, this client, this workspace): the id the Connected agents page and the `identity.agent_connection_disconnected` audit event name. It survives every refresh, so it identifies the grant's whole family. Null for a token older than the connection record |
+| `token_ref` | the access token used, as `tok_` and 20 hex characters: an HMAC of its id (`jti`), never of the token. It changes on every refresh and every fresh consent |
+| `idempotency` | for a write: `none` (no `Idempotency-Key`), `first` (a new key, claimed and run), `replayed` (the stored response, nothing ran) or `refused` (`idempotency_key_reused`, `idempotency_key_in_flight`, or a key too long). Null for a read, and for a write refused before the idempotency layer (authentication, scope) |
+
+**Never logged:** the token or any part of it, the idempotency key, the body, the query, header
+values, response contents (a webhook secret among them), and anyone's name or email address.
+`tests/Feature/Integration/OAuth/AgentRequestLogTest.php` puts a marker in the person's name and
+email, the query, the body and the key, and checks that no line logged during the request
+contains it, the token, the refresh token or the token's id.
+
+A refused OAuth token writes the warning `OAuth access token authentication failed.` instead,
+with its `reason` and `request_id`. A service credential's requests write no line here; it is
+named by its public `esk_…` prefix on the MCP endpoint's lines.
+
+**Diagnosing a disconnect race or a repeated write.** Filter on `connection_id` and order by
+time: a call after `identity.agent_connection_disconnected` for the same connection is either a
+refusal (the warning above) or a different `token_ref`, from a fresh consent. Two writes with the
+same effect are told apart by `idempotency`: `first` then `replayed` is a retry the key absorbed;
+`none` twice, or `first` twice under different `request_id`s, is two actions. To check whether a
+line names a given person, compute their reference (`php artisan tinker`,
+`App\Domain\Identity\OAuth\LogPseudonym::person($userId)`) and compare; the reverse is not
+possible. Rotating `APP_KEY` changes every reference from then on.
 
 ---
 
@@ -221,18 +362,21 @@ returned whole and still carry `meta.next_cursor: null`, so one paging loop work
 | `GET` | `/me` | — | Credential, workspace, scopes. |
 | `GET` | `/templates` | `templates:read` | Paginated. Published versions only. |
 | `GET` | `/templates/{template}` | `templates:read` | With the published version history. |
-| `GET` | `/envelopes` | `envelopes:read` | Paginated, newest first. `?state=` (comma-separated) and `?q=` (title or party). |
+| `GET` | `/envelopes` | `envelopes:read` | Paginated, newest first. `?state=` (comma-separated), `?q=` (title or party), `?created_from=`, `?created_before=`, `?completed_from=`, `?completed_before=`, `?recipient_email=`. |
 | `POST` | `/envelopes` | `envelopes:write` | From a template version, **or** a document (`document_id`) or document set (`document_ids`) + field schema. |
 | `GET` | `/envelopes/{envelope}` | `envelopes:read` | The polling endpoint. |
-| `PATCH` | `/envelopes/{envelope}` | `envelopes:write` | Drafts only: prefills, contact corrections, and the contract it is sent against. |
-| `POST` | `/envelopes/{envelope}/send` | `envelopes:write` | Issues the invitations. |
+| `PATCH` | `/envelopes/{envelope}` | `envelopes:write` | Drafts only: the title, prefills, contact corrections, and the contract it is sent against. |
+| `POST` | `/envelopes/{envelope}/send` | `envelopes:write` | Issues the invitations; `202` with a send request when the caller may not send. |
 | `POST` | `/envelopes/{envelope}/cancel` | `envelopes:write` | Withdraws it, with a reason. |
+| `POST` | `/envelopes/{envelope}/recipients/{recipient}/resend` | `envelopes:write` | A fresh invitation for the recipient being waited on; the old link stops working. |
 | `GET` | `/envelopes/{envelope}/recipients` | `envelopes:read` | In signing order. |
 | `GET` | `/envelopes/{envelope}/values` | `envelopes:read` | `?include=images` for signature bytes. |
 | `GET` | `/envelopes/{envelope}/events` | `envelopes:read` | Paginated; the pull half of the webhook feed. |
 | `GET` | `/envelopes/{envelope}/artifacts` | `envelopes:read` | 409 until the envelope completes. |
 | `GET` | `/envelopes/{envelope}/artifacts/{artifact}/download` | `envelopes:read` | Streams the bytes. |
 | `GET` | `/envelopes/{envelope}/evidence-bundle` | `envelopes:read` | The whole evidence export as one zip. |
+| `GET` | `/envelopes/{envelope}/download-links` | `envelopes:read` | Signed links to the same files, valid fifteen minutes, for someone without a credential. |
+| `GET` | *a `url` returned by `download-links`* | none — the signed URL | Streams one file. |
 | `GET` | `/contracts` | `contracts:read` | Paginated, newest first. `?status=`, `?reference=`, `?counterparty=`, `?expiring_before=`. |
 | `GET` | `/contracts/{contract}` | `contracts:read` | With its instruments, in order, its effective terms and their history. |
 | `POST` | `/contracts/{contract}/instruments/{instrument}/terms` | `contracts:write` | Records terms on one instrument, with a reason. Returns the contract. |
@@ -250,6 +394,9 @@ returned whole and still carry `meta.next_cursor: null`, so one paging loop work
 | `DELETE` | `/webhooks/endpoints/{endpoint}` | `webhooks:manage` | Retires it; the row is kept. |
 | `POST` | `/webhooks/endpoints/{endpoint}/rotate-secret` | `webhooks:manage` | Returns the new secret **once**. |
 
+`/mcp` is the MCP endpoint over these routes, JSON-RPC rather than REST, and is described in
+[mcp-v1.md](mcp-v1.md) rather than in the OpenAPI document.
+
 ### Templates
 
 `GET /templates` and `GET /templates/{template}` show published versions only, each with its
@@ -261,6 +408,14 @@ contract term that field's value becomes when an envelope sent from the version 
 template editor, or `term_roles` on the template version endpoint) and frozen when it is
 published; this API does not write templates. See
 [docs/contracts/README.md](../contracts/README.md#terms-from-signed-field-values).
+
+Each version also lists `sender_fields`: the fields only the sender can fill, as `values` on
+`POST /envelopes` or `PATCH /envelopes/{envelope}`, each with its `id`, `label`, `alias`, `type`,
+`recipient_id`, `required` and `read_only`. That is a `read_only` field (signers see it as
+written), and a field whose recipient acts only after the content is frozen: a later stage, a
+second party sharing the first stage, or anyone in parallel mode. `send` refuses a `required`
+one left empty. Signature, initials and date-signed fields are never listed. It is the rule the
+sender's compose page uses.
 
 ### Listing envelopes
 
@@ -274,6 +429,19 @@ lifecycle timestamps and the recipients — without the digests and document set
 is `422 validation_failed` naming the alternatives rather than a filter that silently matches
 everything. `q` is a plain substring of the title or a party's name or address: `%` and `_` in
 it are literal.
+
+```http
+GET /api/v1/envelopes?completed_from=2026-11-01&completed_before=2026-12-01&recipient_email=pat@example.com
+```
+
+`created_from`/`created_before` and `completed_from`/`completed_before` bound when the envelope
+was created and when it completed. Each takes a date (`2026-11-01`, midnight UTC) or an RFC 3339
+date-time with its offset (`2026-11-01T09:00:00-05:00`); anything else, including a date that
+does not exist, is `422 validation_failed` naming the parameter. The ranges are half-open,
+`_from` inclusive and `_before` exclusive, so November and December never share a row. A
+completion bound leaves out every envelope that has not completed. `recipient_email` is one
+recipient's exact address, case-insensitive; use `q` for part of one. Every filter given must
+hold.
 
 ### Creating an envelope
 
@@ -352,7 +520,9 @@ POST /api/v1/envelopes
   `details.reason: envelope_not_draft`. Leaving `contract` out of a patch leaves it alone.
 - Every envelope resource carries `contract`: `null`, or the contract, kind, restates and
   effective date, plus `instrument_id` and `instrument_contract_id` once it has completed and
-  been attached.
+  been attached. An envelope sent against no contract reports `null` until it completes, then
+  the contract it started, with `kind: "original"`, so every completed envelope names its
+  contract.
 - When it completes, the envelope is attached to the contract in date order. A `termination`
   sent with an `effective_date` also records the contract's `termination_effective_date`, so
   its status follows at once. If the contract were no longer in the workspace by then, the
@@ -362,6 +532,13 @@ POST /api/v1/envelopes
   fields with the `effective_date` or `termination_effective_date` role are then skipped. See
   [docs/contracts/README.md](../contracts/README.md#sending-against-a-contract).
 
+Every envelope carries `console_url`: where a person in the workspace opens it in the
+application, to review a draft and send it, or to follow it. It needs a signed-in member and
+grants nothing by itself.
+
+A draft's `title` can be changed with `PATCH /envelopes/{envelope}`; recipients see it in their
+invitation. Once the envelope is sent it is `409 illegal_transition`, like every other change.
+
 ### Sending
 
 `send` is the last cheap moment. After it, correcting material content means a new envelope
@@ -370,6 +547,48 @@ with renewed signatures, so the gate is strict — and it reports **every** prob
 
 A requested `assurance_level` this deployment cannot actually meet is one of those problems. It
 is never silently downgraded (`docs/HANDOFF.md` §9).
+
+#### Asking to send
+
+A caller that may not send — a person's agent whose agent permissions do not let it send — does
+not get `403` from `send`. Nothing is sent: a **send request** is recorded on the draft and the
+answer is `202 Accepted` with the draft, its `send_request`, and `"approval": "pending"`. The
+person the agent acts for and the workspace's owners and administrators are emailed, and see the
+request on the agreement (`console_url`) with exactly what would be sent. One of them approves it
+(the envelope is sent as them, through the ordinary send) or declines it, with an optional reason
+([workspace-settings.md](../operations/workspace-settings.md#send-requests)).
+
+- **Follow it** with `GET /envelopes/{envelope}`: `send_request.state` is `pending`, `approved`
+  (and `state` is `sent`), `declined` (with `decline_reason`), `expired`, or `invalidated` (with
+  `invalidated_reason`: `draft_changed`, `envelope_sent` or `envelope_closed`).
+- **What is approved is what was asked.** The request pins `content_sha256`, a digest of the
+  draft's title, documents, recipients, values, contract and settings. Any edit to the draft
+  invalidates it; edit first, then ask.
+- **Once.** While a request is pending, `send` answers `202` with that request rather than making
+  another. The same `Idempotency-Key` replays the first `202`.
+- **Expiry.** Undecided, it lapses after `esign.agents.send_request_ttl_hours` (seven days by
+  default) and reads `expired` from that moment.
+
+A service credential sends over REST as its scopes allow; it asks only through MCP
+([mcp-v1.md](mcp-v1.md#asking-to-send)).
+
+### Resending an invitation
+
+```http
+POST /api/v1/envelopes/01J.../recipients/01J.../resend
+```
+
+The recipient's id is `recipients[].id` on the envelope. For a recipient being waited on, on a
+`sent` or `in_progress` envelope: a fresh invitation goes out and the link sent before stops
+working, exactly as **Resend invitation** in the application. `200` with the envelope.
+`409 conflict` with `details.reason` `not_open` (the envelope is not out for signature) or
+`not_waiting` (the recipient has finished, only receives a copy, or their stage has not come);
+`429 too_many_requests` with `details.reason` `too_soon` and `details.retry_after_seconds`
+inside `esign.signing.resend_cooldown_minutes` of their last invitation or reminder. A recipient
+not on this envelope is `404`.
+
+A credential's send, cancel and resend are recorded in the workspace's audit trail with the
+credential as the actor.
 
 ### Values
 
@@ -421,7 +640,8 @@ whatever is on the disk today, which is what makes it worth comparing against th
 event.
 
 Bytes stream through the application. There is no presigned URL on this API, on any storage
-driver ([docs/BLOB_STORAGE.md](../BLOB_STORAGE.md)). `X-Artifact-Sha256` carries the digest
+driver ([docs/BLOB_STORAGE.md](../BLOB_STORAGE.md)); the [download links](#download-links)
+below are this application's own signed routes, and stream the same way. `X-Artifact-Sha256` carries the digest
 recorded at finalization, so you can verify the transfer without a second request.
 
 ### The evidence bundle
@@ -444,6 +664,46 @@ the executed PDF, and the manifest says so.
 
 Same scope as any other read of the agreement, and the same two refusals: `409 not_completed`
 before the envelope completes, `501` if it completed and nothing was published.
+
+### Download links
+
+`GET /envelopes/{envelope}/download-links` is for the one case the routes above cannot serve:
+handing a file to someone who holds no credential, such as the person an agent is working for
+through the [MCP endpoint](mcp-v1.md). Everything else should download with its own credential.
+
+```json
+{
+  "expires_at": "2026-12-07T10:15:00+00:00",
+  "links": [
+    {
+      "kind": "executed_pdf",
+      "artifact_id": "01JF...",
+      "document_position": null,
+      "filename": "synthetic-nda-executed.pdf",
+      "content_type": "application/pdf",
+      "sha256": "9f2c...",
+      "bytes": 48213,
+      "url": "https://esign.example.com/api/v1/downloads/01JE.../01JF...?expires=...&signature=..."
+    },
+    { "kind": "evidence_bundle", "artifact_id": null, "sha256": null, "bytes": null, "...": "..." }
+  ]
+}
+```
+
+One link per published artifact, then the evidence bundle. Each `url`:
+
+- is **this application's route**, `GET /api/v1/downloads/{envelope}/{artifact}`, not the
+  object store's. The bytes stream through the application exactly as from the authenticated
+  routes, with the same headers; no storage path appears anywhere in it;
+- works **with no credential**, for fifteen minutes. The expiry is inside the signature, so
+  editing it, or the file the link names, makes the link `401 invalid_credential`;
+- names **one file of one envelope**. The route resolves both again and applies the same
+  refusals, so a link to something that has since gone is `404`.
+
+They are issued only to a credential holding `envelopes:read` for an envelope in its own
+workspace, which could fetch the same bytes itself, with the same `409 not_completed` and `501`
+refusals as the artifact list. A link outlives the credential it was issued to by at most its
+fifteen minutes: treat it like the file.
 
 ### Events
 
@@ -566,7 +826,9 @@ Content-Type: application/json
 
 For a notice given by letter or email rather than signed here. `kind` is `termination`,
 `non_renewal_notice` or `notice`; `effective_date` and `reason` are required; `given_date`
-defaults to today and places it in the history; the letter is optional (base64, at most 4.5 MB),
+defaults to today and places it in the history; the letter is optional, either inline (base64 in
+`document`, at most 4.5 MB) or as `document_id`, an upload from `POST /contracts/import/uploads`
+whose bytes were PUT (up to 50 MB, used once, keeping the upload's file name), never both. It is
 stored byte for byte and read back from the document endpoint. A termination's date becomes
 the `termination_effective_date` term, so `terminates_on` and the status change at once; a date
 the contract's terms make impossible is `422` and nothing is written. A non-renewal notice stops

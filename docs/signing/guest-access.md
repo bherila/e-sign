@@ -12,7 +12,7 @@ execute it. This is how.
 | The signer's page | `resources/js/signing/`, `resources/views/signing/` |
 | Consent notice | `resources/views/signing/consent.md`; an approver's, `consent-approval.md` |
 | Configuration | `config/esign.php`, `signing.*` |
-| Tests | `tests/Feature/Signing/Guest*`, `tests/Feature/Signing/HarmlessGetTest.php`, `tests/Unit/Signing/` |
+| Tests | `tests/Feature/Signing/Guest*`, `tests/Feature/Signing/HarmlessGetTest.php`, `tests/Feature/Signing/OtpVerificationRaceTest.php`, `tests/Feature/Signing/RefusalDisclosureTest.php`, `tests/Feature/Signing/SpentLinkReverifyTest.php`, `tests/Unit/Signing/` |
 | Specification | `docs/HANDOFF.md` sections 5 and 8; `docs/signing/state-machine.md` |
 
 Nothing here decides anything about signing. Every rule about who may act, when, what is
@@ -37,12 +37,22 @@ mail                GET /sign/{envelope}/{token}            landing page. reads 
                     consumes the invitation, writes a signing_sessions row,
                     sets the esign_signing cookie, 303 ▶
                               │
-                              ▼
+                              ▼        GET /sign/{envelope}/{token} again, spent, from the
+                                       browser holding the session it started: 303 ▶ here
                     GET  /sign/{envelope}/session           the document, the fields, the consent
                     GET  /sign/{envelope}/session/document  the review revision's bytes
                     POST /sign/{envelope}/session/values    saves values. signs nothing.
                     POST /sign/{envelope}/session/accept    the assent
                     POST /sign/{envelope}/session/decline   the refusal
+```
+
+A refused invitation link offers one more way on, for a signer whose link was spent in another
+browser:
+
+```
+POST /sign/{envelope}/{token}/code         the same neutral page for every token; a queued job
+                                           mails a code only for a spent link that may re-verify
+POST /sign/{envelope}/{token}/code/verify  mints an invitation, spends it, opens a session, 303 ▶
 ```
 
 And the compatibility route, which is the only way a bare recipient identifier leads anywhere:
@@ -69,7 +79,8 @@ challenge, and the outbox are byte-identical afterwards. A separate test pins th
 route names, so adding a fifth forces somebody to come back here.
 
 The one thing a GET does change is a live session's `expires_at`, which slides on each
-authorized request. That is a deliberate exception and is called out in the test: it changes
+authorized request to the session pages. (The landing GET that sends a spent link back to its
+session, below, does not slide it.) That is a deliberate exception and is called out in the test: it changes
 when a browser tab stops working and nothing about the agreement. The alternative — a fixed
 window — logs out the person reading a forty-page contract carefully, who is the last person
 this product should interrupt.
@@ -128,6 +139,158 @@ the row's envelope is the envelope in the URL — a live session for one agreeme
 authorization for another. It deliberately does *not* check eligibility: somebody who has
 already signed, or whose turn has not come, still needs to load the page and be told so.
 
+### What a refusal names
+
+A refusal names the agreement only to a caller who has shown a live credential for it. The
+envelope identifier is in every URL on this surface, so it ends up in browser history,
+screenshots and support tickets, and holding it proves nothing.
+
+| Refusal | Title shown |
+|---|---|
+| `RequireSigningSession`: no cookie, a dead one, or a live one for another envelope | never |
+| Landing page or Continue, token does not resolve (unknown, spent, revoked, expired) | no |
+| Landing page or Continue, token resolves but the recipient cannot act now | yes |
+| Rate limited on Continue before the token was looked up | no |
+| Landing page, token spent, and the browser holds the live session it started | no page: a 303 to that session |
+| "Send me a code" pressed, or its code entered, on any token | no |
+
+The pages themselves are the same wording either way; only the title line, and the `<title>`
+element that would otherwise repeat it, differ. `tests/Feature/Signing/RefusalDisclosureTest.php`
+checks the HTML and the view data for each case.
+
+
+### Coming back through the mail link
+
+Continue spends the invitation, so a signer who closes the tab and clicks the link in their mail
+again presents a consumed token. When the browser they click it in is the one that pressed
+Continue, `SigningLandingController::show()` sends them back to their session with a `303` to
+`signing.session.show` instead of refusing. All of these must hold, or the outcome is the same
+refusal as before, on the same page:
+
+- the invitation is **consumed** and nothing else: not revoked, and not past its own
+  `expires_at` (`InvitationIssuer::findSpent()`). A revoked link was withdrawn by somebody,
+  and an expired one has outlived what the sender granted; neither leads anywhere, live
+  session or not;
+- the request carries the `esign_signing` cookie, and it names a session that has not ended or
+  expired (`SigningSessionManager::resumableFrom()`);
+- that session covers the invitation's envelope **and** its recipient, and
+  `signing_sessions.invitation_id` is this invitation. A session started from a newer link, or
+  through the compatibility resolver, is not reached through an older link.
+
+No cookie, an ended or expired session, another envelope's session, another recipient's, or one
+from another link: each gets the refusal page, byte-identical to an unknown token's, with no
+title. The redirect itself names nothing either.
+
+It adds no access. The session page is opened by that cookie alone; the redirect only saves the
+signer from knowing its address. It is a read: nothing is consumed, no session is started, the
+session's `expires_at` and `last_seen_at` are **not** slid (that happens only on the session
+pages), no cookie is set, no mail is sent, and nothing is audited. A mail scanner holds no
+signing cookie and gets the refusal. `tests/Feature/Signing/GuestLinkResumeTest.php` covers
+each case, and `HarmlessGetTest` fetches the spent link with its session twice.
+
+### Carrying on in another browser: re-verifying the mailbox from a spent link
+
+The resume above only helps the browser that pressed Continue. A signer who opened the link on
+their phone and comes back to it on a laptop presents a spent token with no matching session,
+and gets the refusal. The refusal page for an invitation link therefore carries a **Send me a
+code** button. Pressing it proves the mailbox again and opens a session in this browser, without
+waiting for the sender to resend (`App\Domain\Signing\Sessions\SpentLinkReverification`,
+`SpentLinkReverifyController`).
+
+**The button says nothing.** It is on the refusal page for every refused invitation link,
+whatever the reason: unknown, spent, revoked, expired, or a token that never existed. It is a
+CSRF-protected POST to `/sign/{envelope}/{token}/code`, carrying the token from the URL and
+nothing else. The only difference between two refusal pages is the token in the form's action,
+which is the URL the visitor is already holding.
+
+**The reply says nothing either.** Every press gets the same page: "If this link can still be
+used, we've sent a code to the address it was sent to." It has the same status, the same headers
+and the same cookies, byte for byte apart from the CSRF token, and no title, sender, recipient or
+address. The `esign_otp_flow` cookie (path `/sign`) is set in every case, as the compatibility
+resolver sets it whether or not the address matched. `SpentLinkReverifyTest` compares the body,
+the headers and the cookies' names and attributes for an unknown, a spent, a revoked and an
+expired token.
+
+**The time it took says nothing.** The request that answers the press does not look the token up.
+It counts the press against the per-client ceiling, queues `SendSpentLinkCode` carrying the
+token's SHA-256 verifier (never the token), the flow cookie's keyed digest and the client's keyed
+address digest, and renders the page. That is the same work for every token, so the response time
+does not depend on it. The decision, and the writes and the mail that follow it, happen in the
+job, on the mail queue (`ESIGN_MAIL_QUEUE`), after the caller has had its answer. A deployment
+that runs jobs inline (`QUEUE_CONNECTION=sync`) runs the job once the response has been handed
+back (`dispatch()->afterResponse()`), so under PHP-FPM the caller is not waiting for it either.
+
+**When a code is mailed.** Only when all of these hold, read under the envelope and recipient
+locks a contact correction takes:
+
+- the token is a spent invitation and nothing else: consumed, not revoked, not past its own
+  `expires_at` (`InvitationIssuer::findSpentByVerifier()`, the same test as the resume's
+  `findSpent()`);
+- its recipient is the `active` one: not signed, declined, waiting for their stage, or copied;
+- its envelope is still open for signing (`sent` or `in_progress`): not completed, cancelled,
+  declined or expired;
+- none of the limits below has been reached.
+
+The code goes to the address on the envelope, never to anything the caller supplied. It is the
+ordinary mailbox code (`OtpChallenges::issueBound()`, purpose `spent_link_reverify`): six digits,
+a keyed digest, ten minutes, five attempts counted on the row, and bound to the `esign_otp_flow`
+cookie of the browser that pressed the button *and* to this spent invitation. A code asked for
+through one spent link does not open another, and a code typed into another browser is refused
+without costing the asking browser an attempt.
+
+**Limits.** Every one of them is silent: over a limit the page is the same and no code is mailed.
+
+| Ceiling | Default | Counted |
+|---|---|---|
+| Presses per client address | 20 an hour (`ESIGN_SIGNING_OTP_REVERIFY_PER_IP_PER_HOUR`) | on every press, before anything else, for every token alike |
+| Cooldown per recipient | one code a minute (`ESIGN_SIGNING_OTP_REVERIFY_COOLDOWN_SECONDS`) | only for a link that would be mailed |
+| Codes per recipient | 3 an hour (`ESIGN_SIGNING_OTP_REVERIFY_PER_RECIPIENT_PER_HOUR`) | only for a link that would be mailed |
+| Every mailbox code's own | per destination address and per client address | as for any code |
+
+A new code burns the one before it, as for any code, so only the latest is open.
+
+**The code.** `POST /sign/{envelope}/{token}/code/verify` checks it in the browser that asked, for
+the link it was asked through. A wrong code, an expired or exhausted one, one never sent because
+the token was not a spent link, and one entered in another browser all produce the same 422 page
+with the same message; a token that is not a spent link still spends the per-client verification
+budget a real check spends. The right code goes through `MailboxSessionOpener`, the code path the
+compatibility resolver uses after its mailbox check: a fresh invitation is minted (revoking any
+live one) and spent in the same request, the session is `link+otp` and cites the code as its
+`otp_challenge_ref`, and the browser is sent to the ordinary session page with a `303`. The spent
+link the code came through is then withdrawn too (`revoked_reason` `spent_link_reverified`), so
+one spent link re-verifies once: afterwards it neither resumes its old session nor asks for
+another code.
+
+**Where the envelope requires a code** (`require_otp`), this code is that code: the session
+records `link+otp` and cites it, and no second code is asked for, exactly as with the resolver.
+
+**What the trail records.** `signing.otp.issued` and `signing.otp.verified` with purpose
+`spent_link_reverify`; `signing.invitation.issued` for the fresh link and
+`signing.invitation.revoked` (reason `spent_link_reverified`, `spent: true`) for the old one;
+`signing.session.started` with `verification_method` `link+otp` and the code; and
+`signing.spent_link.reverified`, whose subject is the new session and whose payload names the
+spent invitation, the fresh one and the code. An acceptance made in the session carries
+`email_otp` and the code, as one made after the resolver's check does.
+
+**What it is worth, and what it is not.** It shows continued access to the mailbox the invitation
+went to, the same check the link itself stood for, made again. It is not a second factor and is
+not graded as one. Somebody who can read that mailbox can do this, as they could follow the link.
+
+What remains:
+
+- **The answer to a code is not timed as carefully as the answer to the button.** Checking a
+  code for a token that is not a spent link costs one indexed lookup fewer than checking one for a
+  spent link. The difference is a single query, the check is rate limited per client, and it says
+  only what pressing the button and reading the mailbox would; it is stated rather than hidden.
+- **A resend by the sender does not withdraw a spent link.** `InvitationIssuer::reissue()` revokes
+  live links only, so a spent link can still re-verify after a resend. That is the same mailbox and
+  the same person; re-verifying then mints a newer link, so the resent one stops working, which
+  the sender should know if a signer reports it. A contact correction does withdraw spent links
+  (`InvitationIssuer::revokeAllSpentFor()`), because the mailbox they went to is no longer the
+  recipient's.
+- **An unsolicited code is possible.** Anybody holding a spent link can make the recipient's
+  mailbox receive a code, up to the per-recipient ceiling. They cannot use it without that mailbox.
+
 
 ## Mailbox codes
 
@@ -148,13 +311,34 @@ the address on the envelope and never to the address that asked for it.
 - Six digits, `random_int`, ten minutes, five attempts.
 - The digest is **keyed** (`KeyedDigest`), because six digits is a twenty-bit space and an
   unkeyed hash of a leaked table is reversed in milliseconds.
+- **A code belongs to the attempt that asked for it.** Asking for a code sets the
+  `esign_otp_flow` cookie (a random value, `HttpOnly`, `SameSite=Lax`, path `/sign` or
+  `/signing` by flow) and the challenge stores its keyed digest; a session-start or spent-link
+  challenge also stores the invitation it was asked for from. Entering the code, and relying on it later, only
+  works from the same browser and, for a session start, the same link. A retry of that attempt
+  — Continue pressed again after a request died once the code was accepted — is not asked for a
+  second code. Another browser, or a newer link even in the same browser, is a new attempt and
+  gets a new code. Before this, a verification counted for the recipient as a whole for ten
+  minutes, so a resent or forwarded link opened in that window started a session on somebody
+  else's code.
+- The cookie is not a credential: it is worthless without the code, and the code is refused
+  without it. The compatibility resolver sets it whether or not the stated address matched, so
+  the headers say no more than the page.
 - Attempts are counted on the row, so parallel requests share the budget, and reaching the
-  ceiling burns the challenge rather than pausing it.
+  ceiling burns the challenge rather than pausing it. An attempt is reserved with a
+  compare-and-swap on the count, bounded by the ceiling, before the code is compared; a correct
+  code is consumed with a compare-and-swap on `verified_at IS NULL`. Parallel wrong guesses
+  therefore make at most the budgeted number of comparisons, and two correct submissions consume
+  the code once. `tests/Feature/Signing/OtpVerificationRaceTest.php` interleaves verifications
+  deterministically with fibers to hold both.
+- A code issued by a release before the binding has no `flow_hash` and is not accepted; the
+  person asks for another. That is the whole cost of the change during a deploy.
 - Issuing a new code burns the outstanding one: two live codes double the guessing surface and
   make "the code I was just sent" ambiguous.
-- `session_start` and `legacy_resolve` codes are not interchangeable. The legacy code stands in
-  for a credential the caller does not have; the session-start code sits on top of one they do.
-  Letting either satisfy the other would make the weaker the effective bar for both.
+- `session_start`, `legacy_resolve` and `spent_link_reverify` codes are not interchangeable. The
+  legacy code stands in for a credential the caller does not have; the session-start code sits on
+  top of one they do; the spent-link code stands in for one they used up. Letting any satisfy
+  another would make the weakest the effective bar for all.
 - Rate limits, all through Laravel's `RateLimiter` and all keyed on digests rather than on the
   address or the client IP: issuance per destination address, issuance per client address,
   verification per client address.
@@ -278,6 +462,42 @@ record a successful signature merely because a canvas is nonempty.
 into a mutable table where the two could disagree.
 
 
+## Saving values, and what the page may offer to sign
+
+The page saves explicitly (`POST /sign/{envelope}/session/values`), and each save's response
+carries the review the acceptance will quote: the envelope's version and material digest after
+the write. Because the page adopts that review, a save has to say which review it was made
+from. Every save sends `reviewed_material_sha256` and `reviewed_envelope_version`, the pair the
+page is displaying, and `EnvelopeStateMachine::submitValues()` compares them with the locked
+envelope before writing anything. A page showing terms the envelope no longer holds (the sender
+changed a prefilled value, another party saved) is refused with `409`, `error: stale_review`,
+and a `reason` (`material_values_moved` or `envelope_version_moved`, as for the acceptance).
+Nothing is written and no review is returned. The page keeps the review it displayed, disables
+saving and assent, and offers a reload; the reloaded page shows the current terms and the
+signer reviews them again. A save without the pair fails validation.
+
+A save may also carry `clear`, a list of field ids whose saved value is removed: how the page
+says a signer emptied a box or cleared a signature pad, because `null` is not a value and is
+refused as one. A clear follows every rule a value does (the field is the signer's own and
+writable, the content is not frozen for it, the signer has not signed, the review is current)
+and is refused for a required field with `422`, `error: field_required`, since the acceptance
+would refuse the empty box anyway. Removing a value advances the envelope version and, for a
+material field, the material digest, so another party's page still showing the value is refused
+as stale; the digest omits absent fields, so a cleared field and one never filled hash alike.
+Clearing a field that holds nothing writes nothing and does not advance the version. The
+response's `field_ids` lists cleared fields beside written ones, and the page marks a clear saved
+under the same edit-count rule as a value. A field may not be both set and cleared in one save.
+
+Inputs stay editable while a save is in flight. The page counts edits per field, records the
+count each save sent, and clears a field's unsaved mark only when the acknowledged count is
+still the current one. An acknowledgement of an older value leaves the field unsaved, and
+assent disabled, until the newer value is saved.
+
+Assent is also disabled until every page of the agreement is displayed. A document set that
+fails to load, or a page that fails to render, is reported in place with a Retry button, and
+the page does not offer assent on an agreement the signer has not been shown.
+
+
 ## What the evidence record captures
 
 An acceptance writes one `recipient_attestations` row, and that row *is* the acceptance
@@ -287,11 +507,11 @@ An acceptance writes one `recipient_attestations` row, and that row *is* the acc
 |---|---|---|
 | `session_ref` | `signing_sessions.public_id` | Also the idempotency key. |
 | `verification_method` | the session | `email_link` or `email_otp`. Not a claim about identity. |
-| `otp_challenge_ref` | `signing_sessions.otp_challenge_ref` | The public id of the one-time code that admitted the session, or null when none was asked for (issue #166). Beside the digest, not in it: `session_ref` is already bound by `esign.attestation.v1`, and the session names the same code, so existing digests stay recomputable. A public id rather than a foreign key, because retention can purge the challenge row and the citation must outlive it. |
+| `otp_challenge_ref` | `signing_sessions.otp_challenge_ref` | The public id of the one-time code that admitted the session, or null when none was asked for (issue #166). Beside the digest, not in it: `session_ref` is already bound (raw by `esign.attestation.v1`, as its SHA-256 by `esign.attestation.v2`), and the session names the same code, so existing digests stay recomputable. A public id rather than a foreign key, because retention can purge the challenge row and the citation must outlive it. |
 | `consent_policy_version` | the envelope's snapshot, echoed by the form and checked | A mismatch is `ConsentMismatch`, never a silent acceptance of current text. |
 | `material_values_sha256` | echoed from what the page rendered | Refused if it has moved — `StaleReview`, a 409, and a page asking the person to read it again. |
 | `accepted_at` | the server clock, UTC | Never a client timestamp. |
-| `client_evidence` | `ClientEvidence`'s allowlist | `ip`, `user_agent`, `accept_language`, `channel`. Nothing else. |
+| `client_evidence` | `ClientEvidence`'s allowlist | `ip`, `user_agent`, `accept_language`, `channel`. Nothing else. Never exported: an `esign.attestation.v2` digest binds `client_evidence_sha256` (stored beside it), which the evidence export carries instead ([finalization.md](../evidence/finalization.md#verifying-an-export-offline)). |
 
 `client_evidence` is an allowlist, not a scrubber: an allowlist only has to be right about what
 it keeps. Deliberately absent are cookies, session identifiers, the referrer (this surface sends
@@ -368,7 +588,10 @@ full landing-plus-start-plus-refusal sequence logs nothing at all.
 | A forwarded invitation is used by the wrong person | Optional mailbox OTP; reissuing revokes the forwarded credential. | With OTP off, possession of the link is the bar. That is the stated assurance class, not an accident. |
 | Enumerating recipients or envelopes | ULIDs; a 43-character token pattern refused at the router; one identical refusal page for every reason; rate limits per client address. | A determined attacker learns nothing from the refusal page but does learn a ULID exists if they guess one. A ULID is 48 bits of millisecond timestamp and **80 bits** of randomness, not 128 — the creation time of an envelope is often approximately known. 80 bits is still out of reach, and the correction matters because a threat model that rounds its own numbers up is not one to rely on. `GET /signing/{recipient}` carries no rate limit, so probing is free; that is an accepted residual, recorded as G-3 in [`docs/security/review-2026-09.md`](../security/review-2026-09.md). |
 | Guessing a token | 256 bits, plus a per-client start limiter. | None practical. |
-| Guessing an OTP | 20-bit space, but five attempts per challenge, burned on exhaustion, and rate-limited issuance. | A patient attacker who can request many codes gets many five-attempt windows; the per-address issuance limit is what bounds that. |
+| Probing tokens through "Send me a code" | The button is on every refusal page; every press gets the same page, headers and cookies and does the same work (one queued job), and the decision is made on the queue after the response. | Checking a code for a token that is not a spent link is one query cheaper than for one that is (see above). |
+| Mail-bombing a recipient from a spent link | A one-minute cooldown and three codes an hour per recipient, the per-address issuance ceiling, and a per-client press ceiling. | Up to that many unsolicited codes an hour, which only the mailbox can use. |
+| Guessing an OTP | 20-bit space, but five attempts per challenge, reserved atomically so parallel guesses share them, burned on exhaustion, and rate-limited issuance. | A patient attacker who can request many codes gets many five-attempt windows; the per-address issuance limit is what bounds that. |
+| Using a code somebody else asked for | Bound to the asking browser's `esign_otp_flow` cookie and, for a session start or a spent link, to the link. | Somebody who holds both the forwarded link and that browser's cookie is the person the code went to, as far as this check can tell. |
 | Replaying a session against another envelope | `RequireSigningSession` compares the session's envelope with the URL's. | None known. |
 | Stealing the cookie via XSS | CSP with no inline script, `HttpOnly`. | An XSS in a dependency would still be serious; the CSP is the mitigation, not a guarantee. |
 | Leaking the token through `Referer` | `Referrer-Policy: no-referrer`, and no third-party origin to leak to. | **The token is in a URL path.** The Docker image's nginx does not write `/sign/{envelope}/{token}` or its `/start` to the access log. Any other web server or reverse proxy in front, including the cPanel host's own web server, still does unless the operator excludes those paths; operators who retain such logs retain live credentials for their TTL. The application cannot fix that for a proxy it does not ship. |
@@ -398,17 +621,55 @@ full landing-plus-start-plus-refusal sequence logs nothing at all.
   same weight, which is true: the mark is not what makes the signature.
 - The typed face is a system stack. A cursive webfont would be either a third-party origin
   (forbidden) or a bundled asset pretending a keyboard produced handwriting.
-- Field boxes on the rendered document are real `<button>`s that move focus to the matching
-  input; other parties' fields are `aria-hidden` decoration, because they are not interactive
-  and announcing them twice would bury the ones that are.
 - Save state is announced with `aria-live="polite"`, so a screen reader hears that changes were
   saved without the focus moving.
-- The document canvas is `aria-hidden`: it is a raster and conveys nothing to a screen reader.
-  A signer who cannot see the rendered page needs the source PDF, which the sender provides —
-  a genuine gap this page does not close and does not pretend to.
 - Without JavaScript the page says so and says nothing has been signed. There is no useful
   no-script form of overlaying fields on a rendered PDF, and a partial one that collected a
   signature without showing the document would be worse than none.
+
+### Reading the agreement without seeing it
+
+The document canvas is `aria-hidden`: it is a raster and conveys nothing to a screen reader.
+The reading path is built beside it, on the signing page itself, from the same
+session-authenticated document stream the canvas is drawn from. No second copy is produced,
+stored or served, so there is nothing extra to authorise and nothing that could differ from the
+pages the signer is shown.
+
+Each page is a region named "Page *n* of *m*" (for a document set, the document's title and its
+own page and document numbers), holding, in this order:
+
+1. **The page's text.** PDF.js's text layer (`TextLayer`, in `pdfjs.ts`) lays the page's text
+   over the canvas as transparent spans, each placed and scaled onto the glyph the canvas drew.
+   A screen reader reads it, and anybody can select and copy it. It is laid out at the canvas's
+   CSS size and laid out again whenever the canvas is redrawn (a resize, a retried page), so it
+   stays on the glyphs at any width and any device pixel ratio; a page with a `/Rotate` is
+   turned with the canvas. The layer's stylesheet is in `resources/css/app.css`, adapted from
+   PDF.js's own.
+2. **The page's fields**, as a list in reading order: top to bottom, then left to right. Every
+   field is announced with its label, whose it is, and its current value, from the same values
+   the boxes draw: "Effective date, Example Counterparty's field: 2026-03-01". That covers what
+   the sender prefilled, what another party has saved, the date the service records at
+   signing, and what this signer has entered. The signer's own fields are real `<button>`s,
+   named the same way, that move focus to the matching labelled input below; everybody else's
+   are text. A drawn or typed signature is announced as "signature added".
+
+What remains, stated plainly:
+
+- **A page with no text has no text layer.** A scanned page, or text drawn as an image, gives
+  PDF.js nothing to extract. The page says so beneath it ("No text could be read from this
+  page…") and tells the signer to ask the sender for a copy they can read. The service does not
+  run OCR.
+- **Reading order is the order the PDF draws its text in**, as PDF.js extracts it. Tagged-PDF
+  structure (headings, lists, table cells, a declared logical order) is not used, so a
+  multi-column or unusually generated document can read out of order, and a table reads as runs
+  of text. Content the PDF marks as an artifact (running headers, page numbers) is hidden from a
+  screen reader, as in PDF.js's own viewer.
+- **Field values follow the page's text rather than sitting inside it.** A value is announced
+  with its label after the page's text, not at the point in a sentence where its box sits.
+- **The text layer is a reading aid, not a gate.** Assent waits for every page to be
+  *displayed*, as described under [Saving values](#saving-values-and-what-the-page-may-offer-to-sign);
+  a page whose text cannot be extracted is still a page the signer has been shown, so it does
+  not hold assent back.
 
 
 ## Configuration
@@ -422,6 +683,9 @@ ESIGN_SIGNING_OTP_MAX_ATTEMPTS=5
 ESIGN_SIGNING_OTP_PER_ADDRESS_PER_HOUR=5
 ESIGN_SIGNING_OTP_PER_IP_PER_HOUR=20
 ESIGN_SIGNING_OTP_VERIFY_PER_IP_PER_HOUR=30
+ESIGN_SIGNING_OTP_REVERIFY_PER_IP_PER_HOUR=20
+ESIGN_SIGNING_OTP_REVERIFY_PER_RECIPIENT_PER_HOUR=3
+ESIGN_SIGNING_OTP_REVERIFY_COOLDOWN_SECONDS=60
 ESIGN_SIGNING_START_PER_IP_PER_HOUR=30
 ESIGN_SIGNING_MAX_SIGNATURE_IMAGE_BYTES=204800
 ESIGN_SIGNING_MAX_SIGNATURE_IMAGE_WIDTH=2000
@@ -453,7 +717,10 @@ a reviewer looks for it, at three points:
    carries `channel: "email"`, `otp_challenge` (the challenge's public id), `envelope` and
    `recipient`. The code itself never reaches the audit trail.
 2. **At session start.** The session records `otp_challenge_ref`, and `signing.session.started`
-   names the same `otp_challenge`.
+   names the same `otp_challenge`. This holds for every way in: the landing page's code, the
+   compatibility resolver's, and a spent link's re-verification. `SigningSessionManager::start()` refuses to write a `link+otp`
+   session that cites no verified code of the same recipient, and a `link` session that cites
+   one, so the evidence cannot claim a code it cannot name.
 3. **At acceptance.** The attestation copies the session's `otp_challenge_ref`. The finalization
    input carries it as `otp_challenge` on each acceptance, so it appears in the evidence
    document's `attestation_chain` and as a `one-time code (email)` line under that party on the

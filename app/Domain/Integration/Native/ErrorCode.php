@@ -29,6 +29,14 @@ enum ErrorCode: string
     /** A valid credential that was not granted the scope this route names. */
     case InsufficientScope = 'insufficient_scope';
 
+    /**
+     * An agent holding a person's OAuth token asked to cancel an envelope or resend an invitation,
+     * and that person's agent permissions in the workspace do not let their agents send
+     * (App\Http\Middleware\Api\EnsureAgentMaySend). Sending itself is asked for instead
+     * (`202`, issue #252). Never returned to a service credential.
+     */
+    case AgentSendDisabled = 'agent_send_disabled';
+
     /* ------------------------------------------------------------------ 404 / 405 */
 
     /**
@@ -125,6 +133,15 @@ enum ErrorCode: string
      */
     case DocumentUnavailable = 'document_unavailable';
 
+    /**
+     * The identity provider could not confirm that the person behind an OAuth access token is
+     * still active, while provider identity enforcement is on (docs/operations/provider-identity.md).
+     *
+     * Fail closed and retryable: nothing ran, the token is not revoked, and the answer carries
+     * `Retry-After`. A service credential never sees it; it is not a provider identity.
+     */
+    case IdentityProviderUnavailable = 'identity_provider_unavailable';
+
     /* ------------------------------------------------------------------------ 500 */
 
     case InternalError = 'internal_error';
@@ -133,7 +150,8 @@ enum ErrorCode: string
     {
         return match ($this) {
             self::InvalidCredential => Response::HTTP_UNAUTHORIZED,
-            self::InsufficientScope => Response::HTTP_FORBIDDEN,
+            self::InsufficientScope,
+            self::AgentSendDisabled => Response::HTTP_FORBIDDEN,
             self::NotFound => Response::HTTP_NOT_FOUND,
             self::MethodNotAllowed => Response::HTTP_METHOD_NOT_ALLOWED,
             self::IllegalTransition,
@@ -153,7 +171,8 @@ enum ErrorCode: string
             self::UnknownEventName => Response::HTTP_UNPROCESSABLE_ENTITY,
             self::TooManyRequests => Response::HTTP_TOO_MANY_REQUESTS,
             self::Unsupported => Response::HTTP_NOT_IMPLEMENTED,
-            self::DocumentUnavailable => Response::HTTP_SERVICE_UNAVAILABLE,
+            self::DocumentUnavailable,
+            self::IdentityProviderUnavailable => Response::HTTP_SERVICE_UNAVAILABLE,
             self::InternalError => Response::HTTP_INTERNAL_SERVER_ERROR,
         };
     }

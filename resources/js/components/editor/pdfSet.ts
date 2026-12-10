@@ -26,23 +26,45 @@ export function composePdfs(members: LoadedPdf[]): LoadedPdf {
     next += member.pageCount;
   }
 
+  /** The member holding an absolute page, and that page's number within it. */
+  function locate(pageNumber: number): { member: LoadedPdf; local: number } | null {
+    for (let index = members.length - 1; index >= 0; index--) {
+      if (pageNumber >= firstPages[index]!) {
+        const local = pageNumber - firstPages[index]! + 1;
+
+        return local > members[index]!.pageCount ? null : { member: members[index]!, local };
+      }
+    }
+
+    return null;
+  }
+
+  const notInSet = (pageNumber: number): Promise<never> =>
+    Promise.reject(new Error(`Page ${pageNumber} is not in this document set.`));
+
   return {
     pageCount: next - 1,
 
     renderPage(pageNumber, canvas, cssWidth, cssHeight, devicePixelRatio) {
-      for (let index = members.length - 1; index >= 0; index--) {
-        if (pageNumber >= firstPages[index]!) {
-          const local = pageNumber - firstPages[index]! + 1;
+      const found = locate(pageNumber);
 
-          if (local > members[index]!.pageCount) {
-            break;
-          }
+      return found === null
+        ? notInSet(pageNumber)
+        : found.member.renderPage(found.local, canvas, cssWidth, cssHeight, devicePixelRatio);
+    },
 
-          return members[index]!.renderPage(local, canvas, cssWidth, cssHeight, devicePixelRatio);
-        }
+    // A member without a text layer reports its pages as carrying no text, which is what the
+    // reader is told; it is never mistaken for a page that has some.
+    renderTextLayer(pageNumber, container, cssWidth, cssHeight) {
+      const found = locate(pageNumber);
+
+      if (found === null) {
+        return notInSet(pageNumber);
       }
 
-      return Promise.reject(new Error(`Page ${pageNumber} is not in this document set.`));
+      return found.member.renderTextLayer === undefined
+        ? Promise.resolve(false)
+        : found.member.renderTextLayer(found.local, container, cssWidth, cssHeight);
     },
 
     async destroy() {

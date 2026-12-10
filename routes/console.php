@@ -5,8 +5,10 @@ use App\Domain\Contracts\Console\RefreshContractStatusCommand;
 use App\Domain\Delivery\Events\Console\ExpireCommand;
 use App\Domain\Delivery\Events\Console\RemindCommand;
 use App\Domain\Delivery\Health\SchedulerHeartbeat;
+use App\Domain\Delivery\Relay\Console\RelayCommand;
 use App\Domain\Evidence\Finalization\Console\ResumeCommand;
 use App\Domain\Evidence\Sealing\Readiness\AttestSealReadiness;
+use App\Domain\Integration\SendRequests\Console\SettleSendRequestsCommand;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
@@ -38,6 +40,13 @@ Schedule::command(ExpireCommand::class)
     ->withoutOverlapping()
     ->name('signing:expire');
 
+// Agent send requests past their time, or whose draft changed, are settled and audited (issue
+// #252). Reads already report them as spent; this writes it down for the ones nobody touched.
+Schedule::command(SettleSendRequestsCommand::class)
+    ->hourly()
+    ->withoutOverlapping()
+    ->name('agents:settle-send-requests');
+
 Schedule::command(RemindCommand::class)
     ->daily()
     ->withoutOverlapping()
@@ -66,6 +75,31 @@ Schedule::command('bherila-auth:prune-delegated-nonces')
     ->daily()
     ->withoutOverlapping()
     ->name('delegated-access:prune');
+
+/*
+ * The agent authorization server's bookkeeping (issue #242): expired and revoked OAuth codes and
+ * tokens a week past their end, and self-registered clients nobody has used within the auth
+ * package's retention window, with their tokens. Both succeed with the server switched off.
+ */
+Schedule::command('passport:purge')
+    ->daily()
+    ->withoutOverlapping()
+    ->name('oauth:purge-tokens');
+
+Schedule::command('bherila-auth:prune-dynamic-clients')
+    ->daily()
+    ->withoutOverlapping()
+    ->name('oauth:prune-dynamic-clients');
+
+/*
+ * Refresh-token reuse detection's records (auth package v0.33.0): each token's family entry is
+ * kept until that token expires, so a replayed refresh token is still recognized after
+ * passport:purge removes its row. This deletes entries past their expiry and empty families.
+ */
+Schedule::command('bherila-auth:prune-refresh-token-families')
+    ->daily()
+    ->withoutOverlapping()
+    ->name('oauth:prune-refresh-token-families');
 
 /*
  * Re-read every published artifact once a week and check it still matches its row
@@ -111,6 +145,28 @@ Schedule::command(ResumeCommand::class)
     ->everyFiveMinutes()
     ->withoutOverlapping()
     ->name('finalization:resume');
+
+/*
+ * The safety net under every after-commit dispatch in the Delivery module
+ * (docs/delivery/webhooks.md and docs/delivery/mail.md, "Durability").
+ *
+ * An outbox event, a webhook attempt, a message, and an envelope event's mail obligation are
+ * all committed rows; the job that acts on each is dispatched after the commit, from memory,
+ * and a process that dies in between leaves the row with nothing coming for it. This pass
+ * reads the rows and finishes what the job would have: events never fanned out, envelope mail
+ * never written, retries never written, and attempts and messages whose job is gone. It only
+ * touches rows a full lease old (`esign.delivery.relay.lease_seconds`, default 300), so a
+ * healthy queue is never second-guessed.
+ *
+ * Every minute because these are the waits a signer and a receiver feel: an invitation, a
+ * completion webhook. Idempotent and claim-based, so two servers each running it, or an
+ * overlapping tick, act on disjoint rows. `withoutOverlapping(10)` rather than the default
+ * day-long mutex: a scheduler killed mid-pass must not switch recovery off until tomorrow.
+ */
+Schedule::command(RelayCommand::class)
+    ->everyMinute()
+    ->withoutOverlapping(10)
+    ->name('delivery:relay');
 
 /*
  * The safety net under the contract trigger (docs/contracts/README.md).

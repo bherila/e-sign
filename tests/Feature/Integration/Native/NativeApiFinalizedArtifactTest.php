@@ -7,12 +7,14 @@ namespace Tests\Feature\Integration\Native;
 use App\Domain\Evidence\Finalization\Artifacts\Artifact;
 use App\Domain\Evidence\Finalization\Artifacts\ArtifactKind;
 use App\Domain\Evidence\Finalization\EvidenceExporter;
+use App\Domain\Evidence\Finalization\ExportStaging;
 use App\Domain\Identity\Credentials\Scope;
 use App\Domain\Integration\Native\ArtifactLocator;
 use App\Domain\Integration\Native\FinalizedArtifactLocator;
 use App\Domain\Signing\Models\Envelope;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\Support\FirmaFacadeScenario;
+use Tests\Support\UsesPrivateExportDirectory;
 use Tests\TestCase;
 use ZipArchive;
 
@@ -30,6 +32,7 @@ use ZipArchive;
 class NativeApiFinalizedArtifactTest extends TestCase
 {
     use RefreshDatabase;
+    use UsesPrivateExportDirectory;
 
     public function test_the_three_published_artifacts_are_listed_oldest_first(): void
     {
@@ -222,13 +225,13 @@ class NativeApiFinalizedArtifactTest extends TestCase
     {
         [$envelope, $headers] = $this->finalized();
 
-        $before = glob(sys_get_temp_dir().'/esign-evidence-*') ?: [];
+        $before = glob(ExportStaging::workingDirectory().'/esign-evidence-*') ?: [];
 
         $this->get('/api/v1/envelopes/'.$envelope->public_id.'/evidence-bundle', $headers)
             ->assertOk()
             ->streamedContent();
 
-        $after = glob(sys_get_temp_dir().'/esign-evidence-*') ?: [];
+        $after = glob(ExportStaging::workingDirectory().'/esign-evidence-*') ?: [];
 
         $this->assertSame($before, $after);
     }

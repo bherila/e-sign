@@ -7,6 +7,10 @@ namespace App\Domain\Evidence\Retention\Console;
 use App\Domain\Evidence\Retention\ArtifactIntegrityVerifier;
 use App\Domain\Evidence\Retention\BackupManifest;
 use App\Domain\Evidence\Retention\Exceptions\RetentionRefused;
+use App\Domain\Evidence\Retention\Inventory\RetainedObjectClass;
+use App\Domain\Evidence\Retention\Inventory\RetainedObjectClassResult;
+use App\Domain\Evidence\Retention\Inventory\RetainedObjectVerifier;
+use App\Domain\Evidence\Retention\Inventory\RetentionExemption;
 use App\Domain\Evidence\Retention\RestoreDrill;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Config\Repository;
@@ -23,27 +27,35 @@ use Illuminate\Contracts\Config\Repository;
  * alone — a variable can be set anywhere, and every staging instance satisfies the second —
  * so the command asks for both. See {@see RestoreDrill}.
  *
- * ## The two halves of the check
+ * ## The three parts of the check
  *
  * **The manifest** says the database restored completely: a row count per table, compared
  * against what was there when the dump was taken, plus a digest total over the published
  * artifacts. It catches the dump that was truncated, the table that was excluded, and the
  * import that ran out of disk at 90%.
  *
- * **The integrity verification** says the object store restored too: every published
- * artifact is re-read through the storage adapter, re-hashed, and its seal re-validated. A
- * database that agrees with itself while its documents are missing is the failure mode a
- * count comparison cannot see, and it is the likelier of the two — the database and the
- * bucket are backed up by different mechanisms on different schedules.
+ * **The retained-object inventory** says the object store restored too, for every class of
+ * object this application keeps ({@see RetainedObjectClass}): original uploads, document
+ * revisions, template documents, envelope documents, imported contract files, pending import
+ * uploads and workspace logos. Each reference is read back and re-hashed against the digest
+ * its row recorded. Material removed on purpose is skipped under an explicit, counted
+ * exemption ({@see RetentionExemption}), never silently. A database that agrees with itself
+ * while its documents are missing is the failure mode a count comparison cannot see, and it
+ * is the likelier of the two — the database and the bucket are backed up by different
+ * mechanisms on different schedules.
  *
- * Both must pass. The exit status is non-zero if either does not, so the drill can be a step
+ * **The artifact integrity verification** does the same for published artifacts and also
+ * re-validates each seal.
+ *
+ * All must pass, and the report is per class, so a failure names which kind of object did
+ * not come back. The exit status is non-zero if either does not, so the drill can be a step
  * in a script rather than something somebody reads.
  */
 final class VerifyRestoreCommand extends Command
 {
     protected $signature = 'esign:restore:verify
         {--manifest= : The manifest written by esign:backup:manifest. Defaults to esign.retention.manifest_path.}
-        {--skip-artifacts : Compare the manifest only, without re-reading the artifact objects}';
+        {--skip-artifacts : Compare the manifest only, without re-reading any stored object}';
 
     protected $description = 'Assert a restored copy matches its backup manifest and its artifacts still verify';
 
@@ -51,6 +63,7 @@ final class VerifyRestoreCommand extends Command
         RestoreDrill $drill,
         BackupManifest $manifests,
         ArtifactIntegrityVerifier $verifier,
+        RetainedObjectVerifier $objects,
         Repository $config,
     ): int {
         try {
@@ -87,13 +100,27 @@ final class VerifyRestoreCommand extends Command
 
         if ($this->option('skip-artifacts')) {
             $this->warn(
-                'Skipped re-reading the artifact objects. The database matches the manifest; whether the '
+                'Skipped re-reading the stored objects. The database matches the manifest; whether the '
                 .'documents behind it survived has not been checked.'
             );
 
             return $differences === [] ? self::SUCCESS : self::FAILURE;
         }
 
+        $this->newLine();
+        $this->line('Retained objects, by class:');
+        $classes = $objects->verify();
+        $failedClasses = [];
+
+        foreach ($classes as $result) {
+            $this->reportClass($result);
+
+            if (! $result->passed()) {
+                $failedClasses[] = $result->class->value;
+            }
+        }
+
+        $this->newLine();
         $run = $verifier->verify();
 
         foreach ($run->findings ?? [] as $finding) {
@@ -115,15 +142,68 @@ final class VerifyRestoreCommand extends Command
             $run->invalid_signatures,
         ));
 
-        if ($differences !== [] || $run->problemCount() > 0) {
+        if ($run->problemCount() > 0) {
+            $failedClasses[] = RetainedObjectClass::PublishedArtifact->value;
+        }
+
+        if ($failedClasses !== []) {
+            $this->error('Object classes that did not restore intact: '.implode(', ', $failedClasses).'.');
+        }
+
+        if ($differences !== [] || $failedClasses !== []) {
             $this->error('The restore is not verified. This backup could not be used to serve the agreements it holds.');
 
             return self::FAILURE;
         }
 
-        $this->info('Restore verified: the database matches the manifest and every published artifact reads back intact.');
+        $this->info(
+            'Restore verified: the database matches the manifest, every retained object reads back with '
+            .'its recorded digest, and every published artifact reads back intact.'
+        );
 
         return self::SUCCESS;
+    }
+
+    private function reportClass(RetainedObjectClassResult $result): void
+    {
+        $exempt = [];
+        foreach ($result->exempt as $reason => $count) {
+            $exemption = RetentionExemption::tryFrom($reason);
+            $exempt[] = sprintf('%d %s', $count, $exemption?->describe() ?? $reason);
+        }
+
+        $line = sprintf(
+            '  %-24s %d checked: %d missing, %d unreadable, %d digest mismatch(es)%s',
+            $result->class->value,
+            $result->checked,
+            $result->missing,
+            $result->unreadable,
+            $result->digestMismatches,
+            $exempt === [] ? '' : '; exempt: '.implode(', ', $exempt),
+        );
+
+        if ($result->passed()) {
+            $this->line($line);
+
+            return;
+        }
+
+        $this->error($line.' — FAILED ('.$result->class->label().')');
+
+        foreach ($result->findings as $finding) {
+            $this->error(sprintf(
+                '    %s %s%s: %s',
+                $result->class->value,
+                $finding['reference'],
+                $finding['workspace'] === null ? '' : ' in workspace '.$finding['workspace'],
+                $finding['detail'],
+            ));
+        }
+
+        $shown = count($result->findings);
+        if ($result->problemCount() > $shown) {
+            $this->error(sprintf('    … and %d more in this class.', $result->problemCount() - $shown));
+        }
     }
 
     private function resolvePath(Repository $config): string

@@ -1,5 +1,6 @@
 <?php
 
+use App\Providers\AgentOAuthServiceProvider;
 use App\Providers\AppServiceProvider;
 use App\Providers\ContractsServiceProvider;
 use App\Providers\DeliveryServiceProvider;
@@ -11,6 +12,7 @@ use App\Providers\SigningServiceProvider;
 
 return [
     AppServiceProvider::class,
+    AgentOAuthServiceProvider::class,
     DeliveryServiceProvider::class,
     EvidenceServiceProvider::class,
     HealthServiceProvider::class,

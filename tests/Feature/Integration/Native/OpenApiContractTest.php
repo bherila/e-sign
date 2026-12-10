@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Integration\Native;
 
+use App\Domain\Identity\Credentials\Scope;
 use App\Domain\Integration\Native\ErrorCode;
 use App\Domain\Integration\Native\OpenApiDocument;
 use Illuminate\Routing\Route as RoutingRoute;
@@ -19,7 +20,9 @@ use Tests\TestCase;
  * bought, without a generator's habit of emitting schemas nobody reads.
  *
  * The fallback route is excluded. It exists precisely to answer paths the document does not
- * describe, so describing it would be a contradiction.
+ * describe, so describing it would be a contradiction. So is the MCP endpoint: it speaks
+ * JSON-RPC, not REST, and is described in docs/api/mcp-v1.md, whose catalog its own test
+ * keeps current (Tests\Feature\Integration\Mcp\McpCatalogDocumentTest).
  */
 class OpenApiContractTest extends TestCase
 {
@@ -63,7 +66,16 @@ class OpenApiContractTest extends TestCase
 
         $this->assertSame('3.1.0', $document['openapi']);
         $this->assertSame('/api/v1', $document['servers'][0]['url']);
-        $this->assertSame([['serviceCredential' => []]], $document['security']);
+        // Either a service credential or a person's OAuth connection (issue #242), and the
+        // OAuth scheme offers only what a person can grant an agent on this resource.
+        $this->assertSame([['serviceCredential' => []], ['agentOAuth' => []]], $document['security']);
+        $flow = $document['components']['securitySchemes']['agentOAuth']['flows']['authorizationCode'];
+        $this->assertSame('/oauth/authorize', $flow['authorizationUrl']);
+        $this->assertSame('/oauth/token', $flow['tokenUrl']);
+        $this->assertSame(
+            array_map(static fn (Scope $scope): string => $scope->value, Scope::modules()),
+            array_keys($flow['scopes']),
+        );
     }
 
     /**
@@ -112,7 +124,7 @@ class OpenApiContractTest extends TestCase
 
     /**
      * `METHOD /api/v1/...` for every registered route, minus HEAD (which Laravel adds to
-     * every GET) and minus the fallback.
+     * every GET), the fallback, and the MCP endpoint.
      *
      * @return list<string>
      */
@@ -122,7 +134,7 @@ class OpenApiContractTest extends TestCase
 
         foreach (Route::getRoutes() as $route) {
             /** @var RoutingRoute $route */
-            if ($route->isFallback || ! str_starts_with($route->uri(), 'api/v1')) {
+            if ($route->isFallback || ! str_starts_with($route->uri(), 'api/v1') || $route->uri() === 'api/v1/mcp') {
                 continue;
             }
 

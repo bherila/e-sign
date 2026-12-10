@@ -27,6 +27,7 @@ class ScopeTest extends TestCase
             'contracts:write',
             'webhooks:manage',
             'compat:firma-v1',
+            'mcp:use',
         ], Scope::values());
     }
 

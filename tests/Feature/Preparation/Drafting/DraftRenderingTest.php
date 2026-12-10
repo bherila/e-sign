@@ -24,7 +24,7 @@ final class DraftRenderingTest extends TestCase
     {
         parent::setUp();
 
-        foreach (['/usr/bin/pdflatex', '/usr/bin/pandoc', '/usr/bin/env'] as $binary) {
+        foreach (['/usr/bin/pdflatex', '/usr/bin/pandoc', '/usr/bin/env', '/usr/bin/setpriv'] as $binary) {
             if (! is_executable($binary)) {
                 $this->markTestSkipped($binary.' is not installed.');
             }
@@ -41,6 +41,7 @@ final class DraftRenderingTest extends TestCase
             'esign.drafting.binaries.pandoc' => '/usr/bin/pandoc',
             'esign.drafting.binaries.pdflatex' => '/usr/bin/pdflatex',
             'esign.drafting.binaries.prlimit' => is_executable('/usr/bin/prlimit') ? '/usr/bin/prlimit' : '',
+            'esign.drafting.binaries.setpriv' => '/usr/bin/setpriv',
             'esign.drafting.timeout_seconds' => 20,
         ]);
     }
@@ -68,16 +69,32 @@ final class DraftRenderingTest extends TestCase
         $this->assertStringNotContainsString('TOPSECRETVALUE', $this->text($rendered->bytes));
     }
 
+    /**
+     * Refused by the kernel, not by kpathsea: TeX Live 2026 ignores `openin_any`, so a read that
+     * TeX itself would allow has to fail here. A render that succeeds fails the test, whether or
+     * not pdftotext is installed to look inside it.
+     */
     public function test_latex_cannot_read_a_file_outside_its_directory(): void
     {
-        foreach ([$this->outside.'/secret', '../'.basename($this->outside).'/secret'] as $path) {
-            try {
-                $rendered = $this->renderer()->render(DraftFormat::Latex, $this->document('\\input{'.$path.'}'), []);
-                $this->assertStringNotContainsString('TOPSECRETVALUE', $this->text($rendered->bytes));
-            } catch (DraftRenderFailed $e) {
-                $this->assertSame(DraftRenderFailed::RENDER_FAILED, $e->reason);
+        foreach ([$this->outside.'/secret', '../../'.basename($this->outside).'/secret', '/etc/passwd', base_path('composer.json')] as $path) {
+            foreach (['\\input{'.$path.'}', '\\newread\\f\\openin\\f='.$path.' \\read\\f to\\line \\line'] as $read) {
+                try {
+                    $this->renderer()->render(DraftFormat::Latex, $this->document($read), []);
+                    $this->fail('Expected '.$read.' to be refused.');
+                } catch (DraftRenderFailed $e) {
+                    $this->assertSame(DraftRenderFailed::RENDER_FAILED, $e->reason, $read);
+                    // Every target exists, so the only way this read fails is the kernel's denial.
+                    $this->assertStringContainsString('is not allowed', $e->getMessage(), $read);
+                }
             }
         }
+    }
+
+    public function test_the_engines_command_reports_the_confinement_in_force(): void
+    {
+        $this->artisan('esign:drafting:engines')
+            ->expectsOutputToContain('confined by Landlock')
+            ->assertSuccessful();
     }
 
     public function test_latex_cannot_write_outside_its_directory_or_run_a_command(): void

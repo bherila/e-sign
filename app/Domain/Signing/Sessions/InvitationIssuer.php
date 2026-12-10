@@ -128,15 +128,7 @@ final class InvitationIssuer
      */
     public function resolve(Envelope $envelope, #[SensitiveParameter] string $token): RecipientInvitation
     {
-        if (! SigningToken::looksWellFormed($token)) {
-            throw GuestAccessDenied::unknownInvitation();
-        }
-
-        $invitation = RecipientInvitation::query()
-            ->where('token_hash', SigningToken::hash($token))
-            ->where('envelope_id', $envelope->getKey())
-            ->with('recipient')
-            ->first();
+        $invitation = $this->lookup($envelope, $token);
 
         if ($invitation === null) {
             throw GuestAccessDenied::unknownInvitation();
@@ -149,6 +141,138 @@ final class InvitationIssuer
         }
 
         return $invitation;
+    }
+
+    /**
+     * The invitation a presented token stands for, when the only thing wrong with it is that
+     * it has been spent: consumed, not revoked, and not past its own expiry. Null otherwise.
+     *
+     * This is what lets the original mail link lead back into the session it started
+     * (`SigningLandingController::show()`), and it is deliberately narrower than "any refusal".
+     * A revoked invitation was withdrawn by somebody — a sender, a reissue, the compatibility
+     * resolver — and an expired one has outlived the window the sender granted; neither is a
+     * link its holder should be able to follow anywhere. Read-only: it finds a row and changes
+     * nothing, so it is safe on a GET.
+     */
+    public function findSpent(Envelope $envelope, #[SensitiveParameter] string $token): ?RecipientInvitation
+    {
+        $invitation = $this->lookup($envelope, $token);
+
+        return $invitation !== null && self::isOnlySpent($invitation) ? $invitation : null;
+    }
+
+    /**
+     * {@see self::findSpent()}, by the token's verifier rather than the token.
+     *
+     * For the queued half of the spent-link flow (`SpentLinkReverification`), which is handed
+     * the SHA-256 verifier — the value `recipient_invitations.token_hash` already holds — so the
+     * plaintext credential never reaches a queue payload.
+     */
+    public function findSpentByVerifier(int $envelopeId, string $tokenHash): ?RecipientInvitation
+    {
+        $invitation = RecipientInvitation::query()
+            ->where('token_hash', $tokenHash)
+            ->where('envelope_id', $envelopeId)
+            ->with('recipient')
+            ->first();
+
+        return $invitation !== null && self::isOnlySpent($invitation) ? $invitation : null;
+    }
+
+    /** Consumed, and nothing else: not revoked, and not past its own expiry. */
+    public static function isOnlySpent(RecipientInvitation $invitation): bool
+    {
+        return $invitation->refusalReason() === 'consumed'
+            && $invitation->expires_at->greaterThan(CarbonImmutable::now());
+    }
+
+    /**
+     * Withdraw a spent invitation, so the link stops leading anywhere at all.
+     *
+     * {@see self::revokeAllFor()} touches only live invitations, because a spent one used to
+     * be inert. It is not any more: a spent link reaches its own session again from the browser
+     * that spent it, and can ask for a code to re-verify the mailbox from another one. So when
+     * the mailbox is proved again through that link, the link is retired with the reason, and
+     * it can do neither again. Returns false when the row was already revoked.
+     */
+    public function revokeSpent(RecipientInvitation $invitation, string $reason): bool
+    {
+        $now = CarbonImmutable::now();
+
+        $revoked = RecipientInvitation::query()
+            ->whereKey($invitation->getKey())
+            ->whereNotNull('consumed_at')
+            ->whereNull('revoked_at')
+            ->update([
+                'revoked_at' => $now,
+                'revoked_reason' => mb_substr($reason, 0, 64),
+                'updated_at' => $now,
+            ]);
+
+        if ($revoked !== 1) {
+            return false;
+        }
+
+        $invitation->forceFill(['revoked_at' => $now, 'revoked_reason' => mb_substr($reason, 0, 64)]);
+
+        $this->audit->record(
+            AuditActor::system('signing.invitations'),
+            'signing.invitation.revoked',
+            $invitation,
+            ['count' => 1, 'reason' => $reason, 'spent' => true],
+        );
+
+        return true;
+    }
+
+    /**
+     * Withdraw every spent invitation a recipient holds, for the same reason as
+     * {@see self::revokeSpent()}: a correction of the recipient's address means the mailbox those
+     * links went to is no longer theirs, and a spent link must not be able to ask for a code on
+     * their behalf. Returns how many rows were affected.
+     */
+    public function revokeAllSpentFor(EnvelopeRecipient $recipient, string $reason): int
+    {
+        $now = CarbonImmutable::now();
+
+        $revoked = RecipientInvitation::query()
+            ->where('recipient_id', $recipient->getKey())
+            ->whereNotNull('consumed_at')
+            ->whereNull('revoked_at')
+            ->update([
+                'revoked_at' => $now,
+                'revoked_reason' => mb_substr($reason, 0, 64),
+                'updated_at' => $now,
+            ]);
+
+        if ($revoked > 0) {
+            $this->audit->record(
+                AuditActor::system('signing.invitations'),
+                'signing.invitation.revoked',
+                $recipient,
+                ['count' => $revoked, 'reason' => $reason, 'spent' => true],
+            );
+        }
+
+        return $revoked;
+    }
+
+    /**
+     * The row a presented token's verifier matches on this envelope, whatever its state.
+     *
+     * A malformed token never reaches the database.
+     */
+    private function lookup(Envelope $envelope, #[SensitiveParameter] string $token): ?RecipientInvitation
+    {
+        if (! SigningToken::looksWellFormed($token)) {
+            return null;
+        }
+
+        return RecipientInvitation::query()
+            ->where('token_hash', SigningToken::hash($token))
+            ->where('envelope_id', $envelope->getKey())
+            ->with('recipient')
+            ->first();
     }
 
     /**

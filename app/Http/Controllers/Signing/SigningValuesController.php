@@ -11,6 +11,7 @@ use App\Domain\Signing\Exceptions\FieldSubmissionRejected;
 use App\Domain\Signing\Exceptions\IllegalTransition;
 use App\Domain\Signing\Exceptions\RecipientNotEligible;
 use App\Domain\Signing\Exceptions\StaleEnvelope;
+use App\Domain\Signing\Exceptions\StaleReview;
 use App\Domain\Signing\Sessions\GuestSigningContext;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Signing\SubmitSigningValuesRequest;
@@ -19,11 +20,21 @@ use Illuminate\Http\JsonResponse;
 /**
  * POST /sign/{envelope}/session/values — the signer saves what they have filled in.
  *
+ * A save carries `values` (field id => value) and may carry `clear` (field ids whose saved
+ * value is removed, for a box the signer emptied). `field_ids` in the response lists both, so
+ * the page can mark each acknowledged; a clear of a required field is refused with
+ * `422 field_required`.
+ *
  * Nothing here signs anything. It writes field values, and the response hands back the two
  * numbers the acceptance will have to quote: the envelope's new version and the material
  * digest as it now stands. That is exactly what `ValueSubmissionResult` exists to return,
  * and passing them forward is what keeps a normal fill-then-sign sequence from failing its
  * own staleness check.
+ *
+ * Because the response *is* a review the page will adopt, the request has to say which
+ * review it was made from. A page still showing terms the sender has since changed is
+ * refused with `409 stale_review` (and a `reason`), writes nothing, and gets no digest back;
+ * it reloads and the signer reads the current terms before anything else happens.
  *
  * ## The one transformation
  *
@@ -73,7 +84,23 @@ class SigningValuesController extends Controller
         }
 
         try {
-            $result = $this->machine->submitValues($context->recipient, $values);
+            $result = $this->machine->submitValues(
+                $context->recipient,
+                $values,
+                reviewed: $request->reviewed(),
+                clear: $request->clear(),
+            );
+        } catch (StaleReview $stale) {
+            // The page is showing terms the envelope no longer holds. Nothing was written, and
+            // no review is returned: handing back the current digest is exactly what would let
+            // the page adopt a review of text it never displayed. The page reloads instead,
+            // shows the current terms, and the signer reviews them again.
+            return response()->json([
+                'error' => $stale->code(),
+                'reason' => $stale->reason,
+                'message' => 'This agreement was changed after you opened it, so nothing was saved. '
+                    .'Reload the page to read the current version before you continue.',
+            ], 409);
         } catch (FieldSubmissionRejected $rejected) {
             return response()->json([
                 'error' => $rejected->code(),

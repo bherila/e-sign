@@ -39,6 +39,9 @@ php artisan esign:backup:manifest --path=/backup/esign-manifest.json
 #    Local disk:   rsync of storage/app/documents (never --delete onto the live tree).
 
 # 4. .env — into the secret store, alongside the other secrets for this deployment.
+#    With the OAuth server on, its token signing pair goes there too: in .env, or
+#    storage/oauth-*.key on shared hosting. Losing it only makes people reconnect their agents
+#    (docs/operations/agent-oauth.md).
 
 # 5. Seal key material — separately. See "Seal key material" below.
 ```
@@ -216,22 +219,52 @@ php artisan esign:restore:verify --manifest=/backup/esign-manifest.json
 It refuses unless `ESIGN_RESTORE_DRILL=1` **and** `APP_ENV != production`. Both, because a
 variable can be set anywhere and every staging instance satisfies the second on its own.
 
-Then it does two things, and both must pass:
+Then it does three things, and all must pass:
 
 1. **Manifest comparison.** Every non-volatile table's row count, plus the artifact count
    and digest total. Catches the truncated dump, the excluded table, the import that ran
    short.
-2. **Integrity verification.** Every published artifact re-read through the storage adapter,
-   re-hashed, and its seal re-validated. Catches the likelier failure: a database that
-   restored perfectly beside an object store that did not. The two are backed up by
-   different mechanisms on different schedules, so they fail independently.
+2. **Retained-object inventory.** Every stored object the restored database still names is
+   read back through the storage adapter and re-hashed against the digest its row recorded,
+   class by class (below). Catches the likelier failure: a database that restored perfectly
+   beside an object store that did not. The two are backed up by different mechanisms on
+   different schedules, so they fail independently, and an object store can come back
+   *partly* — the artifacts present, the uploads that preceded them not.
+3. **Artifact integrity verification.** Every published artifact re-read, re-hashed, and its
+   seal re-validated against the certificate its row recorded.
 
-Exit status is non-zero if either fails, so the drill can be a step in a script rather than
-something somebody reads.
+Exit status is non-zero if any fails, so the drill can be a step in a script rather than
+something somebody reads. The last error line names every class that did not come back
+intact, for example `Object classes that did not restore intact: original_upload,
+document_revision.`
 
-`--skip-artifacts` compares the manifest only. It is for a quick check on a very large
-corpus and it says on screen that the documents were not checked. A drill that always uses
-it has not verified a backup.
+#### The classes, and what each expects
+
+The inventory is typed (`App\Domain\Evidence\Retention\Inventory\RetainedObjectClass`), and a
+test walks the schema and fails if a storage-key-shaped column, or a reference to
+`document_revisions`, is not mapped to a class. Soft-deleted rows are *not* exempt: a soft
+delete is reversible, so its bytes must have come back too.
+
+| Class | Rows that retain the object | Expected digest | Exempt (not read, counted) |
+|---|---|---|---|
+| `original_upload` | `documents.original_disk` / `original_path` | `documents.original_sha256` | — |
+| `document_revision` | `document_revisions` (original and reviewed) | `document_revisions.sha256` | — |
+| `template_document` | the revision each `template_versions` and `template_version_documents` row names | the revision's digest; the snapshotted `template_version_documents.sha256` | — |
+| `envelope_document` | the revision each `envelopes` and `envelope_documents` row names, for every envelope, pending ones included | `envelopes.document_sha256`; `envelope_documents.sha256` | — |
+| `imported_contract` | `contract_imported_records` | `contract_imported_records.sha256` | `bytes_purged_at` set: retention removed the bytes |
+| `contract_import_upload` | `contract_import_uploads` whose bytes arrived | `contract_import_uploads.sha256` | consumed (the bytes are the imported record's, checked there); expired unused |
+| `branding_logo` | `workspace_brandings.logo_storage_key`, on the documents disk | `workspace_brandings.logo_sha256` | — |
+| `published_artifact` | `artifacts`, read by the artifact verifier (seal included) | `artifacts.sha256` | envelope soft-deleted by retention; `envelopes.purge_decided_at` set; unpublished |
+
+Every exemption is a column written by the code that removed, or will remove, the bytes;
+nothing is inferred from what happens to be missing in the bucket. The per-class line reports
+how many references each exemption skipped, so a drill never reads a skip as a pass. One
+object can belong to several classes (a template's review revision is also a document
+revision): it is read once, and a loss fails every class that retains it.
+
+`--skip-artifacts` compares the manifest only and reads no stored object at all. It is for a
+quick check on a very large corpus and it says on screen that the documents were not
+checked. A drill that always uses it has not verified a backup.
 
 ### 4. Spot-check by hand
 
@@ -278,8 +311,9 @@ rather than a local directory, and a restore at any realistic size.
 
 ## What a drill has told you, and what it has not
 
-It tells you the dump is complete and loadable, the objects are present and intact, the
-digests still agree, and the seals still validate.
+It tells you the dump is complete and loadable, every retained object of every class is
+present and intact (only material retention removed on purpose excepted), the digests still
+agree, and the seals still validate.
 
 It does not tell you how long a real restore takes under load, whether your credentials for
 the off-host copy still work (test that separately — expired credentials are the classic

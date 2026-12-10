@@ -41,6 +41,11 @@ jobs:
     needs: test
     environment: prod
     if: ${{ vars.DEPLOY_ENABLED == 'true' }}
+    env:
+      # Where the host's own nginx answers for SITE_URL: the action's /up check and
+      # scripts/deploy/verify-live.sh both connect here over loopback, keeping the site's name as
+      # Host and TLS SNI, rather than through the CDN.
+      ESIGN_ORIGIN_URL: https://127.0.0.1
 
     steps:
       - uses: actions/checkout@v7
@@ -60,43 +65,91 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm run build
 
-      # Shared deploy for Laravel on a cPanel account: https://github.com/bherila/shared-cpanel-deployment
-      # (its README lists every input and what each guard refuses). Pinned to a commit because this
-      # job holds a key that reaches every application on the account.
+      # The shared Laravel deploy action: https://github.com/bherila/shared-cpanel-deployment (its
+      # README lists every input and what each guard refuses). Pinned to a commit because this job
+      # holds the production deploy key.
+      #
+      # Production is a dedicated account on a plain Linux host (`host-profile: linux`): nginx in
+      # front of the account's own PHP-FPM pool, the system PHP CLI, and the host's own crontab
+      # running the scheduler and the bounded queue worker. Nothing touches public/.htaccess.
+      # Layout and setup: .github/workflows/README.md.
       #
       # v2 builds and validates a versioned candidate (migrations included) before selecting it
-      # beneath the real cPanel application directory, keeps the previous releases, and records the
-      # exact selected commit. A migration or live-verification failure leaves the selected release in
-      # maintenance for an explicit operator decision (failure-policy: maintenance).
+      # beneath the stable application directory, keeps the previous releases, and records the
+      # exact selected commit. A migration or live-verification failure leaves the selected release
+      # in maintenance for an explicit operator decision (failure-policy: maintenance).
       #
       # Only `storage` is shared across releases: it holds the uploaded documents (the local disk),
       # logs and framework caches. The seal key pair, delegated-access key and backups live under
-      # ~/.config outside the application directory, and .env is copied forward from the selected
-      # release. eSign has a scheduler and a bounded queue worker; quiesce.sh drains this app's
-      # in-flight Artisan processes. The scheduler cron line is the action's default.
-      - name: Deploy to cPanel
-        id: cpanel
-        uses: bherila/shared-cpanel-deployment@e81bac68533ea7def6e7a37a50ea13f9d4cf764a # v2.7.0
+      # ~/.config outside the application directory, and .env is installed from DEPLOY_ENV_SOURCE.
+      # quiesce.sh drains this app's in-flight Artisan processes.
+      - name: Deploy to the Linux host
+        id: deploy
+        uses: bherila/shared-cpanel-deployment@2093f492aa232b61a305f7fd188192d1c5c6117b # v2.8.0
         with:
-          # Must match composer.json's config.platform.php pin.
+          host-profile: linux
+          # Must match composer.json's config.platform.php pin. php-binary defaults to
+          # /usr/bin/php for host-profile linux.
           php-version: '8.5'
           ssh-host: ${{ secrets.SSH_HOST }}
           ssh-username: ${{ secrets.SSH_USERNAME }}
-          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+          # A key for this application's account alone. Named apart from SSH_PRIVATE_KEY so a key
+          # left over from a previous host cannot authenticate a deploy: until this secret is set,
+          # the deploy fails before connecting.
+          ssh-private-key: ${{ secrets.ESIGN_PRODUCTION_SSH_KEY }}
           ssh-known-hosts: ${{ secrets.SSH_KNOWN_HOSTS }}
           deploy-dir: e-sign-laravel
           site-url: ${{ vars.SITE_URL }}
+          # nginx answers on 443 with a self-signed origin certificate behind the CDN. The action's
+          # health check connects to it over the host's loopback, keeping the site's name as Host
+          # and TLS SNI, and skips certificate verification for that request only.
+          origin-url: ${{ env.ESIGN_ORIGIN_URL }}
+          # The vhost passes only index.php to PHP-FPM, so the action's temporary PHP probe under
+          # public/ cannot run; esign:doctor and the document-isolation probe in verify-live.sh,
+          # served by the web handler, prove the runtime instead.
+          verify-web-php: 'false'
           deployment-mode: atomic
           atomic-layout: stable-directory
           persistent-paths: storage
           retain-releases: '3'
           failure-policy: maintenance
-          # Needed for the first atomic conversion only (the exact commit the in-place deploy last
-          # installed); the action ignores it once the application is already versioned.
-          initial-live-commit: db4874aadb6ed9f698e1b1bb43556910f52f44eb
+          # Only for the first atomic conversion of an existing in-place deployment: the exact
+          # commit currently live. Leave unset for a new site.
+          initial-live-commit: ${{ vars.ATOMIC_INITIAL_LIVE_COMMIT }}
           # Normally empty. Set only to the exact owner reported by a failed atomic run; recovery
           # finalizes it and proves the selected application serves before retrying.
           recovery-release-id: ${{ vars.ATOMIC_RECOVERY_RELEASE_ID }}
+          # A server-owned file under the account home (.config/esign/deployment.env) installed as
+          # each release's .env. Never stored in GitHub.
+          env-source: ${{ vars.DEPLOY_ENV_SOURCE }}
+          app-env: production
+          app-debug: 'false'
+          app-url: ${{ vars.SITE_URL }}
+          # The deploy refuses to migrate unless the installed .env has non-empty values for these.
+          required-env-keys: |
+            APP_KEY
+            APP_ENV
+            APP_URL
+            DB_CONNECTION
+            DB_HOST
+            DB_DATABASE
+            DB_USERNAME
+            DB_PASSWORD
+            MAIL_MAILER
+            MAIL_FROM_ADDRESS
+            OAUTH_PROVIDER
+            OAUTH_PROVIDER_URL
+            OAUTH_CLIENT_ID
+            OAUTH_CLIENT_SECRET
+            ESIGN_SEAL_KEY_ID
+            ESIGN_SEAL_CERTIFICATE_PATH
+            ESIGN_SEAL_PRIVATE_KEY_PATH
+            ESIGN_HEALTH_TOKEN
+          # The database is on the host itself: refuse to migrate against anything else.
+          env-assert: |
+            APP_ENV=production
+            APP_DEBUG=false
+            DB_HOST=127.0.0.1
           run-migrations: true
           operational-audit: 'true'
           artisan-memory-limit: 1G
@@ -115,10 +168,21 @@ jobs:
             composer.lock
             LICENSE
             THIRD_PARTY_NOTICES.md
+          # Waits for the old release's bounded queue worker and scheduled commands to finish
+          # before the database changes.
           quiesce-script: scripts/deploy/quiesce.sh
           # After migrations, before selection: refuses a candidate whose configuration disagrees
           # with a recorded provider identity cutover. Passes while none is recorded.
           post-deploy-script: scripts/deploy/verify-candidate.sh
+          # nginx runs as its own user and reads the account's files only through ACLs. A release
+          # renamed into the stable path carries none, so nginx could not stat public/index.php and
+          # every request would fail; this grants them while the release is still in maintenance.
+          post-activate-script: scripts/deploy/grant-web-server-read.sh
           verification-script: scripts/deploy/verify-live.sh
-          extra-cron-lines: |
-            * * * * * cd "$HOME/e-sign-laravel" && /opt/cpanel/ea-php85/root/usr/bin/php -d memory_limit=1G artisan esign:queue:work-bounded > /dev/null 2>&1 # JOB:e-sign-laravel-queue-worker
+          # Cron: the host's crontab owns the scheduler and bounded queue worker lines
+          # (`schedule:run` and `esign:queue:work-bounded`), which call a wrapper that does nothing
+          # unless this marker file exists. The action never writes the crontab; it removes the
+          # marker before quiescing and puts the original back after a healthy `up`. It never
+          # creates an absent marker, so a deploy cannot enable cron that was turned off on purpose.
+          install-cron: 'false'
+          cron-gate-file: .config/esign/cron-enabled

@@ -11,14 +11,17 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
- * One recorded `Idempotency-Key`, scoped to the credential that presented it.
+ * One recorded `Idempotency-Key`, scoped to the credential that presented it: a service
+ * credential (`credential_id`), or an agent's OAuth grant (`oauth_owner`, see
+ * App\Domain\Integration\Native\IdempotencyOwner). Exactly one of the two is set.
  *
  * Scoped to the credential and not to the workspace on purpose: two integrations sharing a
  * tenant generate their keys independently, and a collision between them would make one
  * integration replay the other's response.
  *
  * @property int $id
- * @property int $credential_id
+ * @property int|null $credential_id
+ * @property string|null $oauth_owner
  * @property string $key
  * @property string $request_hash
  * @property int|null $response_status
@@ -40,6 +43,7 @@ class IdempotencyKey extends Model
 
     protected $fillable = [
         'credential_id',
+        'oauth_owner',
         'key',
         'request_hash',
         'response_status',

@@ -80,15 +80,23 @@ sha256sum -c bwh-esign-<version>.tar.gz.sha256
    provider client incomplete); fix `.env` before bringing the site up. The GitHub deployment
    runs it from `scripts/deploy/verify-candidate.sh` before selecting a release
    ([provider-identity.md](provider-identity.md)).
-5. **Bootstrap the first owner.** There is no default administrator and the first person to
+5. **Optional: OAuth for agents.** To let people connect a chat client to one of their
+   workspaces ([agent-oauth.md](agent-oauth.md)), generate the token signing pair once, into the
+   shared `storage/`, and turn the server on:
+
+   ```bash
+   php artisan passport:keys
+   # the key pair turns the agent OAuth server on; there is no other switch
+   ```
+6. **Bootstrap the first owner.** There is no default administrator and the first person to
    sign in is never promoted automatically — see
    [`docs/operations/bootstrap.md`](bootstrap.md) for the full SSO/standalone walkthrough:
 
    ```bash
    php artisan esign:bootstrap-owner --help
    ```
-6. **Cron** — see below.
-7. **Smoke test** — see below.
+7. **Cron** — see below.
+8. **Smoke test** — see below.
 
 ### What `esign:doctor` cannot detect
 
@@ -118,31 +126,29 @@ application reaches the CLI) and a `# JOB:` id:
 * * * * * cd "$HOME/bwh-esign" && /path/to/php -d memory_limit=1G artisan esign:queue:work-bounded > /dev/null 2>&1 # JOB:bwh-esign-queue-worker
 ```
 
-**The deploy workflow installs them.** `.github/workflows/deploy.yml` passes the bounded-worker
-line to the pinned shared cPanel deployment action, which also supplies the scheduler line. The
-action replaces only this application's lines and preserves every other application on the
-account. It locks the shared crontab, refuses to write after a failed read, keeps the previous
-version under `~/.crontab-backups`, installs from a file and reads it back. A fresh account gets
-both lines on its first deploy, and a hand edit lasts only until the next deploy. Change the
-eSign-specific worker line in the workflow; the shared scheduler behavior belongs to the action.
+**On a cPanel account, install them yourself** (see the crontab warning below). This
+repository's own GitHub deployment does not target cPanel: `.github/workflows/deploy.yml` deploys
+to a plain Linux host whose crontab carries equivalent lines behind a gate marker that each
+deploy pauses and restores ([.github/workflows/README.md](../../.github/workflows/README.md)).
 
-The deploy then runs `esign:doctor` on the host, and confirms through `/health/ready` that web
+That deploy then runs `esign:doctor` on the host, and confirms through `/health/ready` that web
 requests read documents in a child process (`document_isolation` is `ok`). Both run from
-`scripts/deploy/verify-live.sh`, the action's verification hook, after the release is serving and the
-cron lines are installed; either failing fails the deploy.
+`scripts/deploy/verify-live.sh`, the action's verification hook, after the release is serving and
+cron is restored; either failing fails the deploy.
 
-### Atomic releases (shared action v2)
+### Atomic releases (GitHub deployment)
 
 The workflow uses the shared action's atomic mode (`stable-directory` layout). Each deploy builds a
 versioned candidate under `~/.deployments/<deploy-dir>/releases/`, runs migrations against it, and only
-then swaps it into `~/<deploy-dir>`; the document root remains a symlink to that directory's `public/`.
+then swaps it into `~/<deploy-dir>`; the web server's document root is that directory's `public/`.
 The previous three releases are kept.
 
 What persists across releases:
 
 - `storage/`, shared by every release (`persistent-paths: storage`): uploaded documents
-  (`storage/app/documents`), logs and framework caches.
-- `.env`, copied forward from the selected release into each candidate (it is never uploaded).
+  (`storage/app/documents`), the OAuth token signing pair if `passport:keys` made one
+  (`storage/oauth-*.key`), logs and framework caches.
+- `.env`, installed into each candidate from a server-owned file (it is never uploaded).
 - Outside the application directory and so untouched: the seal certificate and key
   (`~/.config/esign/keys`), the delegated-access public key and `.env` backups (`~/.config/e-sign`),
   and the account crontab.
@@ -154,8 +160,7 @@ keep such files under `~/.config/e-sign` instead.
 `scripts/deploy/quiesce.sh` waits for running Artisan processes (the bounded worker, ad-hoc commands)
 before `storage` is moved. If a deploy fails after migrations began, the selected release stays in
 maintenance (`failure-policy: maintenance`); finish or recover it deliberately, then set the
-`ATOMIC_RECOVERY_RELEASE_ID` variable to the owner the failed run reported. `initial-live-commit` in the
-workflow matters only for the first conversion.
+`ATOMIC_RECOVERY_RELEASE_ID` variable to the owner the failed run reported.
 
 **Edit crontabs via a file, never a pipeline through `crontab`.** `crontab -l | ... | crontab -`
 silently replaces the *entire* crontab — every other job already on the account, not just this
@@ -169,9 +174,10 @@ trip.
 - **`schedule:run`** drives Laravel's scheduler: expiry (`signing:expire`, hourly), reminders
   (`signing:remind`, daily), the API idempotency-key prune (hourly), the finalization resume
   sweep (`finalization:resume`, every five minutes — it matters most on this profile, where a
-  cron tick that never fires is the ordinary way a queued finalization is lost), and the
-  scheduler heartbeat itself (every minute — the fact `esign:doctor` and `/health/ready` both
-  read).
+  cron tick that never fires is the ordinary way a queued finalization is lost), the delivery
+  relay (`delivery:relay`, every minute — it re-dispatches webhook and mail work whose queued
+  job was lost, for the same reason), and the scheduler heartbeat itself (every minute — the
+  fact `esign:doctor` and `/health/ready` both read).
 - **`esign:queue:work-bounded`** is this profile's substitute for a persistent queue daemon
   (`docs/HANDOFF.md` section 13; `App\Domain\Delivery\Queue\Console\WorkBoundedCommand`). Cron
   fires it once a minute; it takes a database-backed lease (the `worker_leases` table) before
@@ -232,6 +238,13 @@ The pinned shared deployment action writes a one-line PHP file with an unguessab
 `public/`, fetches it through the site's URL, and always deletes it. The deploy fails when the
 vhost runs another PHP version or a `memory_limit` below 1024M. See also the CLI-vs-web split
 that `esign:doctor`'s `web_php_version` check exists to catch.
+
+The evidence export download runs under the **web** SAPI. It streams every member through private
+staging files rather than holding them, so its PHP memory stays around 1–2 MiB over the request's
+baseline whatever the document set weighs; what it does need is temporary disk, about twice the
+export's member total (600–800 MiB for a set at the ceilings), in the account's temporary directory.
+Numbers and their sources: `docs/operations/deploy-docker.md` → "Evidence export: memory and
+temporary space".
 
 ## Process isolation for document reads
 
@@ -346,7 +359,8 @@ two cron lines, `esign:doctor` and `/health/ready`, and then the scenario the Do
   and the scheduled `finalization:resume` sweep re-queues the envelope. Exactly one executed PDF
   must result, downloading with its recorded digest, and `esign:artifacts:verify` must pass.
 - **Not in that job:** step 6's evidence bundle, step 7's *independent* validation (the
-  `validation` and `pades-profile` jobs run pyHanko and DSS on committed artifacts instead), and
+  `validation` and `pades-profile` jobs run pyHanko and DSS on one candidate artifact set
+  sealed by the `seal-candidates` job, digest-verified, and DSS also on the committed specimens), and
   step 8's webhook delivery (covered in-process by `tests/EndToEnd/WebhookReliabilityTest`).
 - **Stand-ins:** nginx for the account's Apache or LiteSpeed vhost, a shell loop for the cron
   daemon, and the worker line ticked every 15 seconds rather than every minute to keep the job

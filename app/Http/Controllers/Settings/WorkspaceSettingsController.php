@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Settings;
 
+use App\Domain\Identity\Agents\McpAccessSetting;
 use App\Domain\Identity\Branding\BrandingService;
 use App\Domain\Identity\Branding\BrandResolver;
 use App\Domain\Identity\Branding\LogoRejected;
@@ -15,21 +16,26 @@ use App\Http\Requests\Settings\DestroyLogoRequest;
 use App\Http\Requests\Settings\ShowWorkspaceSettingsRequest;
 use App\Http\Requests\Settings\StoreLogoRequest;
 use App\Http\Requests\Settings\UpdateBrandingRequest;
+use App\Http\Requests\Settings\UpdateMcpAccessRequest;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\JsonResponse;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
- * A workspace's Settings page: how it presents itself to the people it sends agreements to.
+ * A workspace's Settings page: how it presents itself to the people it sends agreements to, and
+ * whether agents may reach its MCP endpoint at all. What each person's agents, and each service
+ * credential, may do is set on the members and Connected agents pages
+ * (App\Domain\Identity\Agents\AgentPermissions).
  *
- * Every rule is BrandingService's and LogoStore's; this resolves the request, calls them, and
- * answers with the page's state.
+ * Every rule is BrandingService's, LogoStore's and McpAccessSetting's; this resolves the request,
+ * calls them, and answers with the page's state.
  */
 class WorkspaceSettingsController extends Controller
 {
     public function __construct(
         private readonly BrandingService $branding,
         private readonly BrandResolver $brands,
+        private readonly McpAccessSetting $mcpAccess,
     ) {}
 
     public function edit(ShowWorkspaceSettingsRequest $request): View|JsonResponse
@@ -78,6 +84,13 @@ class WorkspaceSettingsController extends Controller
         return response()->json($this->payload($request->workspace()));
     }
 
+    public function updateMcpAccess(UpdateMcpAccessRequest $request): JsonResponse
+    {
+        $this->mcpAccess->change($request->workspace(), $request->currentUser(), $request->mcpEnabled());
+
+        return response()->json($this->payload($request->workspace()));
+    }
+
     /**
      * @return array<string, mixed>
      */
@@ -122,9 +135,15 @@ class WorkspaceSettingsController extends Controller
                 'logoMaxHeight' => (int) config('esign.branding.logo_max_height', 1000),
                 'text' => BrandingService::TEXT_FIELDS,
             ],
+            // Whether agents may reach the workspace's MCP endpoint at all (docs/api/mcp-v1.md).
+            'agents' => [
+                'mcpEnabled' => $this->mcpAccess->allows($workspace),
+            ],
             'urls' => [
                 'branding' => route('workspace-settings.branding.update', ['workspace' => $workspace->public_id]),
                 'logo' => route('workspace-settings.logo.store', ['workspace' => $workspace->public_id]),
+                'mcpAccess' => route('workspace-settings.mcp.update', ['workspace' => $workspace->public_id]),
+                'connectedAgents' => route('connected-agents.index', ['workspace' => $workspace->public_id]),
             ],
         ];
     }

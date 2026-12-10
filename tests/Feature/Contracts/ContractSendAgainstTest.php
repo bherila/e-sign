@@ -83,6 +83,31 @@ final class ContractSendAgainstTest extends TestCase
             ->assertJsonPath('contract', null);
     }
 
+    public function test_an_envelope_sent_against_nothing_names_the_contract_it_started_once_recorded(): void
+    {
+        $envelope = ContractScenario::completed($this->scenario->signing);
+        $headers = $this->headers([Scope::EnvelopesRead]);
+
+        // Completed, not yet recorded: nothing ties it to a contract.
+        $this->getJson('/api/v1/envelopes/'.$envelope->public_id, $headers)
+            ->assertOk()
+            ->assertJsonPath('contract', null);
+
+        $contract = ContractScenario::contractFor($envelope);
+        $instrument = $contract->instruments()->sole();
+
+        $this->getJson('/api/v1/envelopes/'.$envelope->public_id, $headers)
+            ->assertOk()
+            ->assertJsonPath('contract', [
+                'contract_id' => $contract->public_id,
+                'kind' => InstrumentKind::Original->value,
+                'restates' => false,
+                'effective_date' => null,
+                'instrument_id' => $instrument->public_id,
+                'instrument_contract_id' => $contract->public_id,
+            ]);
+    }
+
     public function test_a_contract_is_named_by_reference_and_the_link_is_changed_or_cleared_while_a_draft(): void
     {
         $first = $this->importedContract('SA-2', ['contract_reference' => 'SYN-SA-2']);

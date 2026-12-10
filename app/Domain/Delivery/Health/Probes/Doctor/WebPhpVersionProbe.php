@@ -22,11 +22,10 @@ use App\Domain\Delivery\Health\ProbeResult;
  * stale, this probe reports a false "ok". Leaving the setting blank is honest: it warns rather
  * than fabricating a comparison it cannot actually make.
  *
- * The failure mode this exists to catch is real and has happened silently before: `.github/
- * workflows/deploy.yml` invokes `artisan` through a hardcoded `ea-php85` binary while the
- * account's default vhost PHP handler can drift to a different version (see the comment above
- * the "Run artisan config clear/cache on server" step in that workflow), which surfaces only as
- * every web request failing composer's platform check.
+ * The failure mode this exists to catch is real and has happened silently before: a deploy
+ * invoked `artisan` through a hardcoded `ea-php85` binary while the cPanel account's default
+ * vhost PHP handler drifted to a different version, which surfaced only as every web request
+ * failing composer's platform check.
  */
 final class WebPhpVersionProbe implements HealthProbe
 {

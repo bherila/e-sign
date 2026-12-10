@@ -266,21 +266,41 @@ final readonly class EnvelopeStateMachine
      * the second half of invariant 4 (after the freeze, only signer-specific fields, and only
      * from someone who has not signed — which an `active` recipient by definition has not).
      *
-     * @param  array<string, mixed>  $values  Schema field id => value.
+     * `$reviewed` is what the submitting page displayed. When it is given, it is compared with
+     * the locked envelope before anything is written, and a page showing superseded terms is
+     * refused with {@see StaleReview} — the same refusal an acceptance gets. That matters
+     * because the result hands back the envelope's current digest and version, which the page
+     * carries into its acceptance: answering a stale page with them would let it adopt a
+     * review of text it never displayed. The guest signing page always passes it.
      *
-     * @throws IllegalTransition|RecipientNotEligible|FieldSubmissionRejected|StaleEnvelope
+     * `$clear` lists fields whose stored value is removed: the explicit form of "I emptied this
+     * box", because `null` is not a value ({@see FieldValueValidator}). A clear is held to every
+     * rule a value is — the field is the recipient's own, writable, not frozen, and the review
+     * is current — and to one more: a required field cannot be cleared, because the box would
+     * be empty and the acceptance would refuse it; saying so here is saying it where the signer
+     * can still do something about it. Removing a value is a change like writing one, so it
+     * advances the version and, for a material field, the digest (which omits absent fields,
+     * so a cleared field and a never-filled one hash alike). Clearing a field that holds
+     * nothing changes nothing and does not advance the version.
+     *
+     * @param  array<string, mixed>  $values  Schema field id => value.
+     * @param  list<string>  $clear  Schema field ids whose stored value is removed.
+     *
+     * @throws IllegalTransition|RecipientNotEligible|FieldSubmissionRejected|StaleEnvelope|StaleReview
      */
     public function submitValues(
         EnvelopeRecipient $recipient,
         array $values,
         ?int $expectedEnvelopeVersion = null,
+        ?ReviewedContent $reviewed = null,
+        array $clear = [],
     ): ValueSubmissionResult {
         $envelope = $recipient->envelope()->firstOrFail();
 
         return $this->withLockedEnvelope(
             $envelope,
             $expectedEnvelopeVersion,
-            function (Envelope $locked) use ($recipient, $values): ValueSubmissionResult {
+            function (Envelope $locked) use ($recipient, $values, $reviewed, $clear): ValueSubmissionResult {
                 $this->assertLegal('submit_values', $locked);
                 $lockedRecipient = $this->lockRecipient($recipient);
 
@@ -289,6 +309,10 @@ final readonly class EnvelopeStateMachine
                 }
 
                 $this->assertContactUnchanged($lockedRecipient, $recipient, 'submit values');
+
+                if ($reviewed !== null) {
+                    $this->assertReviewCurrent($locked, $reviewed);
+                }
 
                 $written = [];
 
@@ -304,12 +328,36 @@ final readonly class EnvelopeStateMachine
                     $written[] = $field->id;
                 }
 
-                // A submission that wrote something advances the envelope: the version bump
+                $acknowledged = $written;
+                $removed = [];
+
+                foreach (array_values(array_unique(array_map('strval', $clear))) as $fieldId) {
+                    if (array_key_exists($fieldId, $values)) {
+                        throw FieldSubmissionRejected::invalidValue(
+                            $fieldId,
+                            'a field cannot be given a value and cleared in the same submission.',
+                        );
+                    }
+
+                    $field = $this->assertRecipientMaySubmit($locked, $lockedRecipient, $fieldId);
+
+                    if ($field->required) {
+                        throw FieldSubmissionRejected::required($fieldId);
+                    }
+
+                    if ($this->removeValue($locked, $field)) {
+                        $removed[] = $field->id;
+                    }
+
+                    $acknowledged[] = $field->id;
+                }
+
+                // A submission that changed something advances the envelope: the version bump
                 // is what makes an earlier review stale, and `sent` stops being accurate the
-                // moment somebody acts. A submission that wrote nothing is not a transition,
-                // and bumping the version for it would invalidate everybody else's review
-                // for no reason.
-                if ($written !== []) {
+                // moment somebody acts. A submission that changed nothing (including a clear
+                // of a field that held nothing) is not a transition, and bumping the version
+                // for it would invalidate everybody else's review for no reason.
+                if ($written !== [] || $removed !== []) {
                     $changes = [];
 
                     if ($locked->state === EnvelopeState::Sent) {
@@ -323,9 +371,10 @@ final readonly class EnvelopeStateMachine
 
                 return new ValueSubmissionResult(
                     $locked,
-                    $written,
+                    $acknowledged,
                     MaterialValues::forEnvelope($locked),
                     $locked->version,
+                    $removed,
                 );
             },
         );
@@ -416,6 +465,39 @@ final readonly class EnvelopeStateMachine
                 }
 
                 return $changed;
+            },
+        );
+    }
+
+    /**
+     * Rename a draft (`update`, drafts only).
+     *
+     * The title is what invitations and the completion report call the agreement, not part of
+     * what anyone assents to, and it is not a snapshot column; but once an invitation has gone
+     * out it names the agreement in someone's inbox, so it is corrected only while the envelope
+     * is a draft. The state check is made under the envelope lock, so a rename racing a send
+     * lands before it or is refused after it.
+     *
+     * @return bool Whether the title changed.
+     *
+     * @throws IllegalTransition|StaleEnvelope
+     */
+    public function retitle(Envelope $envelope, string $title, ?int $expectedVersion = null): bool
+    {
+        return $this->withLockedEnvelope(
+            $envelope,
+            $expectedVersion,
+            function (Envelope $locked) use ($envelope, $title): bool {
+                $this->assertLegal('update', $locked);
+
+                if ($locked->title === $title) {
+                    return false;
+                }
+
+                $this->commitEnvelope($locked, ['title' => $title]);
+                $this->syncBack($envelope, $locked);
+
+                return true;
             },
         );
     }
@@ -1178,6 +1260,29 @@ final readonly class EnvelopeStateMachine
         });
     }
 
+    /**
+     * Refuse a page whose displayed review is no longer what the locked envelope holds.
+     *
+     * The material digest is compared first so that a change to the terms is reported as
+     * one; a version that moved with the terms unchanged (another party's own values, a
+     * correction) is still refused, because the acceptance would refuse it too and a save must
+     * not hand the page a version it has not displayed.
+     *
+     * @throws StaleReview
+     */
+    private function assertReviewCurrent(Envelope $locked, ReviewedContent $reviewed): void
+    {
+        $material = MaterialValues::forEnvelope($locked);
+
+        if ($material !== $reviewed->materialValuesSha256) {
+            throw StaleReview::materialValuesMoved($reviewed->materialValuesSha256, $material);
+        }
+
+        if ($locked->version !== $reviewed->envelopeVersion) {
+            throw StaleReview::envelopeVersionMoved($reviewed->envelopeVersion, $locked->version);
+        }
+    }
+
     private function lockEnvelope(Envelope $envelope): Envelope
     {
         $locked = Envelope::query()->whereKey($envelope->getKey())->lockForUpdate()->first();
@@ -1639,6 +1744,21 @@ final readonly class EnvelopeStateMachine
     }
 
     /**
+     * Remove a field's stored value. Whether there was one to remove.
+     *
+     * The row goes rather than being overwritten with `null`: the material digest and the
+     * required-field check both treat an absent field as "not filled in", and a row holding
+     * nothing would be a second spelling of that fact for every reader to get right.
+     */
+    private function removeValue(Envelope $locked, FieldDefinition $field): bool
+    {
+        return EnvelopeFieldValue::query()
+            ->where('envelope_id', $locked->getKey())
+            ->where('schema_field_id', $field->id)
+            ->delete() > 0;
+    }
+
+    /**
      * Stamp every material value as frozen.
      *
      * Only rows that are not already frozen are touched, so an existing freeze time — which
@@ -1736,19 +1856,24 @@ final readonly class EnvelopeStateMachine
             ->orderByDesc('id')
             ->first();
 
-        $acceptedAtString = $acceptedAt->format(AttestationDigest::TIME_FORMAT);
+        $acceptedAtString = $acceptedAt->utc()->format(AttestationDigest::TIME_FORMAT);
 
-        $digest = AttestationDigest::compute(
+        // v2: every input is exported in evidence.json or is a digest that is, so the digest
+        // can be recomputed from an export alone. The previous row may be v1; `prev` is its
+        // digest either way, so a chain that spans the change still links.
+        $clientEvidenceSha256 = AttestationDigest::clientEvidenceSha256($request->clientEvidence);
+
+        $digest = AttestationDigest::computeV2(
             $locked->public_id,
             $recipient->public_id,
             $locked->document_sha256,
             $locked->field_schema_sha256,
             $materialDigest,
             $locked->consent_policy_version,
-            $request->sessionRef,
+            AttestationDigest::sessionRefSha256($request->sessionRef),
             $acceptedAtString,
             $request->verificationMethod,
-            $request->clientEvidence,
+            $clientEvidenceSha256,
             $previous?->attestation_sha256,
         );
 
@@ -1764,8 +1889,10 @@ final readonly class EnvelopeStateMachine
             'verification_method' => $request->verificationMethod,
             'otp_challenge_ref' => $request->otpChallengeRef,
             'client_evidence' => $request->clientEvidence,
+            'client_evidence_sha256' => $clientEvidenceSha256,
             'prev_attestation_sha256' => $previous?->attestation_sha256,
             'attestation_sha256' => $digest,
+            'encoding' => AttestationDigest::ENCODING_V2,
         ]);
     }
 

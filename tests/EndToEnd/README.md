@@ -189,7 +189,9 @@ Stating this is the point of the file.
   `scripts/e2e/scenario.sh` (issue [#37](https://github.com/bherila/e-sign/issues/37)): one
   agreement created through the facade, signed as the guest over HTTPS, its finalization
   interrupted by a SIGKILL of the queue worker inside the job, recovered exactly once, then
-  downloaded with a matching digest and re-verified by `esign:artifacts:verify`.
+  downloaded with a matching digest and re-verified by `esign:artifacts:verify`; then the owner
+  connects an MCP client with OAuth over the same TLS front (issue #242), which proves the
+  profile's token signing keys are provisioned as `docs/operations/agent-oauth.md` says.
   - `compose-e2e` (`scripts/e2e/compose-smoke.sh`): the production image's web and worker roles
     against MySQL 8.4 and Garage; recovery is a fresh worker and `esign:finalization:resume`.
   - `cpanel-e2e` (`scripts/e2e/cpanel-smoke.sh`): the release bundle under PHP-FPM, worked by

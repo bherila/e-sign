@@ -30,30 +30,62 @@
 # Usage:
 #   scripts/validate-seal.sh                     # validate committed artifacts
 #   scripts/validate-seal.sh --regenerate        # reseal them first, then validate
+#   scripts/validate-seal.sh --dir DIR           # validate a candidate set sealed elsewhere
 #   PYHANKO_VENV=/tmp/pyhanko-venv scripts/validate-seal.sh
+#
+# --dir is how CI runs it: the `seal-candidates` job seals once with the change under test
+# (scripts/seal-candidates.sh generate), and this job validates those exact bytes, read from
+# the manifest.tsv that travelled with them, after scripts/seal-candidates.sh verify has
+# checked every SHA-256. The DSS job reads the same bytes, so both validators judge one
+# artifact set. Trust anchors always come from this checkout. Output goes to
+# pyhanko-output.txt inside the validated directory.
 #
 # Exit status: 0 when every artifact reached the outcome the manifest requires.
 set -euo pipefail
 
+caller_dir="$PWD"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
 validation_dir='tests/Fixtures/validation'
-manifest="$validation_dir/manifest.tsv"
 trust_root='tests/Fixtures/crypto/root.test.crt'
 # The rotation target's anchor. A rotated deployment's new key chains here and its old key
 # does not, which is what lets the manifest ask pyHanko to judge each artifact against its
 # own certificate and refuse it against the other one (issue #29).
 trust_root_rotation_target='tests/Fixtures/crypto/root-b.test.crt'
-output_file="$validation_dir/pyhanko-output.txt"
 
 venv="${PYHANKO_VENV:-/tmp/pyhanko-venv}"
 pyhanko="$venv/bin/pyhanko"
 
 regenerate=0
-if [ "${1:-}" = '--regenerate' ]; then
-    regenerate=1
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --regenerate) regenerate=1 ;;
+        --dir)
+            [ -n "${2:-}" ] || { echo 'error: --dir needs a directory.' >&2; exit 2; }
+            case "$2" in
+                /*) validation_dir="$2" ;;
+                *) validation_dir="$caller_dir/$2" ;;
+            esac
+            shift
+            ;;
+        *) echo "error: unknown argument '$1'." >&2; exit 2 ;;
+    esac
+    shift
+done
+
+if [ "$regenerate" -eq 1 ] && [ "$validation_dir" != 'tests/Fixtures/validation' ]; then
+    # Resealing writes the committed specimen directory; mixing it with --dir would validate
+    # one set while regenerating another.
+    echo 'error: --regenerate and --dir cannot be combined; seal a candidate set with scripts/seal-candidates.sh.' >&2
+    exit 2
 fi
+if [ ! -d "$validation_dir" ]; then
+    echo "error: $validation_dir is not a directory." >&2
+    exit 1
+fi
+manifest="$validation_dir/manifest.tsv"
+output_file="$validation_dir/pyhanko-output.txt"
 
 # --- pyHanko ----------------------------------------------------------------
 # The CLI lives in its own distribution: `pip install pyhanko` alone installs
@@ -89,6 +121,12 @@ log "pyHanko $pyhanko_version (CLI $pyhanko_cli_version)"
 log "openssl $(openssl version | cut -d' ' -f1-2)"
 log "trust anchor: $trust_root"
 log "rotation-target trust anchor: $trust_root_rotation_target"
+log "artifacts: $validation_dir"
+if [ -f "$validation_dir/provenance.txt" ]; then
+    while IFS= read -r line; do
+        log "  $line"
+    done < "$validation_dir/provenance.txt"
+fi
 log "validated at: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 log ''
 

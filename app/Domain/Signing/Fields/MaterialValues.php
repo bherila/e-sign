@@ -43,6 +43,17 @@ final class MaterialValues
      */
     public static function canonicalJson(FieldSchemaDocument $schema, iterable $values): string
     {
+        return CanonicalValue::encode(self::document($schema, $values));
+    }
+
+    /**
+     * The structure {@see canonicalJson()} encodes: `{"encoding": ..., "values": [...]}`.
+     *
+     * @param  iterable<EnvelopeFieldValue>  $values
+     * @return array{encoding: string, values: list<array{field: string, value: mixed}>}
+     */
+    public static function document(FieldSchemaDocument $schema, iterable $values): array
+    {
         $material = [];
 
         foreach ($values as $value) {
@@ -60,13 +71,13 @@ final class MaterialValues
 
         ksort($material, SORT_STRING);
 
-        return CanonicalValue::encode([
+        return [
             'encoding' => self::ENCODING,
             'values' => array_values(array_map(
-                static fn (string $id): array => ['field' => $id, 'value' => $material[$id]],
+                static fn (string|int $id): array => ['field' => (string) $id, 'value' => $material[$id]],
                 array_keys($material),
             )),
-        ]);
+        ];
     }
 
     /**

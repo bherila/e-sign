@@ -4,10 +4,11 @@ import {
   hasValue,
   initialFieldEntryState,
   missingFieldIds,
+  pendingSave,
   pendingValues,
   readyToSign,
 } from "./fieldEntryReducer";
-import type { ReviewedState } from "./types";
+import type { FieldValue, ReviewedState } from "./types";
 
 /**
  * The signing form's state machine.
@@ -28,6 +29,11 @@ const NEXT_REVIEWED: ReviewedState = {
   material_values_sha256: "b".repeat(64),
   envelope_version: 4,
 };
+
+/** Start a save the way the page does: from one snapshot of the state. */
+function startSave(current: FieldEntryState): FieldEntryState {
+  return fieldEntryReducer(current, { type: "save_started", generations: pendingSave(current).generations });
+}
 
 function state(overrides: Partial<FieldEntryState> = {}): FieldEntryState {
   return {
@@ -102,7 +108,7 @@ describe("saving", () => {
     let current = state();
     current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_ack", value: true });
     current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_notes", value: "Note" });
-    current = fieldEntryReducer(current, { type: "save_started" });
+    current = startSave(current);
     current = fieldEntryReducer(current, {
       type: "save_succeeded",
       fieldIds: ["buyer_ack"],
@@ -118,7 +124,7 @@ describe("saving", () => {
   it("keeps an edit made while the request was in flight", () => {
     let current = state();
     current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_ack", value: true });
-    current = fieldEntryReducer(current, { type: "save_started" });
+    current = startSave(current);
     current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_notes", value: "Late" });
     current = fieldEntryReducer(current, {
       type: "save_succeeded",
@@ -127,6 +133,93 @@ describe("saving", () => {
     });
 
     expect(current.dirty).toEqual(["buyer_notes"]);
+  });
+
+  describe("an edit to the same field while its save is in flight", () => {
+    /**
+     * The signer enters one value, presses Save, and changes the same field before the reply
+     * arrives. The server acknowledges the value it was sent, which is no longer the one on
+     * screen: clearing the field's dirty mark would leave the page showing the new value,
+     * believing it saved, holding the old value's review, and offering to sign.
+     */
+    function inFlightEdit(fieldId: string, sent: FieldValue, edited: FieldValue): FieldEntryState {
+      let current = state();
+      current = fieldEntryReducer(current, { type: "set", fieldId, value: sent });
+      current = startSave(current);
+      current = fieldEntryReducer(current, { type: "set", fieldId, value: edited });
+
+      return fieldEntryReducer(current, {
+        type: "save_succeeded",
+        fieldIds: [fieldId],
+        reviewed: NEXT_REVIEWED,
+      });
+    }
+
+    it.each<[string, string, FieldValue, FieldValue]>([
+      ["text", "buyer_notes", "1000", "10000"],
+      ["checkbox", "buyer_ack", true, false],
+      ["signature", "buyer_signature", "data:image/png;base64,AAAA", "data:image/png;base64,BBBB"],
+    ])("keeps a %s field unsaved, and signing disabled", (_kind, fieldId, sent, edited) => {
+      const current = inFlightEdit(fieldId, sent, edited);
+
+      expect(current.values[fieldId]).toBe(edited);
+      expect(current.dirty).toEqual([fieldId]);
+      expect(current.saving).toBe(false);
+      expect(pendingValues(current)).toEqual({ [fieldId]: edited });
+      expect(readyToSign(current, [])).toBe(false);
+    });
+
+    it("keeps the field unsaved even when it was edited back to the value that was sent", () => {
+      let current = state();
+      current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_notes", value: "1000" });
+      current = startSave(current);
+      current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_notes", value: "10000" });
+      current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_notes", value: "1000" });
+      current = fieldEntryReducer(current, {
+        type: "save_succeeded",
+        fieldIds: ["buyer_notes"],
+        reviewed: NEXT_REVIEWED,
+      });
+
+      // Conservative on purpose: one more save of an unchanged value costs a request, and
+      // getting it wrong the other way costs a signature on text nobody saw.
+      expect(current.dirty).toEqual(["buyer_notes"]);
+    });
+
+    it("clears it once the newer value is saved", () => {
+      let current = inFlightEdit("buyer_notes", "1000", "10000");
+      current = startSave(current);
+      current = fieldEntryReducer(current, {
+        type: "save_succeeded",
+        fieldIds: ["buyer_notes"],
+        reviewed: NEXT_REVIEWED,
+      });
+
+      expect(current.dirty).toEqual([]);
+      expect(readyToSign(current, [])).toBe(true);
+    });
+  });
+
+  it("refuses signing while a save is in flight", () => {
+    let current = state();
+    current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_notes", value: "Note" });
+    current = startSave(current);
+
+    expect(readyToSign(current, [])).toBe(false);
+  });
+
+  it("records the generation of exactly the values it sends, with the displayed review", () => {
+    let current = state();
+    current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_notes", value: "a" });
+    current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_notes", value: "b" });
+    current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_ack", value: true });
+
+    expect(pendingSave(current)).toEqual({
+      values: { buyer_notes: "b", buyer_ack: true },
+      clear: [],
+      generations: { buyer_notes: 2, buyer_ack: 1 },
+      reviewed: REVIEWED,
+    });
   });
 
   it("takes the review only from the server", () => {
@@ -156,6 +249,42 @@ describe("saving", () => {
 
     expect(dismissed.error).toBeNull();
     expect(dismissed.values).toEqual(failed.values);
+  });
+});
+
+describe("a save refused as a stale review", () => {
+  function staleAfterSave(): FieldEntryState {
+    let current = state();
+    current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_ack", value: true });
+    current = startSave(current);
+
+    return fieldEntryReducer(current, { type: "save_stale", message: "Changed" });
+  }
+
+  it("keeps the review the page displayed rather than adopting one", () => {
+    const current = staleAfterSave();
+
+    expect(current.reviewed).toEqual(REVIEWED);
+    expect(current.stale).toBe(true);
+    expect(current.saving).toBe(false);
+    expect(current.dirty).toEqual(["buyer_ack"]);
+    expect(current.error).toBe("Changed");
+  });
+
+  it("keeps the stale warning through further edits", () => {
+    let current = staleAfterSave();
+    current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_ack", value: false });
+
+    expect(current.stale).toBe(true);
+    expect(current.error).toBe("Changed");
+  });
+
+  it("refuses signing until the page is reloaded, whatever else happens", () => {
+    let current = staleAfterSave();
+    current = fieldEntryReducer(current, { type: "dismiss_error" });
+
+    expect(readyToSign(current, [])).toBe(false);
+    expect(current.stale).toBe(true);
   });
 });
 
@@ -209,6 +338,7 @@ describe("readiness", () => {
       fieldId: "buyer_signature",
       value: "data:image/png;base64,AAAA",
     });
+    current = startSave(current);
     current = fieldEntryReducer(current, {
       type: "save_succeeded",
       fieldIds: ["buyer_ack", "buyer_signature"],
@@ -233,9 +363,10 @@ describe("pendingValues", () => {
     expect(pendingValues(state())).toEqual({});
   });
 
-  it("sends a cleared field as null", () => {
+  it("sends a cleared field as a clear, never as a null value", () => {
     let current = state();
     current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_notes", value: "Note" });
+    current = startSave(current);
     current = fieldEntryReducer(current, {
       type: "save_succeeded",
       fieldIds: ["buyer_notes"],
@@ -243,6 +374,63 @@ describe("pendingValues", () => {
     });
     current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_notes", value: null });
 
-    expect(pendingValues(current)).toEqual({ buyer_notes: null });
+    // The server refuses `null` as a value: a value is something somebody supplied. Removing
+    // one is its own operation, so the request says which it is.
+    expect(pendingValues(current)).toEqual({});
+    expect(pendingSave(current)).toEqual({
+      values: {},
+      clear: ["buyer_notes"],
+      generations: { buyer_notes: 2 },
+      reviewed: NEXT_REVIEWED,
+    });
+  });
+
+  it("sends a box holding only spaces as a clear", () => {
+    let current = state();
+    current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_notes", value: "   " });
+
+    // `hasValue` already says this is nothing, and the server would trim it to nothing.
+    expect(pendingSave(current).values).toEqual({});
+    expect(pendingSave(current).clear).toEqual(["buyer_notes"]);
+  });
+
+  it("keeps an unticked checkbox a value, not a clear", () => {
+    let current = state();
+    current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_ack", value: true });
+    current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_ack", value: false });
+
+    expect(pendingSave(current).values).toEqual({ buyer_ack: false });
+    expect(pendingSave(current).clear).toEqual([]);
+  });
+
+  it("marks a clear saved once the server confirms it, like any other edit", () => {
+    let current = state({ values: { buyer_ack: null, buyer_notes: "Note", seller_title: "Director" } });
+    current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_notes", value: null });
+    current = startSave(current);
+    current = fieldEntryReducer(current, {
+      type: "save_succeeded",
+      fieldIds: ["buyer_notes"],
+      reviewed: NEXT_REVIEWED,
+    });
+
+    expect(current.dirty).toEqual([]);
+    expect(current.values.buyer_notes).toBeNull();
+    expect(current.reviewed).toEqual(NEXT_REVIEWED);
+  });
+
+  it("keeps a clear unsaved when the field was typed into again while it was in flight", () => {
+    let current = state({ values: { buyer_ack: null, buyer_notes: "Note", seller_title: "Director" } });
+    current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_notes", value: null });
+    current = startSave(current);
+    current = fieldEntryReducer(current, { type: "set", fieldId: "buyer_notes", value: "New" });
+    current = fieldEntryReducer(current, {
+      type: "save_succeeded",
+      fieldIds: ["buyer_notes"],
+      reviewed: NEXT_REVIEWED,
+    });
+
+    expect(current.dirty).toEqual(["buyer_notes"]);
+    expect(pendingSave(current).values).toEqual({ buyer_notes: "New" });
+    expect(pendingSave(current).clear).toEqual([]);
   });
 });
