@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace App\Domain\Evidence\Retention\Console;
 
 use App\Domain\Evidence\Retention\ArtifactIntegrityVerifier;
+use App\Domain\Evidence\Retention\ArtifactVerificationRun;
 use App\Domain\Evidence\Retention\BackupManifest;
 use App\Domain\Evidence\Retention\Exceptions\RetentionRefused;
+use App\Domain\Evidence\Retention\Inventory\PublishedArtifactRule;
 use App\Domain\Evidence\Retention\Inventory\RetainedObjectClass;
 use App\Domain\Evidence\Retention\Inventory\RetainedObjectClassResult;
 use App\Domain\Evidence\Retention\Inventory\RetainedObjectVerifier;
@@ -45,7 +47,10 @@ use Illuminate\Contracts\Config\Repository;
  * mechanisms on different schedules.
  *
  * **The artifact integrity verification** does the same for published artifacts and also
- * re-validates each seal.
+ * re-validates each seal. It reads every published artifact whose purge has not been decided,
+ * a soft-deleted or held envelope's included ({@see PublishedArtifactRule}): soft deletion is
+ * reversible and is never proof that missing bytes are expected. Its exemptions are reported on
+ * its class line like every other class's.
  *
  * All must pass, and the report is per class, so a failure names which kind of object did
  * not come back. The exit status is non-zero if either does not, so the drill can be a step
@@ -120,27 +125,40 @@ final class VerifyRestoreCommand extends Command
             }
         }
 
-        $this->newLine();
         $run = $verifier->verify();
 
-        foreach ($run->findings ?? [] as $finding) {
-            $this->error(sprintf(
-                '%s artifact %s of envelope %s: %s',
-                (string) ($finding['kind'] ?? 'unknown'),
-                (string) ($finding['artifact'] ?? 'unknown'),
-                (string) ($finding['envelope'] ?? 'unknown'),
-                (string) ($finding['detail'] ?? (string) ($finding['problem'] ?? 'unspecified')),
-            ));
+        // The published-artifact class is read by the artifact verifier rather than the inventory
+        // verifier, so its line is written here, in the same shape, exemptions included.
+        $line = sprintf(
+            '  %-24s %d checked: %d missing or unreadable, %d digest mismatch(es), %d invalid seal(s), '
+            .'%d unresolvable seal key(s); %d of them of soft-deleted envelopes with no purge decided; exempt: %s',
+            RetainedObjectClass::PublishedArtifact->value,
+            $run->artifacts_checked,
+            $run->missing_objects,
+            $run->digest_mismatches,
+            $run->invalid_signatures,
+            $run->unresolvable_keys,
+            $run->softDeletedChecked,
+            $run->exemptionSummary(),
+        );
+
+        if ($run->problemCount() === 0) {
+            $this->line($line);
+        } else {
+            $this->error($line.' — FAILED ('.RetainedObjectClass::PublishedArtifact->label().')');
         }
 
-        $this->line(sprintf(
-            '%d artifact(s) re-read: %d digest mismatch(es), %d missing or unreadable object(s), '
-            .'%d invalid seal(s).',
-            $run->artifacts_checked,
-            $run->digest_mismatches,
-            $run->missing_objects,
-            $run->invalid_signatures,
-        ));
+        foreach ($run->findings ?? [] as $finding) {
+            $this->error('    '.ArtifactVerificationRun::describeFinding($finding));
+        }
+
+        if ($run->problemCount() > count($run->findings ?? [])) {
+            $this->error(sprintf('    … and %d more in this class.', $run->problemCount() - count($run->findings ?? [])));
+        }
+
+        if ($run->hasSoftDeletedFinding()) {
+            $this->warn(ArtifactVerificationRun::SOFT_DELETED_FINDING_ADVICE);
+        }
 
         if ($run->problemCount() > 0) {
             $failedClasses[] = RetainedObjectClass::PublishedArtifact->value;
@@ -158,8 +176,22 @@ final class VerifyRestoreCommand extends Command
 
         $this->info(
             'Restore verified: the database matches the manifest, every retained object reads back with '
-            .'its recorded digest, and every published artifact reads back intact.'
+            .'its recorded digest, and every published artifact whose purge has not been decided reads back '
+            .'intact.'
         );
+
+        $exempt = array_sum($run->exemptions);
+        foreach ($classes as $result) {
+            $exempt += $result->exemptCount();
+        }
+
+        if ($exempt > 0) {
+            $this->comment(sprintf(
+                '%d reference(s) were not read because the database records their bytes as removed on purpose '
+                .'(see the exemptions above). Those are not verified by this drill.',
+                $exempt,
+            ));
+        }
 
         return self::SUCCESS;
     }

@@ -230,8 +230,9 @@ Then it does three things, and all must pass:
    beside an object store that did not. The two are backed up by different mechanisms on
    different schedules, so they fail independently, and an object store can come back
    *partly* — the artifacts present, the uploads that preceded them not.
-3. **Artifact integrity verification.** Every published artifact re-read, re-hashed, and its
-   seal re-validated against the certificate its row recorded.
+3. **Artifact integrity verification.** Every published artifact whose purge has not been
+   decided — a soft-deleted or held envelope's included — re-read, re-hashed, and its seal
+   re-validated against the certificate its row recorded.
 
 Exit status is non-zero if any fails, so the drill can be a step in a script rather than
 something somebody reads. The last error line names every class that did not come back
@@ -254,13 +255,50 @@ delete is reversible, so its bytes must have come back too.
 | `imported_contract` | `contract_imported_records` | `contract_imported_records.sha256` | `bytes_purged_at` set: retention removed the bytes |
 | `contract_import_upload` | `contract_import_uploads` whose bytes arrived | `contract_import_uploads.sha256` | consumed (the bytes are the imported record's, checked there); expired unused |
 | `branding_logo` | `workspace_brandings.logo_storage_key`, on the documents disk | `workspace_brandings.logo_sha256` | — |
-| `published_artifact` | `artifacts`, read by the artifact verifier (seal included) | `artifacts.sha256` | envelope soft-deleted by retention; `envelopes.purge_decided_at` set; unpublished |
+| `published_artifact` | `artifacts`, read by the artifact verifier (seal included), soft-deleted and held envelopes included | `artifacts.sha256` | `envelopes.purge_decided_at` set (even if `deleted_at` was cleared since); unpublished |
 
 Every exemption is a column written by the code that removed, or will remove, the bytes;
-nothing is inferred from what happens to be missing in the bucket. The per-class line reports
-how many references each exemption skipped, so a drill never reads a skip as a pass. One
+nothing is inferred from what happens to be missing in the bucket, or from how long ago an
+envelope was soft-deleted. The per-class line reports how many references each exemption
+skipped — `published_artifact` included, although the artifact verifier reads that class — and
+a successful drill ends by saying how many references it did not read, so a skip never reads
+as a pass. One
 object can belong to several classes (a template's review revision is also a document
 revision): it is read once, and a loss fails every class that retains it.
+
+#### Missing artifacts of a soft-deleted envelope
+
+A soft-deleted envelope whose blob purge has not been decided (`envelopes.purge_decided_at` is
+null) still owns its artifacts: inside the grace period the soft delete can be undone, and a
+hold or a contract correction keeps the bytes past it. So the drill reads them, and a missing
+or changed one fails it. The finding names the artifact and the envelope and adds
+`[envelope soft-deleted at … with no purge decided, …]`, and the drill prints an explanation.
+
+From the restored rows alone, a missing object there has two possible causes, and the drill
+cannot tell them apart:
+
+- **It was lost**, the ordinary failure this drill exists to catch.
+- **A purge removed it that the restored database does not record.** The database dump
+  predates the purge's decision while the object-store copy postdates its deletes (the two are
+  backed up on different schedules), or the purge ran on a release from before decisions were
+  recorded in `purge_decided_at`.
+
+The drill does not guess, and it changes nothing: it writes no `purge_decided_at` or
+`purge_completed_at`, and there is no option to ignore soft-deleted envelopes. Resolve it one
+of two ways:
+
+1. **Restore the objects from a matching backup.** Use an object-store copy taken with, or
+   before, the database dump (a versioned bucket can return the version current at the dump's
+   time), and run the drill again. This is the answer for a straddled backup.
+2. **Reconcile against the purge's own record, as a reviewed change.** The blob purge writes a
+   `retention.artifact_blobs.purged` audit event naming the envelope and every digest it
+   destroyed, and newer releases a `retention.artifact_blobs.purge_decided` event first. If, and
+   only if, such an event in the *production* audit trail names this envelope and these digests,
+   the bytes were removed on purpose. Record that conclusion in your drill notes; correcting
+   `purge_decided_at` on production to match is a separate, reviewed data change, never a step
+   of the drill.
+
+An envelope with neither a matching backup nor a purge event has lost the agreement's bytes.
 
 `--skip-artifacts` compares the manifest only and reads no stored object at all. It is for a
 quick check on a very large corpus and it says on screen that the documents were not

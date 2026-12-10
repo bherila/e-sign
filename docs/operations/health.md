@@ -133,9 +133,10 @@ if the worst is a `warn`, `fail` if any probe `fail`s.
   a silence is not — so an old result warns even when it passed. A verification that has
   never run warns rather than fails, because a freshly provisioned instance has no artifacts
   and no schedule history, and failing readiness there would make a correct deployment look
-  broken on its first day. Artifacts belonging to an envelope retention soft-deleted are
-  skipped: bytes removed on purpose are not an integrity failure
-  (`docs/operations/retention.md`).
+  broken on its first day. Artifacts whose blob purge has been decided
+  (`envelopes.purge_decided_at`) are skipped: bytes removed on purpose are not an integrity
+  failure. A soft-deleted envelope's are *not* skipped until then, because soft deletion is
+  reversible and its bytes are still promised (`docs/operations/retention.md`).
 - **`finalization_backlog` is not the `queue` probe.** `queue` measures work that is on the
   queue and late. The failure this one exists to catch is the work that is not on the queue at
   all: an envelope everybody signed, whose `FinalizeEnvelope` job was lost with a worker, a

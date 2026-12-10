@@ -16,6 +16,7 @@ use App\Domain\Evidence\Retention\Exceptions\RetentionRefused;
 use App\Domain\Evidence\Retention\RestoreDrill;
 use App\Domain\Identity\Models\Workspace;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\RetentionScenario;
 use Tests\Support\SyntheticMailContext;
@@ -165,8 +166,44 @@ class BackupRestoreDrillTest extends TestCase
 
         $this->artisan('esign:restore:verify', ['--manifest' => $path])
             ->expectsOutputToContain('refusing to send')
+            ->expectsOutputToContain('3 checked: 0 missing or unreadable, 0 digest mismatch(es), 0 invalid seal(s)')
             ->expectsOutputToContain('Restore verified')
             ->assertSuccessful();
+    }
+
+    /**
+     * The database was dumped while the envelope sat soft-deleted with no purge decided; the
+     * object store was copied after a purge removed its bytes. From the restored rows that is
+     * indistinguishable from losing them, so the drill must not call it verified, must say why,
+     * and must not write a purge marker to make the two agree (issue #278).
+     */
+    public function test_a_snapshot_that_straddles_a_purge_is_not_verified_and_infers_nothing(): void
+    {
+        $scenario = RetentionScenario::finalized();
+        RetentionScenario::storeFactoryOriginals();
+        $envelope = $scenario->envelope->refresh();
+        $envelope->delete();
+        RetentionScenario::softDeletedDaysAgo($envelope, 45);
+
+        $path = $this->manifestPath();
+        app(BackupManifest::class)->write($path, app(BackupManifest::class)->build());
+
+        foreach (Storage::disk('documents')->allFiles('envelopes') as $object) {
+            Storage::disk('documents')->delete($object);
+        }
+
+        config(['esign.restore_drill' => true]);
+
+        $this->artisan('esign:restore:verify', ['--manifest' => $path])
+            ->expectsOutputToContain('of envelope '.$envelope->public_id.': The object is not present on its disk. [envelope soft-deleted at')
+            ->expectsOutputToContain('a purge removed them that this database does not record')
+            ->expectsOutputToContain('not verified')
+            ->assertFailed();
+
+        $row = DB::table('envelopes')->where('id', $envelope->getKey())->first(['deleted_at', 'purge_decided_at', 'purge_completed_at']);
+        $this->assertNotNull($row->deleted_at);
+        $this->assertNull($row->purge_decided_at);
+        $this->assertNull($row->purge_completed_at);
     }
 
     public function test_the_restore_drill_fails_when_the_artifacts_did_not_come_back(): void
