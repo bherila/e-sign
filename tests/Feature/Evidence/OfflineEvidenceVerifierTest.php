@@ -336,6 +336,69 @@ class OfflineEvidenceVerifierTest extends TestCase
         }
     }
 
+    public function test_evidence_stripped_of_its_seal_binding_fails_while_the_sealed_pdf_carries_one(): void
+    {
+        $scenario = FinalizationScenario::signed();
+        $scenario->finalizer()->finalize($scenario->envelope);
+        $envelope = $scenario->envelope->refresh();
+
+        // An unsealed manifest, so re-listing a rewritten member leaves nothing else to notice.
+        config(['esign.seal.private_key_path' => '']);
+        $directory = $this->extract($this->bundle($envelope));
+
+        // Strip the binding record from the evidence and update the unsigned digest records, so the
+        // export reads like one finalized before the binding. The sealed PDF still carries it.
+        $evidence = json_decode((string) file_get_contents($directory.'/evidence.json'), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertArrayHasKey('seal_binding', $evidence);
+        unset($evidence['seal_binding']);
+        $this->rewrite($directory, 'evidence.json', json_encode($evidence, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+        $this->assertStringContainsString(EvidenceBinding::XMP_NAMESPACE, (string) file_get_contents($directory.'/executed-agreement.pdf'));
+
+        $report = $this->verify($directory);
+        $result = $report['by_check']['seal-binding'];
+
+        $this->assertSame(2, $report['exit'], $report['output']);
+        $this->assertSame('NOT-SEALED', $report['by_check']['manifest-seal']['status']);
+        $this->assertSame('FAIL', $result['status'], $report['output']);
+        $this->assertStringContainsString('evidence.json records none', $result['detail']);
+        $this->assertSame(0, $report['summary']['NOT-PRESENT'], $report['output']);
+    }
+
+    public function test_an_export_from_before_the_seal_binding_is_not_present_only_while_its_pdf_seal_verifies(): void
+    {
+        $fixture = base_path('tests/Fixtures/evidence/pre-seal-binding-export.zip');
+        $zip = new ZipArchive;
+        $this->assertTrue($zip->open($fixture) === true);
+        $pdf = (string) $zip->getFromName('executed-agreement.pdf');
+        $zip->close();
+
+        [, $b] = SealingFixtures::byteRange($pdf);
+
+        // One byte of the signed content altered, the file's length and /ByteRange kept.
+        $at = intdiv($b, 2);
+        $altered = substr_replace($pdf, $pdf[$at] === 'A' ? 'B' : 'A', $at, 1);
+        $directory = $this->extract($fixture);
+        $this->rewrite($directory, 'executed-agreement.pdf', $altered);
+
+        $result = $this->verify($directory)['by_check']['seal-binding'];
+        $this->assertSame('FAIL', $result['status'], $result['detail']);
+        $this->assertStringContainsString('does not verify over its /ByteRange', $result['detail']);
+
+        // Bytes appended after the seal: the signature no longer covers the file.
+        $directory = $this->extract($fixture);
+        $this->rewrite($directory, 'executed-agreement.pdf', $pdf."\n%appended\n");
+
+        $result = $this->verify($directory)['by_check']['seal-binding'];
+        $this->assertSame('FAIL', $result['status'], $result['detail']);
+        $this->assertStringContainsString('does not cover the whole file', $result['detail']);
+
+        // Where the seal cannot be checked, absence of a binding proves nothing either way.
+        $report = $this->verify($fixture, [], ['-d', 'disable_functions=openssl_cms_verify']);
+        $this->assertSame(0, $report['exit'], $report['output']);
+        $this->assertSame('NOT-RECOMPUTABLE', $report['by_check']['seal-binding']['status'], $report['output']);
+        $this->assertSame(0, $report['summary']['NOT-PRESENT'], $report['output']);
+    }
+
     public function test_an_export_from_before_the_seal_binding_reports_not_present_and_still_passes(): void
     {
         // Written by the exporter as it was before evidence was bound into the seal, with the

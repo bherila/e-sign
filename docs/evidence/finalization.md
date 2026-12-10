@@ -574,9 +574,9 @@ independent, library-backed validators in CI (pyHanko and DSS via `scripts/valid
 | Result | When |
 |---|---|
 | `PASS` | all of the above, and the recomputed digest is the one sealed in (and the one `seal_binding.sha256` records) |
-| `FAIL` | the bound evidence hashes to something else (it was edited after sealing, or belongs to another agreement); `evidence.json` records a binding the PDF does not carry; two bindings, or one outside the byte range; the signature does not verify over its range; or the signer is not the recorded certificate |
-| `NOT-PRESENT` | the PDF carries no binding and the evidence records none: the agreement was finalized before the binding existed. Not a failure; such an export still verifies, and only its manifest seal detects a consistent rewrite of `evidence.json`. The completion page sealed into the PDF still prints each attestation SHA-256 to compare by eye |
-| `NOT-RECOMPUTABLE` | the export does not contain that PDF, the PHP running the script has no `openssl` extension, or the binding is under an encoding this verifier does not know |
+| `FAIL` | the bound evidence hashes to something else (it was edited after sealing, or belongs to another agreement); `evidence.json` records a binding the PDF does not carry, or the PDF carries one `evidence.json` does not record; two bindings, or one outside the byte range; the signature does not verify over its range; or the signer is not the recorded certificate |
+| `NOT-PRESENT` | the PDF carries no binding, the evidence records none, **and** the same signature checks pass: the `/ByteRange` covers the whole file but one hex hole, OpenSSL verifies the CMS in it over exactly the rest, and the signer is the recorded seal certificate. The agreement was finalized before the binding existed. If the signature does not verify, the result is `FAIL`; if the script cannot check it (no `openssl`), `NOT-RECOMPUTABLE`. So an export whose binding record was stripped, or whose PDF was altered, cannot pass for one from before the binding. Not a failure; such an export still verifies, and only its manifest seal detects a consistent rewrite of `evidence.json`. The completion page sealed into the PDF still prints each attestation SHA-256 to compare by eye |
+| `NOT-RECOMPUTABLE` | the export does not contain that PDF, the PHP running the script has no `openssl` extension (whether or not the PDF carries a binding), or the binding is under an encoding this verifier does not know |
 
 ## Assurance policy at send time
 
@@ -618,7 +618,8 @@ digests, a v1 row still verifies in the application and is reported not recomput
 links, tampering with one exported field or one member file fails, an edit to bound evidence fails
 `seal-binding` even when the manifest is not sealed, an export written before the seal binding
 (`tests/Fixtures/evidence/pre-seal-binding-export.zip`, committed as that release wrote it) reports
-`NOT-PRESENT` and still passes, and with `--require-sealed` a stripped or unsealed manifest, or a
+`NOT-PRESENT` and still passes, while one whose PDF was altered, or a new export whose binding
+record was stripped from `evidence.json`, fails `seal-binding`, and with `--require-sealed` a stripped or unsealed manifest, or a
 signature the PHP running the script cannot check, fails. `tests/Feature/Evidence/SealKeyManagementTest.php` covers the key-id recording and
 the status command. `tests/Feature/Evidence/ArtifactStorageTest.php` covers the key layout and
 the read-back refusal.

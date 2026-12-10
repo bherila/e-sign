@@ -226,7 +226,8 @@ Four points that are easy to get wrong and are pinned by tests:
   produces (the sealed PDF's own digest, the level it was read back at, the validation report,
   the sealing time) cannot be bound without a circle, and the evidence lists it as not bound.
   `scripts/verify-evidence.php` verifies the CMS over the byte range and recomputes the digest
-  (`seal-binding`); an agreement finalized before this reports `NOT-PRESENT` and still verifies.
+  (`seal-binding`); an agreement finalized before this reports `NOT-PRESENT` and still verifies, but only while
+  its PDF seal verifies over the whole file; a binding the evidence does not record fails.
   It is the service's own key, so it detects later alteration, not a dishonest service.
 - **An object store's ETag is never any of these.** An ETag is a transfer checksum whose
   algorithm depends on how the object was uploaded. A test greps the whole of `app/` for the

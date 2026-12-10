@@ -36,7 +36,9 @@ declare(strict_types=1);
  * NOT-SEALED is not a failure either, but it is not reassurance: it means nothing in the export
  * detects a consistent rewrite of the manifest and the files it lists. NOT-PRESENT is the seal
  * binding of an agreement finalized before evidence was bound into the seal: not a failure, and
- * the evidence then relies on the manifest seal alone.
+ * the evidence then relies on the manifest seal alone. It is reported only when the PDF seal
+ * still verifies over the whole file under the recorded certificate; otherwise FAIL, or
+ * NOT-RECOMPUTABLE where the openssl extension is missing.
  *
  * --require-sealed makes the manifest seal mandatory: unless manifest-seal is PASS, a
  * `require-sealed` check FAILs and the run exits 2. That turns NOT-SEALED (no signature, a
@@ -1059,7 +1061,13 @@ function verifySealBindings(array $bundle, array $evidence, string $evidenceJson
  * Passes only when all of these hold: exactly one binding in the file, wholly inside the
  * signature's /ByteRange; the /ByteRange covers the whole file but the signature itself; the CMS
  * verifies over that range (OpenSSL, no trust path); its signer is the seal certificate the
- * evidence records; and the digest recomputed from evidence.json is the one sealed in.
+ * evidence records; evidence.json records the binding; and the digest recomputed from
+ * evidence.json is the one sealed in.
+ *
+ * NOT-PRESENT (an agreement finalized before the binding) is reported only when evidence.json
+ * records no binding, the file carries none, and the same signature checks pass: the PDF seal
+ * verifies over the whole file under the recorded certificate. An export whose binding record
+ * was stripped, or whose PDF was altered, cannot pass for one from before the binding.
  *
  * @param  array<string, mixed>|null  $recorded  evidence.json's `seal_binding`, if it has one
  * @return array{status: string, check: string, detail: string, computed?: string|null}
@@ -1068,23 +1076,33 @@ function verifySealBinding(string $check, string $member, string $pdf, string $e
 {
     $occurrences = substr_count($pdf, SEAL_BINDING_NAMESPACE);
 
-    if ($occurrences === 0) {
-        if ($recorded !== null) {
-            return result(FAIL, $check, 'evidence.json records a seal binding ('.($recorded['sha256'] ?? '?').'), but '
-                .$member.' carries none');
-        }
-
-        return result(
-            NOT_PRESENT,
-            $check,
-            $member.' carries no evidence binding: it was sealed before the evidence was bound into the seal. Not a '
-                .'failure; nothing but the manifest seal detects a consistent rewrite of evidence.json, and the '
-                .'completion page sealed into the PDF prints each attestation SHA-256 to compare by eye',
-        );
-    }
-
     if ($occurrences > 1) {
         return result(FAIL, $check, $member.' carries more than one evidence binding');
+    }
+
+    if ($occurrences === 0 && $recorded !== null) {
+        return result(FAIL, $check, 'evidence.json records a seal binding ('.($recorded['sha256'] ?? '?').'), but '
+            .$member.' carries none');
+    }
+
+    if ($occurrences === 1 && $recorded === null) {
+        return result(FAIL, $check, $member.' carries an evidence binding, but evidence.json records none: the record '
+            .'was removed from the evidence, or the PDF is not this export\'s');
+    }
+
+    if ($occurrences === 0) {
+        // Before the binding existed. Its absence is only meaningful if the seal still holds
+        // over the whole file, so the same signature checks run first.
+        $problem = sealSignatureProblem($check, $member, $pdf, signatureByteRange($pdf), $certificateSha256);
+
+        return $problem ?? result(
+            NOT_PRESENT,
+            $check,
+            $member.' carries no evidence binding, and its seal verifies over the whole file under the recorded '
+                .'certificate: it was sealed before the evidence was bound into the seal. Not a failure; nothing but '
+                .'the manifest seal detects a consistent rewrite of evidence.json, and the completion page sealed into '
+                .'the PDF prints each attestation SHA-256 to compare by eye',
+        );
     }
 
     $p = SEAL_BINDING_PREFIX;
@@ -1102,43 +1120,77 @@ function verifySealBinding(string $check, string $member, string $pdf, string $e
     $start = $match[0][1];
     $end = $start + strlen($match[0][0]);
 
-    // Which bytes the signature covers. Reading the /ByteRange numbers is the same PDF-syntax step
-    // the in-app validator (App\Domain\Evidence\Sealing\TcLibPdfArtifactValidator) performs;
-    // this script loads no PDF library, so it does it the same way. The numbers are only a
-    // candidate and are trusted for nothing on their own. The range is accepted only when what
-    // OpenSSL proves holds as well:
-    //
-    //   1. it covers the whole file, from byte zero to the last byte, except one hole;
-    //   2. the hole is exactly one PDF hex string, `<` and `>` included, and nothing else;
-    //   3. that hex string is a CMS that OpenSSL verifies over precisely the bytes outside it;
-    //   4. its signer is the seal certificate the evidence records.
-    //
-    // A decoy "/ByteRange [...]" — appended after the seal, or inside a stream — therefore cannot
-    // produce a PASS: a range that leaves appended bytes uncovered fails 1, and any other range
-    // has no CMS by the recorded key over exactly its bytes, so it fails 2, 3 or 4. This checks
-    // the binding, not the seal as a PAdES signature: the authority on that is the independent,
-    // library-backed validators (pyHanko and DSS through scripts/validate-seal.sh and
-    // scripts/validate-pades-profile.sh in CI).
     $range = signatureByteRange($pdf);
+    $shape = signatureRangeProblem($member, $pdf, $range);
 
-    if ($range === null) {
-        return result(FAIL, $check, $member.' carries an evidence binding but no signature /ByteRange');
+    if ($shape !== null) {
+        return result(FAIL, $check, $shape);
     }
 
     [$a, $b, $c, $d] = $range;
-    $length = strlen($pdf);
-
-    if ($a !== 0 || $b < 1 || $c < $b + 2 || $d < 0 || $c + $d !== $length) {
-        return result(FAIL, $check, 'the signature /ByteRange of '.$member.' does not cover the whole file but the signature');
-    }
-
-    if ($pdf[$b] !== '<' || $pdf[$c - 1] !== '>') {
-        return result(FAIL, $check, 'the hole the signature /ByteRange of '.$member.' leaves is not exactly one hex string');
-    }
 
     if (! (($start >= $a && $end <= $a + $b) || ($start >= $c && $end <= $c + $d))) {
         return result(FAIL, $check, 'the evidence binding in '.$member.' lies outside the signature /ByteRange');
     }
+
+    $problem = sealSignatureProblem($check, $member, $pdf, $range, $certificateSha256);
+
+    if ($problem !== null) {
+        return $problem;
+    }
+
+    if ($encoding !== SEAL_BINDING_V1 || $algorithm !== 'sha256') {
+        return result(NOT_RECOMPUTABLE, $check, $member.' is bound under '.$encoding.'/'.$algorithm.'; this verifier knows '
+            .SEAL_BINDING_V1.'/sha256');
+    }
+
+    if (! hash_equals((string) ($recorded['sha256'] ?? ''), $sealedDigest)) {
+        return result(FAIL, $check, 'evidence.json\'s seal_binding records '.($recorded['sha256'] ?? '?').'; '.$member
+            .' is sealed over '.$sealedDigest);
+    }
+
+    $computed = hash('sha256', sealBindingPayload($evidenceJson));
+
+    return hash_equals($sealedDigest, $computed)
+        ? result(PASS, $check, $member.' commits, inside the signature /ByteRange that verifies under the recorded seal '
+            .'certificate, to the evidence that existed before sealing ('.SEAL_BINDING_V1.'), and evidence.json reproduces it', $computed)
+        : result(FAIL, $check, 'the bound part of evidence.json hashes to '.$computed.'; '.$member.' was sealed over '
+            .$sealedDigest.': the evidence was altered after sealing, or is not this agreement\'s', $computed);
+}
+
+/**
+ * Whether the PDF seal holds over the whole file under the recorded certificate: null when it
+ * does, otherwise the result to report (FAIL, or NOT-RECOMPUTABLE without the openssl extension).
+ *
+ * Reading the /ByteRange numbers is the same PDF-syntax step the in-app validator
+ * (App\Domain\Evidence\Sealing\TcLibPdfArtifactValidator) performs; this script loads no PDF
+ * library, so it does it the same way. The numbers are only a candidate and are trusted for
+ * nothing on their own. The range is accepted only when what OpenSSL proves holds as well:
+ *
+ *   1. it covers the whole file, from byte zero to the last byte, except one hole;
+ *   2. the hole is exactly one PDF hex string, `<` and `>` included, and nothing else;
+ *   3. that hex string is a CMS that OpenSSL verifies over precisely the bytes outside it;
+ *   4. its signer is the seal certificate the evidence records.
+ *
+ * A decoy "/ByteRange [...]" (appended after the seal, or inside a stream) therefore cannot be
+ * accepted: a range that leaves appended bytes uncovered fails 1, and any other range has no CMS
+ * by the recorded key over exactly its bytes, so it fails 2, 3 or 4. This is not a validation of
+ * the seal as a PAdES signature: the authority on that is the independent, library-backed
+ * validators (pyHanko and DSS through scripts/validate-seal.sh and
+ * scripts/validate-pades-profile.sh in CI).
+ *
+ * @param  array{int, int, int, int}|null  $range  the candidate from signatureByteRange()
+ * @return array{status: string, check: string, detail: string, computed?: string|null}|null
+ */
+function sealSignatureProblem(string $check, string $member, string $pdf, ?array $range, string $certificateSha256): ?array
+{
+    $shape = signatureRangeProblem($member, $pdf, $range);
+
+    if ($shape !== null) {
+        return result(FAIL, $check, $shape);
+    }
+
+    [$a, $b, $c, $d] = $range;
 
     if (! function_exists('openssl_cms_verify')) {
         return result(NOT_RECOMPUTABLE, $check, 'checking the PDF signature over its byte range needs the PHP openssl extension');
@@ -1158,23 +1210,33 @@ function verifySealBinding(string $check, string $member, string $pdf, string $e
             .($certificateSha256 === '' ? 'none' : $certificateSha256), $signer);
     }
 
-    if ($encoding !== SEAL_BINDING_V1 || $algorithm !== 'sha256') {
-        return result(NOT_RECOMPUTABLE, $check, $member.' is bound under '.$encoding.'/'.$algorithm.'; this verifier knows '
-            .SEAL_BINDING_V1.'/sha256');
+    return null;
+}
+
+/**
+ * Why a candidate /ByteRange cannot be the seal over the whole file, or null when its shape is
+ * right: conditions 1 and 2 of sealSignatureProblem(). Arithmetic on the four numbers and two
+ * byte comparisons; nothing here is trusted until OpenSSL has verified the CMS.
+ *
+ * @param  array{int, int, int, int}|null  $range
+ */
+function signatureRangeProblem(string $member, string $pdf, ?array $range): ?string
+{
+    if ($range === null) {
+        return $member.' carries no signature /ByteRange';
     }
 
-    if ($recorded !== null && ! hash_equals((string) ($recorded['sha256'] ?? ''), $sealedDigest)) {
-        return result(FAIL, $check, 'evidence.json\'s seal_binding records '.($recorded['sha256'] ?? '?').'; '.$member
-            .' is sealed over '.$sealedDigest);
+    [$a, $b, $c, $d] = $range;
+
+    if ($a !== 0 || $b < 1 || $c < $b + 2 || $d < 0 || $c + $d !== strlen($pdf)) {
+        return 'the signature /ByteRange of '.$member.' does not cover the whole file but the signature';
     }
 
-    $computed = hash('sha256', sealBindingPayload($evidenceJson));
+    if ($pdf[$b] !== '<' || $pdf[$c - 1] !== '>') {
+        return 'the hole the signature /ByteRange of '.$member.' leaves is not exactly one hex string';
+    }
 
-    return hash_equals($sealedDigest, $computed)
-        ? result(PASS, $check, $member.' commits, inside the signature /ByteRange that verifies under the recorded seal '
-            .'certificate, to the evidence that existed before sealing ('.SEAL_BINDING_V1.'), and evidence.json reproduces it', $computed)
-        : result(FAIL, $check, 'the bound part of evidence.json hashes to '.$computed.'; '.$member.' was sealed over '
-            .$sealedDigest.': the evidence was altered after sealing, or is not this agreement\'s', $computed);
+    return null;
 }
 
 /**
