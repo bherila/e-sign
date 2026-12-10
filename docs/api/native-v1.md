@@ -303,7 +303,7 @@ failure:
 | `workspace_id` | the workspace's internal id |
 | `oauth_client_id` | the OAuth client's id |
 | `person_ref` | the person, as `prs_` and 20 hex characters: an HMAC-SHA256 of their internal user id under a key derived from `APP_KEY`. Stable for a person, meaningless without the key. Never a name or an email address |
-| `connection_id` | the public id of the connection (this person, this client, this workspace): the id the Connected agents page and the `identity.agent_connection_disconnected` audit event name. It survives every refresh, so it identifies the grant's whole family. Null for a token older than the connection record |
+| `connection_id` | the public id of the connection (this person, this client, this workspace): the id the Connected agents page and the `identity.agent_connection_disconnected` audit event name. It survives every refresh, disconnect and fresh consent, so it names the connection, not a refresh-token family: each consent starts a new family, and a disconnect ends the connection's generation ([agent-oauth.md](../operations/agent-oauth.md#generations)) |
 | `token_ref` | the access token used, as `tok_` and 20 hex characters: an HMAC of its id (`jti`), never of the token. It changes on every refresh and every fresh consent |
 | `idempotency` | for a write: `none` (no `Idempotency-Key`), `first` (a new key, claimed and run), `replayed` (the stored response, nothing ran) or `refused` (`idempotency_key_reused`, `idempotency_key_in_flight`, or a key too long). Null for a read, and for a write refused before the idempotency layer (authentication, scope) |
 
@@ -319,7 +319,8 @@ named by its public `esk_…` prefix on the MCP endpoint's lines.
 
 **Diagnosing a disconnect race or a repeated write.** Filter on `connection_id` and order by
 time: a call after `identity.agent_connection_disconnected` for the same connection is either a
-refusal (the warning above) or a different `token_ref`, from a fresh consent. Two writes with the
+refusal (the warning above, `connection_ended` for a token from before the disconnect) or a
+different `token_ref`, from a fresh consent. Two writes with the
 same effect are told apart by `idempotency`: `first` then `replayed` is a retry the key absorbed;
 `none` twice, or `first` twice under different `request_id`s, is two actions. To check whether a
 line names a given person, compute their reference (`php artisan tinker`,
@@ -334,16 +335,22 @@ Cursor-based, on every list:
 
 ```http
 GET /api/v1/templates?limit=50
-GET /api/v1/templates?limit=50&cursor=djE6NDI
+GET /api/v1/templates?limit=50&cursor=Apl7Bl7tvMWdKKmDdcFVlJNbz_9KedWo9z3pBNk0RE1WXXgp1Q
 ```
 
 ```json
-{ "data": [ … ], "meta": { "next_cursor": "djE6NDI" } }
+{ "data": [ … ], "meta": { "next_cursor": "Apl7Bl7tvMWdKKmDdcFVlJNbz_9KedWo9z3pBNk0RE1WXXgp1Q" } }
 ```
 
-`next_cursor` is null on the last page. Pass it back unchanged; it is opaque, and a value this
-API did not issue is `422 invalid_cursor`. `limit` defaults to 25 and is **clamped** to 100
-rather than refused, because a client asking for 500 wants as many as it can have.
+`next_cursor` is null on the last page. Pass it back unchanged, with the same filters. It is
+opaque in fact, not only by convention: a sealed, URL-safe string of about fifty characters that
+decodes to nothing a caller can read and is valid only on the list that issued it. A value this API did not issue — a modified one, one from
+another list, or one issued before cursors were sealed (those were `v1` cursors, a readable
+row number; [`docs/security/review-2026-09.md`](../security/review-2026-09.md) finding A-8) —
+is `422 invalid_cursor`; start again without `cursor`. A cursor you persist, such as an event-feed
+position, survives an `APP_KEY` rotation that keeps the old key in `APP_PREVIOUS_KEYS`, and not
+one that drops it. `limit` defaults to 25 and is **clamped** to 100 rather than refused, because
+a client asking for 500 wants as many as it can have.
 
 There is no total and no page number. Counting a tenant's rows on every request buys a number
 that is stale before it renders, and there are no pages to number in a keyset scheme — which is
@@ -730,8 +737,8 @@ Newest first, cursor-paginated. Each row carries `instrument_count` in place of 
 `GET /contracts/{id}` adds `instruments`, ordered by `sequence`, each naming the envelope that
 executed it in `envelope_id` (`GET /envelopes/{id}` reads it), or, when it was imported, what
 was received in `imported_record`. `status` takes one or more
-statuses, comma-separated — `pending`, `active`, `expiring`, `expired`, `terminated` (and
-`superseded`, reserved) — and an unknown one is `422 validation_failed` naming the
+statuses, comma-separated — `pending`, `active`, `expiring`, `expired`, `terminated`,
+`no_documents` (every document was moved to another contract) and `superseded` (reserved) — and an unknown one is `422 validation_failed` naming the
 alternatives. `reference` matches the workspace's own reference exactly. `counterparty` is a
 case-insensitive plain substring of any counterparty's name or address: `%` and `_` in it are
 literal.
@@ -848,9 +855,10 @@ workspace (`422` otherwise), and `reason` is required. The instrument takes the 
 with it; both contracts are renumbered in date order and their terms, status and flags worked
 out again. `409` with `details.reason` `legal_hold` while either contract is under legal hold
 (`details.contract_id` names it), `same_contract`, or `instrument_moved` when someone else moved the
-document out of that contract first. A contract left with no documents is kept
-and flagged `no_documents`. The answer is `{move, from, to}`: the move (id, sequences before and
-after, reason, time) and both contracts as `GET /contracts/{id}` returns them. A move is never
+document out of that contract first. A contract left with no documents is kept, flagged
+`no_documents`, and its status is `no_documents` until a document is attached or moved back. The
+answer is `{move, from, to}`: the move (id, sequences before and after, reason, time) and both
+contracts as `GET /contracts/{id}` returns them. A move is never
 undone in place; moving it back is another move, and both stay in the history.
 
 ### Importing contracts

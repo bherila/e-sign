@@ -379,43 +379,22 @@ final readonly class RetainedObjectInventory
     }
 
     /**
-     * The same rows, and the same exemptions, as `ArtifactIntegrityVerifier` reads.
+     * The same rows, and the same exemptions, as `ArtifactIntegrityVerifier` reads: both come
+     * from {@see PublishedArtifactRule}. An artifact of a soft-deleted envelope is not exempt
+     * until the purge has recorded its decision.
      *
      * @return iterable<RetainedObject>
      */
     private function publishedArtifacts(): iterable
     {
-        $rows = $this->db->table('artifacts')
-            ->join('envelopes', 'envelopes.id', '=', 'artifacts.envelope_id')
-            ->join('workspaces', 'workspaces.id', '=', 'envelopes.workspace_id')
-            ->select([
-                'artifacts.id',
-                'artifacts.public_id',
-                'artifacts.kind',
-                'artifacts.disk',
-                'artifacts.path',
-                'artifacts.sha256',
-                'artifacts.published_at',
-                'envelopes.deleted_at as envelope_deleted_at',
-                'envelopes.purge_decided_at as envelope_purge_decided_at',
-                'workspaces.public_id as workspace_public_id',
-            ]);
-
-        foreach ($this->stream($rows, 'artifacts.id') as $row) {
-            $exemption = match (true) {
-                $row->envelope_purge_decided_at !== null => RetentionExemption::PurgeDecided,
-                $row->envelope_deleted_at !== null => RetentionExemption::EnvelopeRetired,
-                $row->published_at === null => RetentionExemption::Unpublished,
-                default => null,
-            };
-
+        foreach ($this->stream(PublishedArtifactRule::rows($this->db), 'artifacts.id') as $row) {
             yield new RetainedObject(
                 RetainedObjectClass::PublishedArtifact,
                 $row->kind.' artifact '.$row->public_id,
                 (string) $row->disk,
                 (string) $row->path,
                 self::digest($row->sha256),
-                $exemption,
+                PublishedArtifactRule::exemption($row->published_at, $row->envelope_purge_decided_at),
                 (string) $row->workspace_public_id,
             );
         }

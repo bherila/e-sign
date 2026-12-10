@@ -393,6 +393,118 @@ class OfflineEvidenceVerifierTest extends TestCase
         $this->assertSame('FAIL', $this->verify($directory)['by_check']['manifest-seal']['status']);
     }
 
+    public function test_require_sealed_passes_a_sealed_export_and_changes_nothing_without_the_flag(): void
+    {
+        $scenario = FinalizationScenario::signed();
+        $scenario->finalizer()->finalize($scenario->envelope);
+        $zipPath = $this->bundle($scenario->envelope->refresh());
+
+        $required = $this->verify($zipPath, ['--require-sealed']);
+
+        $this->assertSame(0, $required['exit'], $required['output']);
+        $this->assertSame('PASS', $required['by_check']['manifest-seal']['status']);
+        $this->assertSame('PASS', $required['by_check']['require-sealed']['status']);
+        $this->assertSame(0, $required['summary']['FAIL']);
+
+        // Without the flag the report is the one it always was: no extra check, the same counts.
+        $plain = $this->verify($zipPath);
+
+        $this->assertSame(0, $plain['exit'], $plain['output']);
+        $this->assertArrayNotHasKey('require-sealed', $plain['by_check']);
+        $this->assertSame($required['summary']['PASS'] - 1, $plain['summary']['PASS']);
+    }
+
+    public function test_require_sealed_fails_an_export_whose_signature_was_stripped(): void
+    {
+        $scenario = FinalizationScenario::signed();
+        $scenario->finalizer()->finalize($scenario->envelope);
+        $zipPath = $this->bundle($scenario->envelope->refresh());
+
+        // Someone deletes the signature and edits the manifest to say it was never sealed: every
+        // other check still passes, and on its own the result reads like an honest unsealed export.
+        $directory = $this->extract($zipPath);
+        unlink($directory.'/'.EvidenceExporter::MANIFEST_SIGNATURE);
+        $this->editManifest($directory, static function (array $manifest): array {
+            $manifest['manifest_seal'] = ['sealed' => false, 'reason' => 'synthetic: no seal key configured.'];
+
+            return $manifest;
+        });
+
+        $plain = $this->verify($directory);
+        $this->assertSame(0, $plain['exit'], $plain['output']);
+        $this->assertSame('NOT-SEALED', $plain['by_check']['manifest-seal']['status']);
+        $this->assertArrayNotHasKey('require-sealed', $plain['by_check']);
+
+        $required = $this->verify($directory, ['--require-sealed']);
+        $this->assertSame(2, $required['exit'], $required['output']);
+        $this->assertSame('NOT-SEALED', $required['by_check']['manifest-seal']['status']);
+        $this->assertSame('FAIL', $required['by_check']['require-sealed']['status']);
+        $this->assertStringContainsString('manifest-seal is NOT-SEALED', $required['by_check']['require-sealed']['detail']);
+        $this->assertSame(1, $required['summary']['FAIL'], $required['output']);
+
+        // The human-readable run says so too.
+        $process = new Process([PHP_BINARY, base_path('scripts/verify-evidence.php'), $directory, '--require-sealed']);
+        $process->run();
+        $this->assertSame(2, $process->getExitCode());
+        $this->assertStringContainsString('--require-sealed was given and the manifest seal did not pass', $process->getOutput());
+
+        // The same with the seal block removed altogether, as an export from before manifests
+        // were sealed would read.
+        $directory = $this->extract($zipPath);
+        unlink($directory.'/'.EvidenceExporter::MANIFEST_SIGNATURE);
+        $this->editManifest($directory, static function (array $manifest): array {
+            unset($manifest['manifest_seal']);
+
+            return $manifest;
+        });
+
+        $this->assertSame(0, $this->verify($directory)['exit']);
+
+        $required = $this->verify($directory, ['--require-sealed']);
+        $this->assertSame(2, $required['exit'], $required['output']);
+        $this->assertSame('NOT-SEALED', $required['by_check']['manifest-seal']['status']);
+        $this->assertSame('FAIL', $required['by_check']['require-sealed']['status']);
+    }
+
+    public function test_require_sealed_fails_an_export_written_without_a_seal_key(): void
+    {
+        $scenario = FinalizationScenario::signed();
+        $scenario->finalizer()->finalize($scenario->envelope);
+        $envelope = $scenario->envelope->refresh();
+        config(['esign.seal.private_key_path' => '']);
+
+        $zipPath = $this->bundle($envelope);
+
+        $this->assertSame(0, $this->verify($zipPath)['exit']);
+
+        $required = $this->verify($zipPath, ['--require-sealed']);
+        $this->assertSame(2, $required['exit'], $required['output']);
+        $this->assertSame('NOT-SEALED', $required['by_check']['manifest-seal']['status']);
+        $this->assertStringContainsString('ESIGN_SEAL_PRIVATE_KEY_PATH is empty', $required['by_check']['manifest-seal']['detail']);
+        $this->assertSame('FAIL', $required['by_check']['require-sealed']['status']);
+    }
+
+    public function test_require_sealed_fails_when_the_signature_cannot_be_checked(): void
+    {
+        $scenario = FinalizationScenario::signed();
+        $scenario->finalizer()->finalize($scenario->envelope);
+        $zipPath = $this->bundle($scenario->envelope->refresh());
+
+        // A PHP without the CMS function, as one without the openssl extension: the signature is
+        // there, but nothing here can check it.
+        $withoutCms = ['-d', 'disable_functions=openssl_cms_verify'];
+
+        $plain = $this->verify($zipPath, [], $withoutCms);
+        $this->assertSame(0, $plain['exit'], $plain['output']);
+        $this->assertSame('NOT-RECOMPUTABLE', $plain['by_check']['manifest-seal']['status']);
+
+        $required = $this->verify($zipPath, ['--require-sealed'], $withoutCms);
+        $this->assertSame(2, $required['exit'], $required['output']);
+        $this->assertSame('NOT-RECOMPUTABLE', $required['by_check']['manifest-seal']['status']);
+        $this->assertSame('FAIL', $required['by_check']['require-sealed']['status']);
+        $this->assertStringContainsString('could not be checked', $required['by_check']['require-sealed']['detail']);
+    }
+
     public function test_tampering_with_the_exported_material_values_or_a_member_file_makes_the_verifier_fail(): void
     {
         $scenario = FinalizationScenario::signed();
@@ -595,6 +707,18 @@ class OfflineEvidenceVerifierTest extends TestCase
         file_put_contents($directory.'/manifest.json', json_encode($manifest, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
     }
 
+    /**
+     * Rewrite manifest.json in an extracted export, leaving every file it lists alone.
+     *
+     * @param  callable(array<string, mixed>): array<string, mixed>  $edit
+     */
+    private function editManifest(string $directory, callable $edit): void
+    {
+        $manifest = json_decode((string) file_get_contents($directory.'/manifest.json'), true, 512, JSON_THROW_ON_ERROR);
+
+        file_put_contents($directory.'/manifest.json', json_encode($edit($manifest), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+    }
+
     /** Drop one member from the export and from its manifest, as an export without that file. */
     private function remove(string $directory, string $member): void
     {
@@ -609,11 +733,13 @@ class OfflineEvidenceVerifierTest extends TestCase
     /**
      * Run the verifier as a reader would: a separate plain `php` process.
      *
+     * @param  list<string>  $options  extra verifier options, such as --require-sealed
+     * @param  list<string>  $php  options for the `php` binary itself, before the script
      * @return array{exit: int, output: string, summary: array<string, int>, by_check: array<string, array{status: string, check: string, detail: string, computed?: string}>}
      */
-    private function verify(string $path): array
+    private function verify(string $path, array $options = [], array $php = []): array
     {
-        $process = new Process([PHP_BINARY, base_path('scripts/verify-evidence.php'), $path, '--json']);
+        $process = new Process([PHP_BINARY, ...$php, base_path('scripts/verify-evidence.php'), $path, '--json', ...$options]);
         $process->run();
 
         $decoded = json_decode($process->getOutput(), true, 512, JSON_THROW_ON_ERROR);

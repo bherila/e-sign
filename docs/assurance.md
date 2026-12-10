@@ -227,7 +227,12 @@ Three points that are easy to get wrong and are pinned by tests:
   left the service without that key. It adds no independent assurance: a party who does not
   trust the service's copy of the evidence has no more reason to trust its signature over its own
   list of it. An export made with no usable seal key says plainly that its manifest is unsealed
-  ([finalization.md](evidence/finalization.md#the-export-manifest-is-sealed)).
+  ([finalization.md](evidence/finalization.md#the-export-manifest-is-sealed)). The offline
+  verifier, `scripts/verify-evidence.php`, reports that as `NOT-SEALED` rather than a failure,
+  which is also how an export reads after someone strips the signature and edits the manifest to
+  match; a reader who expects a sealed export runs it with `--require-sealed`, which fails the run
+  unless the manifest seal verifies
+  ([finalization.md](evidence/finalization.md#requiring-a-sealed-manifest)).
 
 The recorded evidence about a *person* is deliberately narrow: an identity snapshot, the
 claimed organizational capacity, the verification method and its result, the consent version

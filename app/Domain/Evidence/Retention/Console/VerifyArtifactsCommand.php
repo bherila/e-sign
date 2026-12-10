@@ -6,6 +6,8 @@ namespace App\Domain\Evidence\Retention\Console;
 
 use App\Domain\Evidence\Finalization\Artifacts\ArtifactStorageKey;
 use App\Domain\Evidence\Retention\ArtifactIntegrityVerifier;
+use App\Domain\Evidence\Retention\ArtifactVerificationRun;
+use App\Domain\Evidence\Retention\Inventory\PublishedArtifactRule;
 use App\Domain\Identity\Models\Workspace;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
@@ -25,6 +27,10 @@ use Throwable;
  * A non-zero exit on a mismatch is the whole contract. A verification that reported a
  * corrupted artifact and exited 0 would be worse than not running: cron would swallow it,
  * and the digest that no longer matches is the one thing this application promises.
+ *
+ * Which artifacts are read is {@see PublishedArtifactRule}: every published artifact whose
+ * purge has not been decided, a soft-deleted or held envelope's included. The ones it skips are
+ * counted by reason on the summary line, and a finding on a soft-deleted envelope says so.
  *
  * `--key-id` is the rotation drill's question: after retiring a key, run it against the
  * retired id and the documents sealed under that key are checked against *its* certificate,
@@ -78,25 +84,7 @@ final class VerifyArtifactsCommand extends Command
         );
 
         foreach ($run->findings ?? [] as $finding) {
-            $detail = (string) ($finding['detail'] ?? (string) ($finding['problem'] ?? 'unspecified'));
-
-            // A document kept outside `artifacts` (an imported contract document) names what it
-            // belongs to instead of an envelope.
-            $this->error(isset($finding['document'])
-                ? sprintf(
-                    '%s document %s of contract %s: %s',
-                    (string) ($finding['kind'] ?? 'unknown'),
-                    (string) $finding['document'],
-                    (string) ($finding['contract'] ?? 'unknown'),
-                    $detail,
-                )
-                : sprintf(
-                    '%s artifact %s of envelope %s: %s',
-                    (string) ($finding['kind'] ?? 'unknown'),
-                    (string) ($finding['artifact'] ?? 'unknown'),
-                    (string) ($finding['envelope'] ?? 'unknown'),
-                    $detail,
-                ));
+            $this->error(ArtifactVerificationRun::describeFinding($finding));
         }
 
         $this->line(sprintf(
@@ -110,6 +98,17 @@ final class VerifyArtifactsCommand extends Command
             $run->invalid_signatures,
             $run->unresolvable_keys,
         ));
+
+        $this->line(sprintf(
+            '%d of them belong to soft-deleted envelopes with no purge decided (still retained, so checked). '
+            .'Exempt, not read: %s.',
+            $run->softDeletedChecked,
+            $run->exemptionSummary(),
+        ));
+
+        if ($run->hasSoftDeletedFinding()) {
+            $this->warn(ArtifactVerificationRun::SOFT_DELETED_FINDING_ADVICE);
+        }
 
         if ($run->unresolvable_keys > 0) {
             $this->warn(
@@ -134,9 +133,9 @@ final class VerifyArtifactsCommand extends Command
         }
 
         $this->info(
-            'Every published artifact still matches its recorded digest and verifies against the '
-            .'certificate for the seal key it records, and every imported contract document still '
-            .'matches its recorded digest. Run '.$run->public_id.'.'
+            'Every published artifact whose purge has not been decided still matches its recorded digest '
+            .'and verifies against the certificate for the seal key it records, and every imported contract '
+            .'document whose bytes are kept still matches its recorded digest. Run '.$run->public_id.'.'
         );
 
         return self::SUCCESS;

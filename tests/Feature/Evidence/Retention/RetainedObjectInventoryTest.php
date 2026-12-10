@@ -5,12 +5,16 @@ declare(strict_types=1);
 namespace Tests\Feature\Evidence\Retention;
 
 use App\Domain\Evidence\Finalization\Artifacts\ArtifactKind;
+use App\Domain\Evidence\Retention\ArtifactIntegrityVerifier;
 use App\Domain\Evidence\Retention\BackupManifest;
+use App\Domain\Evidence\Retention\Inventory\PublishedArtifactRule;
 use App\Domain\Evidence\Retention\Inventory\RetainedObjectClass;
 use App\Domain\Evidence\Retention\Inventory\RetainedObjectClassResult;
 use App\Domain\Evidence\Retention\Inventory\RetainedObjectInventory;
 use App\Domain\Evidence\Retention\Inventory\RetainedObjectVerifier;
 use App\Domain\Evidence\Retention\Inventory\RetentionExemption;
+use App\Domain\Evidence\Retention\LegalHold;
+use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Preparation\Documents\DocumentSet;
 use App\Domain\Signing\Models\Envelope;
 use Carbon\CarbonImmutable;
@@ -263,21 +267,118 @@ class RetainedObjectInventoryTest extends TestCase
         $this->assertSame(0, $exit, $output);
     }
 
-    public function test_artifacts_of_an_envelope_retention_removed_are_exempt_before_the_purge_runs(): void
+    /**
+     * Soft deletion schedules the bytes for the purge; it does not remove them, and inside the
+     * grace period it can be undone. Until the purge records its decision the artifacts must have
+     * come back, and a drill that lost them is not verified (issue #278).
+     */
+    public function test_artifacts_of_a_soft_deleted_envelope_without_a_purge_decision_must_restore(): void
     {
         $this->buildRestoredInstance();
         $envelope = $this->finalized->envelope;
 
-        // Soft-deleted by the executed-documents pass; the purge may already have removed the
-        // bytes on a later run that the backup straddled.
-        RetentionScenario::softDeletedDaysAgo($envelope, 60);
-        $this->deleteArtifactsOf($envelope);
+        RetentionScenario::softDeletedDaysAgo($envelope, 1);
+        $executed = DB::table('artifacts')
+            ->where('envelope_id', $envelope->getKey())
+            ->where('kind', ArtifactKind::ExecutedPdf->value)
+            ->first(['public_id', 'disk', 'path']);
+        Storage::disk((string) $executed->disk)->delete((string) $executed->path);
 
         $artifacts = $this->verifyObjects([RetainedObjectClass::PublishedArtifact])[RetainedObjectClass::PublishedArtifact->value];
-        $this->assertSame(3, $artifacts->exempt[RetentionExemption::EnvelopeRetired->value] ?? 0);
+        $this->assertSame(3, $artifacts->checked);
+        $this->assertSame(1, $artifacts->missing);
+        $this->assertSame([], $artifacts->exempt);
 
         [$exit, $output] = $this->drill();
-        $this->assertSame(0, $exit, $output);
+        $this->assertSame(1, $exit, $output);
+        $this->assertStringContainsString(sprintf('artifact %s of envelope %s', $executed->public_id, $envelope->public_id), $output);
+        $this->assertStringContainsString('soft-deleted envelope whose purge was never decided', $output);
+        $this->assertStringContainsString('did not restore intact: published_artifact', $output);
+        $this->assertStringContainsString('not verified', $output);
+        $this->assertStringNotContainsString('Restore verified', $output);
+
+        // Nothing about retention is inferred from the missing object.
+        $row = DB::table('envelopes')->where('id', $envelope->getKey())->first(['purge_decided_at', 'purge_completed_at']);
+        $this->assertNull($row->purge_decided_at);
+        $this->assertNull($row->purge_completed_at);
+    }
+
+    /**
+     * Each recorded state an envelope's artifacts can be in.
+     *
+     * @return array<string, array{string, int, array<string, int>}> state, artifacts checked, exemptions
+     */
+    public static function artifactStates(): array
+    {
+        return [
+            'live' => ['live', 3, []],
+            'soft-deleted inside the grace period' => ['soft_deleted_in_grace', 3, []],
+            'soft-deleted past the grace period, not decided' => ['soft_deleted_past_grace', 3, []],
+            'soft-deleted and held' => ['soft_deleted_held', 3, []],
+            'purge decided, interrupted' => ['purge_decided', 0, [RetentionExemption::PurgeDecided->value => 3]],
+            'purge decided and finished' => ['purge_completed', 0, [RetentionExemption::PurgeDecided->value => 3]],
+            'purge decided, deleted_at cleared by hand' => ['purge_decided_restored', 0, [RetentionExemption::PurgeDecided->value => 3]],
+            'live, with an unpublished row' => ['unpublished', 3, [RetentionExemption::Unpublished->value => 1]],
+        ];
+    }
+
+    /**
+     * The inventory and the artifact verifier read the same rule ({@see PublishedArtifactRule}),
+     * so they must agree on what is checked, what is exempt and why, and what is missing.
+     *
+     * @param  array<string, int>  $exemptions
+     */
+    #[DataProvider('artifactStates')]
+    public function test_the_inventory_and_the_artifact_verifier_agree_on_which_artifacts_are_retained(string $state, int $checked, array $exemptions): void
+    {
+        $this->buildRestoredInstance();
+        $envelope = $this->finalized->envelope;
+        $decided = CarbonImmutable::now()->subDay()->toDateTimeString();
+
+        match ($state) {
+            'live' => null,
+            'soft_deleted_in_grace' => RetentionScenario::softDeletedDaysAgo($envelope, 1),
+            'soft_deleted_past_grace' => RetentionScenario::softDeletedDaysAgo($envelope, 400),
+            'soft_deleted_held' => (function () use ($envelope): void {
+                RetentionScenario::softDeletedDaysAgo($envelope, 1);
+                app(LegalHold::class)->place(Envelope::withTrashed()->findOrFail($envelope->getKey()), 'Synthetic preservation notice', AuditActor::console('test'));
+            })(),
+            'purge_decided' => DB::table('envelopes')->where('id', $envelope->getKey())
+                ->update(['deleted_at' => RetentionScenario::daysAgo(60)->toDateTimeString(), 'purge_decided_at' => $decided]),
+            'purge_completed' => DB::table('envelopes')->where('id', $envelope->getKey())
+                ->update(['deleted_at' => RetentionScenario::daysAgo(60)->toDateTimeString(), 'purge_decided_at' => $decided, 'purge_completed_at' => $decided]),
+            'purge_decided_restored' => DB::table('envelopes')->where('id', $envelope->getKey())
+                ->update(['deleted_at' => null, 'purge_decided_at' => $decided]),
+            'unpublished' => DB::table('artifacts')->insert([
+                'public_id' => (string) Str::ulid(),
+                'envelope_id' => $envelope->getKey(),
+                'kind' => ArtifactKind::EvidenceJson->value,
+                'slot' => 9,
+                'disk' => 'documents',
+                'path' => 'envelopes/synthetic/unpublished.json',
+                'sha256' => hash('sha256', 'synthetic unpublished'),
+                'bytes' => 21,
+                'generation' => 1,
+                'published_at' => null,
+                'created_at' => now(),
+            ]),
+        };
+
+        // The same object lost in every state: whether it is reported is the rule under test.
+        $target = $this->targets[RetainedObjectClass::PublishedArtifact->value];
+        Storage::disk($target['disk'])->delete($target['path']);
+
+        $inventory = $this->verifyObjects([RetainedObjectClass::PublishedArtifact])[RetainedObjectClass::PublishedArtifact->value];
+        // Published artifacts only, as the restore drill runs it: the instance also holds an
+        // imported contract document, which the inventory re-reads as a class of its own.
+        $run = app(ArtifactIntegrityVerifier::class)->verify(storedDocuments: false);
+
+        $this->assertSame($checked, $inventory->checked);
+        $this->assertSame($checked, $run->artifacts_checked);
+        $this->assertSame($exemptions, $inventory->exempt);
+        $this->assertSame($exemptions, $run->exemptions);
+        $this->assertSame($checked > 0 ? 1 : 0, $inventory->missing);
+        $this->assertSame($inventory->missing, $run->missing_objects);
     }
 
     public function test_purged_imported_bytes_and_finished_uploads_are_exempt(): void

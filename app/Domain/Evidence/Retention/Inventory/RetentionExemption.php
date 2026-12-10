@@ -20,12 +20,13 @@ use App\Domain\Evidence\Retention\BlobPurger;
 enum RetentionExemption: string
 {
     /**
-     * The envelope was soft-deleted by the executed-documents retention pass: its artifacts are
-     * scheduled for the blob purge, or already purged ({@see BlobPurger}).
+     * The blob purge recorded its decision to destroy the envelope's artifacts
+     * (`envelopes.purge_decided_at`), whether or not it has finished ({@see BlobPurger}).
+     *
+     * There is deliberately no exemption for a soft-deleted envelope. `deleted_at` only
+     * schedules the bytes for removal, and the grace period, a hold or a contract correction can
+     * still keep them; until the purge decides, they must be there ({@see PublishedArtifactRule}).
      */
-    case EnvelopeRetired = 'envelope_retired';
-
-    /** The blob purge recorded its decision to destroy the envelope's artifacts (`envelopes.purge_decided_at`). */
     case PurgeDecided = 'purge_decided';
 
     /** An artifact row that was never published; no reader is entitled to its object yet. */
@@ -43,7 +44,6 @@ enum RetentionExemption: string
     public function describe(): string
     {
         return match ($this) {
-            self::EnvelopeRetired => 'envelope removed by retention (artifacts scheduled for purge or purged)',
             self::PurgeDecided => 'envelope artifacts purged or being purged',
             self::Unpublished => 'artifact never published',
             self::ImportedBytesPurged => 'imported bytes purged by retention',

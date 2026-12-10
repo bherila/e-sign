@@ -40,6 +40,35 @@ class ArtifactVerificationRun extends Model
     /** Written once, then completed once. There is no updated_at column. */
     public const UPDATED_AT = null;
 
+    /**
+     * What to do about a missing or changed artifact of a soft-deleted envelope with no purge
+     * decision. Both commands print it; docs/operations/backups.md has the long form.
+     */
+    public const SOFT_DELETED_FINDING_ADVICE = 'A finding above belongs to a soft-deleted envelope whose purge was never '
+        .'decided. Soft deletion is reversible and does not mean its bytes were meant to be gone: either they '
+        .'were lost, or a purge removed them that this database does not record (a database snapshot older '
+        .'than the object store, or a purge from before decisions were recorded). Nothing has been inferred or '
+        .'changed. Recover the objects from a matching or versioned object backup, or reconcile against the '
+        .'retention.artifact_blobs.purged audit events; see docs/operations/backups.md.';
+
+    /**
+     * Artifacts the run did not read, by {@see Inventory\RetentionExemption} value: a decided
+     * purge, or a row never published ({@see Inventory\PublishedArtifactRule}).
+     *
+     * Set by {@see ArtifactIntegrityVerifier} on the run it returns, for the command that ran it
+     * to report. Not a column: a run read back from the database reports none, which is why
+     * the readiness probe speaks only of what was checked.
+     *
+     * @var array<string, int>
+     */
+    public array $exemptions = [];
+
+    /**
+     * Of `artifacts_checked`, how many belong to a soft-deleted envelope whose purge has not been
+     * decided: checked because their bytes are still promised. Set like {@see $exemptions}.
+     */
+    public int $softDeletedChecked = 0;
+
     protected $fillable = [
         'workspace_public_id',
         'published_since',
@@ -101,6 +130,66 @@ class ArtifactVerificationRun extends Model
             + $this->missing_objects
             + $this->invalid_signatures
             + $this->unresolvable_keys;
+    }
+
+    /**
+     * One finding as a console line: what failed, where, and the envelope's state when it
+     * changes what the operator should conclude (soft-deleted with no purge decided, held).
+     *
+     * A document kept outside `artifacts` (an imported contract document) names the contract it
+     * belongs to instead of an envelope.
+     *
+     * @param  array<string, mixed>  $finding
+     */
+    public static function describeFinding(array $finding): string
+    {
+        if (isset($finding['document'])) {
+            return sprintf(
+                '%s document %s of contract %s: %s',
+                (string) ($finding['kind'] ?? 'unknown'),
+                (string) $finding['document'],
+                (string) ($finding['contract'] ?? 'unknown'),
+                (string) ($finding['detail'] ?? (string) ($finding['problem'] ?? 'unspecified')),
+            );
+        }
+
+        $state = $finding['envelope_state'] ?? null;
+
+        return sprintf(
+            '%s artifact %s of envelope %s: %s%s',
+            (string) ($finding['kind'] ?? 'unknown'),
+            (string) ($finding['artifact'] ?? 'unknown'),
+            (string) ($finding['envelope'] ?? 'unknown'),
+            (string) ($finding['detail'] ?? (string) ($finding['problem'] ?? 'unspecified')),
+            is_string($state) && $state !== '' ? ' ['.$state.']' : '',
+        );
+    }
+
+    /** Whether any recorded finding is on an envelope that was soft-deleted without a purge decision. */
+    public function hasSoftDeletedFinding(): bool
+    {
+        foreach ($this->findings ?? [] as $finding) {
+            if (($finding['envelope_soft_deleted'] ?? false) === true) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * The exemptions as one phrase, e.g. "3 envelope artifacts purged or being purged", or
+     * "none" when every artifact in scope was read.
+     */
+    public function exemptionSummary(): string
+    {
+        $parts = [];
+
+        foreach ($this->exemptions as $reason => $count) {
+            $parts[] = sprintf('%d %s', $count, Inventory\RetentionExemption::tryFrom($reason)?->describe() ?? $reason);
+        }
+
+        return $parts === [] ? 'none' : implode(', ', $parts);
     }
 
     /** The most recent run that ran to completion, or null if none ever has. */

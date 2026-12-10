@@ -109,7 +109,9 @@ row instead of a single indexed read.
   "resend the link" mean something: the address that received the earlier mail loses the
   ability to sign. Keeping both alive would make every resend widen the set of people who can
   execute the agreement. `InvitationIssuer::reissue()` is the same operation named for what a
-  sender is doing, so the audit trail can say which happened.
+  sender is doing, so the audit trail can say which happened. A sender's resend
+  (`InvitationResender`) also withdraws the recipient's spent links, which could otherwise still
+  ask for a code ([below](#carrying-on-in-another-browser-re-verifying-the-mailbox-from-a-spent-link)).
 - **One shot.** `POST …/start` consumes it, with a compare-and-swap on `consumed_at IS NULL`,
   so two simultaneous submissions produce one session and the loser is told the credential is
   spent.
@@ -282,12 +284,18 @@ What remains:
   code for a token that is not a spent link costs one indexed lookup fewer than checking one for a
   spent link. The difference is a single query, the check is rate limited per client, and it says
   only what pressing the button and reading the mailbox would; it is stated rather than hidden.
-- **A resend by the sender does not withdraw a spent link.** `InvitationIssuer::reissue()` revokes
-  live links only, so a spent link can still re-verify after a resend. That is the same mailbox and
-  the same person; re-verifying then mints a newer link, so the resent one stops working, which
-  the sender should know if a signer reports it. A contact correction does withdraw spent links
-  (`InvitationIssuer::revokeAllSpentFor()`), because the mailbox they went to is no longer the
-  recipient's.
+- **Only the newest invitation re-verifies after a resend or a correction.** Minting a link
+  revokes live links only, so on its own a resend would leave every spent link able to ask for a
+  code, and re-verifying through one mints a newer link that revokes the one just resent. A
+  sender resends because something about the earlier mail went wrong, so the earlier links should
+  stop leading anywhere: a resend (`InvitationResender`, behind the sender's button, the native API
+  and agent tool, and the Firma facade's `POST /signing-requests/{id}/resend`) withdraws the
+  recipient's spent links too (`InvitationIssuer::revokeAllSpentFor()`, `revoked_reason`
+  `invitation_resent`), in the same transaction that mints the new one. A contact correction does
+  the same with reason `contact_corrected`, because the mailbox they went to is no longer the
+  recipient's (a correction also ends their open sessions). A resend ends no session: the browser
+  holding one carries on, but the old mail link no longer leads back into it; the resent
+  invitation is the way in.
 - **An unsolicited code is possible.** Anybody holding a spent link can make the recipient's
   mailbox receive a code, up to the per-recipient ceiling. They cannot use it without that mailbox.
 
@@ -372,6 +380,15 @@ no recipient name, and no address, because anyone holding the identifier would o
 who is contracting with whom. The response after an address is submitted is byte-identical
 whether the address matched or not, and a wrong code and a code that was never issued produce
 the same message.
+
+Nor does the form say whether the identifier is anybody's. `GET /signing/{recipient}` does not
+look the recipient up: every well-formed ULID gets the same page, built from the URL, and a
+malformed one is a 404 at the router. The two POST steps answer an identifier nobody has exactly
+as they answer a wrong address and a never-issued code, spending the same per-client budgets.
+The form is limited per client address — 60 fetches an hour
+(`ESIGN_SIGNING_LEGACY_SHOW_PER_IP_PER_HOUR`), then a 429 with `Retry-After` — which is a fact
+about the caller and says nothing about the identifier. See finding G-3 in
+[`docs/security/review-2026-09.md`](../security/review-2026-09.md).
 
 On success the resolver mints a fresh invitation and spends it in the same request, then
 redirects into the ordinary session page. Doing it here rather than bouncing through the
@@ -586,7 +603,7 @@ full landing-plus-start-plus-refusal sequence logs nothing at all.
 |---|---|---|
 | A mail scanner signs the agreement | No GET has a side effect; the assent is a CSRF-protected POST behind two tick boxes. | None known. |
 | A forwarded invitation is used by the wrong person | Optional mailbox OTP; reissuing revokes the forwarded credential. | With OTP off, possession of the link is the bar. That is the stated assurance class, not an accident. |
-| Enumerating recipients or envelopes | ULIDs; a 43-character token pattern refused at the router; one identical refusal page for every reason; rate limits per client address. | A determined attacker learns nothing from the refusal page but does learn a ULID exists if they guess one. A ULID is 48 bits of millisecond timestamp and **80 bits** of randomness, not 128 — the creation time of an envelope is often approximately known. 80 bits is still out of reach, and the correction matters because a threat model that rounds its own numbers up is not one to rely on. `GET /signing/{recipient}` carries no rate limit, so probing is free; that is an accepted residual, recorded as G-3 in [`docs/security/review-2026-09.md`](../security/review-2026-09.md). |
+| Enumerating recipients or envelopes | ULIDs; a 43-character token pattern refused at the router; one identical refusal page for every reason; rate limits per client address. | A determined attacker learns nothing from the refusal page, and the compatibility resolver answers an identifier nobody has exactly as it answers a real one, behind a per-client limit (finding G-3 in [`docs/security/review-2026-09.md`](../security/review-2026-09.md)). A ULID is 48 bits of millisecond timestamp and **80 bits** of randomness, not 128 — the creation time of an envelope is often approximately known. 80 bits is still out of reach, and the correction matters because a threat model that rounds its own numbers up is not one to rely on. A resolver POST for a real identifier can run one more indexed query than for an unknown one; that timing difference sits behind the per-client limiters. |
 | Guessing a token | 256 bits, plus a per-client start limiter. | None practical. |
 | Probing tokens through "Send me a code" | The button is on every refusal page; every press gets the same page, headers and cookies and does the same work (one queued job), and the decision is made on the queue after the response. | Checking a code for a token that is not a spent link is one query cheaper than for one that is (see above). |
 | Mail-bombing a recipient from a spent link | A one-minute cooldown and three codes an hour per recipient, the per-address issuance ceiling, and a per-client press ceiling. | Up to that many unsolicited codes an hour, which only the mailbox can use. |
@@ -687,6 +704,7 @@ ESIGN_SIGNING_OTP_REVERIFY_PER_IP_PER_HOUR=20
 ESIGN_SIGNING_OTP_REVERIFY_PER_RECIPIENT_PER_HOUR=3
 ESIGN_SIGNING_OTP_REVERIFY_COOLDOWN_SECONDS=60
 ESIGN_SIGNING_START_PER_IP_PER_HOUR=30
+ESIGN_SIGNING_LEGACY_SHOW_PER_IP_PER_HOUR=60
 ESIGN_SIGNING_MAX_SIGNATURE_IMAGE_BYTES=204800
 ESIGN_SIGNING_MAX_SIGNATURE_IMAGE_WIDTH=2000
 ESIGN_SIGNING_MAX_SIGNATURE_IMAGE_HEIGHT=800

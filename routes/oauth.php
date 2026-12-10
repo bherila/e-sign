@@ -1,11 +1,11 @@
 <?php
 
+use App\Http\Controllers\OAuth\AgentApproveAuthorizationController;
 use App\Http\Controllers\OAuth\AgentAuthorizationController;
 use App\Http\Middleware\OAuth\PrepareAgentAuthorization;
 use BWH\Auth\OAuth\Server\AgentOAuthServer;
 use Illuminate\Support\Facades\Route;
 use Laravel\Passport\Http\Controllers\AccessTokenController;
-use Laravel\Passport\Http\Controllers\ApproveAuthorizationController;
 use Laravel\Passport\Http\Controllers\DenyAuthorizationController;
 
 /*
@@ -57,7 +57,9 @@ Route::prefix('oauth')
             ->name('authorizations.authorize');
 
         Route::middleware(['web', 'auth:'.config('passport.guard', 'web'), 'provider-session'])->group(static function (): void {
-            Route::post('/authorize', [ApproveAuthorizationController::class, 'approve'])
+            // Passport's approval, which then captures the connection generation the grant is
+            // issued under (AgentApproveAuthorizationController, issue #279).
+            Route::post('/authorize', [AgentApproveAuthorizationController::class, 'approve'])
                 ->middleware(PrepareAgentAuthorization::class)
                 ->name('authorizations.approve');
 

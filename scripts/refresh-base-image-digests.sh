@@ -3,8 +3,10 @@
 # Print what a deliberate refresh of the image's pinned inputs would change (issue #37). Changes
 # nothing.
 #
-#   1. The current multi-arch index digest of every base image tag in .docker/Dockerfile, beside
-#      the pinned `tag@sha256:…`, and when each current image was built.
+#   1. The current multi-arch index digest of every base image tag in .docker/Dockerfile, and of
+#      every third-party image the Compose files name, beside the pinned `tag@sha256:…`, and when
+#      each current image was built. A Compose image is refreshed on its own schedule; only the
+#      Dockerfile's `php` base moves together with the snapshot.
 #   2. The Debian snapshot the apt layer installs from (`ARG DEBIAN_SNAPSHOT`), beside a
 #      suggested new one.
 #
@@ -19,8 +21,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 dockerfile=.docker/Dockerfile
+compose_files=(docker-compose.yml docker-compose.prod.example.yml tests/EndToEnd/compose/docker-compose.yml)
 
-grep -oE '^FROM( --platform=[^ ]+)? [^ ]+' "$dockerfile" | awk '{print $NF}' | grep -v '^base$' | sort -u |
+{
+    grep -oE '^FROM( --platform=[^ ]+)? [^ ]+' "$dockerfile" | awk '{print $NF}' | grep -v '^base$'
+    # A `${…}` image is the operator's own (or the one CI just built), not a third-party pin.
+    sed -nE 's/^[[:space:]]*image:[[:space:]]*["'"'"']?([^"'"'"'[:space:]#]+).*/\1/p' "${compose_files[@]}" | grep -vF '${' || true
+} | sort -u |
 while read -r ref; do
     image="${ref%@*}"
     name="${image%:*}"

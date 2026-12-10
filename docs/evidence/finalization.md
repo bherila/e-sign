@@ -349,6 +349,7 @@ says explicitly which digests still need records only the service holds.
 ```bash
 php scripts/verify-evidence.php evidence-export.zip          # or the directory it was extracted into
 php scripts/verify-evidence.php evidence-export.zip --json   # machine-readable, with each recomputed digest
+php scripts/verify-evidence.php evidence-export.zip --require-sealed   # fail unless the manifest seal passes
 ```
 
 The script is plain PHP (the `zip` extension for an archive, none for a directory, and the
@@ -358,7 +359,8 @@ application. It reproduces the application's canonical encoding
 `OfflineEvidenceVerifierTest` runs it as a separate process against bundles the real exporter wrote
 and holds it to the digests the application computed. Each check prints `PASS`, `FAIL`,
 `NOT-RECOMPUTABLE` or `NOT-SEALED` with its reason; the exit code is 0 when nothing failed, 1 for
-unreadable input, 2 when any check failed.
+unreadable input, 2 when any check failed. `--require-sealed` combines with `--json` and adds one
+check ([below](#requiring-a-sealed-manifest)).
 
 ### The manifest seal check
 
@@ -385,7 +387,23 @@ does not build a path to any root, and it does not validate the PDF seal either.
 service configured is inside the `.p7s` for a relying party who wants to judge it against their
 own anchors. A `NOT-SEALED` result is also what an export looks like after someone deletes the
 `.p7s` and edits `manifest_seal` to match, so a reader who received an export from a deployment
-that seals should expect `PASS`.
+that seals should expect `PASS`, and should say so with `--require-sealed`.
+
+### Requiring a sealed manifest
+
+By default `NOT-SEALED` and `NOT-RECOMPUTABLE` are not failures, because an honest export from a
+deployment with no seal key, or one from before manifests were sealed, reads exactly like that.
+The same reading lets a stripped signature through: delete `manifest.json.p7s`, set
+`manifest_seal.sealed` to `false` (or delete the `manifest_seal` block), and every check that is
+left still passes.
+
+`--require-sealed` closes that for a reader who expects a sealed export. It adds a
+`require-sealed` check that passes only when `manifest-seal` is `PASS`; when `manifest-seal` is
+`NOT-SEALED` (no `.p7s`, a manifest that says `sealed: false`, or no `manifest_seal` block),
+`NOT-RECOMPUTABLE` (no `openssl` extension to check it with) or `FAIL`, `require-sealed` fails and
+the run exits 2. `manifest-seal` keeps its own status and reason, so the report still says which
+it was, and the text output ends with a line saying the run failed because the seal was required.
+Without the flag nothing changes: no extra check, the same statuses, the same exit code.
 
 ### What it recomputes
 
@@ -512,7 +530,8 @@ at finalization that the certificate expired last week, after everyone has alrea
 the pruner. `tests/Feature/Evidence/OfflineEvidenceVerifierTest.php` runs `scripts/verify-evidence.php`
 against real bundles: a v2 chain recomputes from the export alone and matches the application's
 digests, a v1 row still verifies in the application and is reported not recomputable, a v1→v2 chain
-links, and tampering with one exported field or one member file fails. `tests/Feature/Evidence/SealKeyManagementTest.php` covers the key-id recording and
+links, tampering with one exported field or one member file fails, and with `--require-sealed` a
+stripped or unsealed manifest, or a signature the PHP running the script cannot check, fails. `tests/Feature/Evidence/SealKeyManagementTest.php` covers the key-id recording and
 the status command. `tests/Feature/Evidence/ArtifactStorageTest.php` covers the key layout and
 the read-back refusal.
 

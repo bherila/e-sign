@@ -339,9 +339,101 @@ class LegacyRecipientResolverTest extends TestCase
         $this->assertSame(0, OutboundMail::query()->count());
     }
 
-    public function test_an_unknown_recipient_identifier_is_a_404(): void
+    /**
+     * docs/security/review-2026-09.md finding G-3.
+     *
+     * The form used to be a 200 for a recipient that exists and a router 404 for one that does
+     * not, so it answered "is this a recipient?" for free. Now every well-formed identifier gets
+     * the same page, built from the URL rather than from a row.
+     */
+    public function test_an_unknown_identifier_gets_the_same_form_as_a_real_one(): void
     {
-        $this->get('/signing/'.Str::ulid())->assertNotFound();
+        $recipient = GuestSigningScenario::sent()->recipient();
+        $unknown = (string) Str::ulid();
+
+        $known = $this->get('/signing/'.$recipient->public_id);
+        $nobody = $this->get('/signing/'.$unknown);
+
+        $known->assertOk();
+        $nobody->assertOk();
+        $this->assertSame(
+            (string) $known->getContent(),
+            str_replace($unknown, $recipient->public_id, (string) $nobody->getContent()),
+        );
+    }
+
+    /**
+     * G-3, the POST steps: an identifier nobody has is answered exactly as a wrong address and a
+     * code that was never issued are, so the oracle the form no longer offers has not moved one
+     * step along.
+     */
+    public function test_an_unknown_identifier_is_answered_as_a_wrong_address_and_a_wrong_code_are(): void
+    {
+        $recipient = GuestSigningScenario::sent()->recipient();
+        $unknown = (string) Str::ulid();
+
+        $wrongAddress = $this->post('/signing/'.$recipient->public_id, ['email' => 'someone.else@example.test']);
+        $nobody = $this->post('/signing/'.$unknown, ['email' => 'someone.else@example.test']);
+
+        $wrongAddress->assertOk();
+        $nobody->assertOk();
+        $nobody->assertCookie(OtpFlowCookie::NAME);
+        $this->assertSame(
+            (string) $wrongAddress->getContent(),
+            str_replace($unknown, $recipient->public_id, (string) $nobody->getContent()),
+        );
+
+        $neverIssued = $this->post('/signing/'.$recipient->public_id.'/verify', ['code' => '123456']);
+        $nobodyCode = $this->post('/signing/'.$unknown.'/verify', ['code' => '123456']);
+
+        $neverIssued->assertStatus(422);
+        $nobodyCode->assertStatus(422);
+        $this->assertSame(
+            (string) $neverIssued->getContent(),
+            str_replace($unknown, $recipient->public_id, (string) $nobodyCode->getContent()),
+        );
+
+        $this->assertSame(0, SigningOtpChallenge::query()->count());
+        $this->assertSame(0, SigningSession::query()->count());
+    }
+
+    /**
+     * G-3: the form is limited per client address. Under the ceiling it renders; over it, a 429
+     * with Retry-After — for a real identifier and an unknown one alike, since they share the
+     * client's budget.
+     */
+    public function test_the_form_is_rate_limited_per_client_address(): void
+    {
+        config()->set('esign.signing.legacy_show_per_ip_per_hour', 2);
+
+        $recipient = GuestSigningScenario::sent()->recipient();
+
+        $this->get('/signing/'.$recipient->public_id)->assertOk()->assertSee('Confirm your email address');
+        $this->get('/signing/'.Str::ulid())->assertOk();
+
+        $refused = $this->get('/signing/'.$recipient->public_id);
+        $refused->assertStatus(429);
+        $refused->assertHeader('Retry-After');
+
+        $this->get('/signing/'.Str::ulid())->assertStatus(429);
+
+        // Another client is unaffected.
+        $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.9'])
+            ->get('/signing/'.$recipient->public_id)
+            ->assertOk();
+    }
+
+    /** G-3: an unknown identifier spends the same per-client budgets as a known one. */
+    public function test_probing_unknown_identifiers_through_the_post_steps_is_rate_limited(): void
+    {
+        config()->set('esign.signing.otp.per_ip_per_hour', 1);
+        config()->set('esign.signing.otp.verify_per_ip_per_hour', 1);
+
+        $this->post('/signing/'.Str::ulid(), ['email' => 'someone@example.test'])->assertOk();
+        $this->post('/signing/'.Str::ulid(), ['email' => 'someone@example.test'])->assertStatus(429);
+
+        $this->post('/signing/'.Str::ulid().'/verify', ['code' => '123456'])->assertStatus(422);
+        $this->post('/signing/'.Str::ulid().'/verify', ['code' => '123456'])->assertStatus(429);
     }
 
     private function mailedCode(): string

@@ -9,40 +9,18 @@ use App\Models\User;
 use Laravel\Passport\Passport;
 
 /**
- * The OAuth credentials a person's agents hold for one workspace.
+ * The OAuth credentials a person's agents hold for one workspace. Revoking them is half of
+ * ending a connection; {@see AgentConnections} does the other half, advancing the connection's
+ * generation in the same transaction, and is the only caller.
  */
 final class AgentTokens
 {
     /**
-     * Revoke every authorization code, access token and refresh token this person holds for
-     * this workspace, leaving their other workspaces' alone. Called when they are removed from
-     * it (App\Domain\Identity\Services\WorkspaceMembers::remove()), so rejoining later does not
-     * revive an old connection: the person consents again.
-     *
-     * Every use already re-checks membership, so this is what makes the end durable rather
-     * than what makes it immediate.
-     *
-     * @return int Access tokens revoked.
-     */
-    public function revokeFor(User $person, Workspace $workspace): int
-    {
-        $revoked = $this->revoke($person, $workspace, null);
-
-        // The console's record of those connections goes with them (App\Domain\Identity\OAuth\
-        // AgentConnections); rejoining and consenting again starts a new one.
-        AgentConnection::query()
-            ->where('workspace_id', $workspace->getKey())
-            ->where('user_id', $person->getKey())
-            ->delete();
-
-        return $revoked;
-    }
-
-    /**
-     * Revoke what every one of this person's clients holds for this workspace, keeping the
-     * console's record of each connection: the person's agent permissions no longer let them
-     * connect agents here ({@see AgentConnections::disconnectPerson()}), which marks those
-     * records disconnected rather than forgetting them.
+     * Revoke every authorization code, access token and refresh token this person's clients hold
+     * for this workspace, leaving their other workspaces' alone: the person was removed from it
+     * ({@see AgentConnections::removeMember()}) or their agent permissions no longer let them
+     * connect agents here ({@see AgentConnections::disconnectPerson()}). Both keep the console's
+     * record of each connection, and advance its generation, rather than forgetting it.
      *
      * @return int Access tokens revoked that were not already.
      */

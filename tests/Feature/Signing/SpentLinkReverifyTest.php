@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Signing;
 
+use App\Domain\Delivery\Events\InvitationResender;
 use App\Domain\Delivery\Events\RecipientContactCorrector;
 use App\Domain\Delivery\Mail\MailKind;
 use App\Domain\Delivery\Mail\Models\OutboundMail;
@@ -475,6 +476,47 @@ class SpentLinkReverifyTest extends TestCase
 
         $this->assertNotNull($spent->refresh()->revoked_at);
         $this->assertSame('contact_corrected', $spent->revoked_reason);
+    }
+
+    public function test_a_resend_withdraws_the_spent_links_and_the_new_invitation_still_works(): void
+    {
+        [$scenario, $token, $spent] = $this->spentLink();
+        $recipient = $scenario->recipient('alice');
+        // The scenario issues the first link directly; the mail scheduler is what would stamp this.
+        $recipient->forceFill(['invited_at' => CarbonImmutable::now()])->save();
+
+        $mail = app(InvitationResender::class)->resend($recipient->fresh(), AuditActor::system('tests'));
+
+        // The old link is withdrawn with the reason, as a correction withdraws it.
+        $this->assertNotNull($spent->refresh()->revoked_at);
+        $this->assertSame(InvitationResender::SPENT_REVOKED_REASON, $spent->revoked_reason);
+        $this->assertSame(
+            1,
+            AuditEvent::query()
+                ->where('action', 'signing.invitation.revoked')
+                ->get()
+                ->filter(static fn (AuditEvent $event): bool => ($event->payload['reason'] ?? null) === InvitationResender::SPENT_REVOKED_REASON
+                    && ($event->payload['spent'] ?? false) === true)
+                ->count(),
+        );
+
+        // So it cannot ask for a code any more: the press reads the same, and nothing is mailed.
+        $this->inAnotherBrowser();
+        $this->post(self::codeUrl($scenario, $token))->assertOk();
+        $this->assertSame(0, $this->otpMails());
+
+        // The invitation the resend mailed is the way in now.
+        $newToken = (string) last(explode('/', trim((string) parse_url((string) $mail->mailContext()->actionUrl, PHP_URL_PATH), '/')));
+        $this->assertNotSame($token, $newToken);
+
+        $this->inAnotherBrowser();
+        $response = $this->post(GuestSigningScenario::startUrl($scenario->envelope, $newToken));
+        $response->assertRedirect(GuestSigningScenario::sessionUrl($scenario->envelope));
+
+        $this->asSigner($this->signingCookieValue($response))
+            ->get(GuestSigningScenario::sessionUrl($scenario->envelope))
+            ->assertOk()
+            ->assertSee($scenario->envelope->title);
     }
 
     /**

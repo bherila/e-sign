@@ -11,7 +11,7 @@ use App\Domain\Identity\Enums\WorkspaceRole;
 use App\Domain\Identity\Models\Workspace;
 use App\Domain\Identity\Models\WorkspaceInvitation;
 use App\Domain\Identity\Models\WorkspaceMembership;
-use App\Domain\Identity\OAuth\AgentTokens;
+use App\Domain\Identity\OAuth\AgentConnections;
 use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Collection;
@@ -52,7 +52,7 @@ final readonly class WorkspaceMembers
 
     public function __construct(
         private AuditRecorder $audit,
-        private AgentTokens $agentTokens,
+        private AgentConnections $agentConnections,
     ) {}
 
     /**
@@ -371,9 +371,10 @@ final readonly class WorkspaceMembers
             $locked->delete();
 
             // Every agent request re-checks membership, so the person's agents stop now either
-            // way; revoking makes it durable, so rejoining later needs fresh consent.
+            // way; revoking and advancing each connection's generation makes it durable, so
+            // rejoining later needs fresh consent and revives nothing that was in flight.
             $person = User::query()->whereKey($locked->user_id)->first();
-            $revoked = $person instanceof User ? $this->agentTokens->revokeFor($person, $workspace) : 0;
+            $revoked = $person instanceof User ? $this->agentConnections->removeMember($workspace, $person) : 0;
 
             $this->audit->record(AuditActor::user($actor), 'identity.member_removed', $workspace, [
                 ...$context,
