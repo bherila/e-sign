@@ -447,6 +447,28 @@ A PDF over 4.5 MB, and every document in a manifest, is uploaded first:
 PUT there (streamed through the application, at most 50 MB, nothing presigned), and the
 `document_id` is then usable by one import for 24 hours.
 
+An upload that was never used is removed, with its file, once it has been expired for
+`esign.contracts.unused_upload_grace_days` (`ESIGN_CONTRACTS_UNUSED_UPLOAD_GRACE_DAYS`, default
+7):
+
+```bash
+php artisan esign:contracts:prune-uploads --dry-run   # how many would go
+php artisan esign:contracts:prune-uploads             # remove them
+```
+
+It runs **daily at 04:40** (`contracts:prune-uploads` in `routes/console.php`, without
+overlapping) and logs and prints what it removed. A used upload is never touched: its bytes are
+the imported record's. Because the file sits under the same content-addressed key as an imported
+document of the same bytes, the file is deleted only when no imported record whose bytes are
+still kept, and no upload still waiting to be imported, names it; the row goes either way. Each
+upload is decided under its own row lock and deleted with a `WHERE` that repeats the test, so an
+import claiming it at that moment either wins (and the upload stays) or finds it gone; an import
+can no longer claim it anyway once it has expired. A new PUT of the same bytes can reuse the
+file just as it is being deleted, before its own row names it; once the row does, the PUT checks
+the file is still there and stores it again if it went, so a PUT that succeeded always has its
+bytes (if that fails, the PUT fails and the same URL can be retried). A file that cannot be
+deleted leaves its row for the next run. It is idempotent, and in a restore drill (`ESIGN_RESTORE_DRILL`) it does nothing.
+
 `POST /api/v1/contracts/import/manifests` imports up to 200 such documents at once, as JSON or
 CSV. Lines that share a reference become one contract, imported in executed-date and then
 effective-date order; each line reports its own outcome — `created`, `attached`,
@@ -703,7 +725,3 @@ notice deadline falls between today and D: everything that needs a decision by t
 Writing a contract is for owners, admins and senders (`manageContracts` on the web,
 `contracts:write` on the API); the auditor stays read-only. Recording terms, importing,
 sending against a contract, recording a notice and moving a document are such writes.
-
-## Not yet done
-
-- Pruning upload-first uploads that were never used.

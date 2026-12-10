@@ -253,7 +253,7 @@ delete is reversible, so its bytes must have come back too.
 | `template_document` | the revision each `template_versions` and `template_version_documents` row names | the revision's digest; the snapshotted `template_version_documents.sha256` | — |
 | `envelope_document` | the revision each `envelopes` and `envelope_documents` row names, for every envelope, pending ones included | `envelopes.document_sha256`; `envelope_documents.sha256` | — |
 | `imported_contract` | `contract_imported_records` | `contract_imported_records.sha256` | `bytes_purged_at` set: retention removed the bytes |
-| `contract_import_upload` | `contract_import_uploads` whose bytes arrived | `contract_import_uploads.sha256` | consumed (the bytes are the imported record's, checked there); expired unused |
+| `contract_import_upload` | `contract_import_uploads` whose bytes arrived | `contract_import_uploads.sha256` | consumed (the bytes are the imported record's, checked there); expired unused (removed, row and file, by `esign:contracts:prune-uploads` after the grace period) |
 | `branding_logo` | `workspace_brandings.logo_storage_key`, on the documents disk | `workspace_brandings.logo_sha256` | — |
 | `published_artifact` | `artifacts`, read by the artifact verifier (seal included), soft-deleted and held envelopes included | `artifacts.sha256` | `envelopes.purge_decided_at` set (even if `deleted_at` was cleared since); unpublished |
 

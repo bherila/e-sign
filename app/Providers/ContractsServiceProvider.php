@@ -6,6 +6,7 @@ namespace App\Providers;
 
 use App\Domain\Contracts\Console\BackfillContractsCommand;
 use App\Domain\Contracts\Console\ContractHoldCommand;
+use App\Domain\Contracts\Console\PruneUnusedUploadsCommand;
 use App\Domain\Contracts\Console\PurgeImportedDocumentsCommand;
 use App\Domain\Contracts\Console\RefreshContractStatusCommand;
 use App\Domain\Contracts\ContractRecordingTrigger;
@@ -69,6 +70,7 @@ final class ContractsServiceProvider extends ServiceProvider
             $this->commands([
                 BackfillContractsCommand::class,
                 ContractHoldCommand::class,
+                PruneUnusedUploadsCommand::class,
                 PurgeImportedDocumentsCommand::class,
                 RefreshContractStatusCommand::class,
             ]);
