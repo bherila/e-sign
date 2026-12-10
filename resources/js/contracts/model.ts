@@ -11,6 +11,7 @@ export type ContractStatus =
   | 'expiring'
   | 'expired'
   | 'terminated'
+  | 'no_documents'
   | 'superseded'
   | (string & {});
 
@@ -163,6 +164,7 @@ const STATUS_LABELS: Record<string, string> = {
   expiring: 'Expiring',
   expired: 'Expired',
   terminated: 'Terminated',
+  no_documents: 'No documents',
   superseded: 'Superseded',
 };
 

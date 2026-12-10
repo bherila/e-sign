@@ -30,10 +30,11 @@ Issues [#226](https://github.com/bherila/e-sign/issues/226) (the record),
   attached it (actor kind, id and label — the API shows the kind and label only).
 
 **Status** is derived from the terms and the date, never set by a person: `pending`,
-`active`, `expiring`, `expired` or `terminated` ([below](#how-status-is-derived)). There is no
-endpoint, form or command that sets it. `superseded` is reserved for a contract replaced by
-another and is not derived yet. The column is a string, so a later status needs no migration;
-a client should treat a status it does not recognise as informational.
+`active`, `expiring`, `expired` or `terminated` ([below](#how-status-is-derived)), or
+`no_documents` for a contract that holds no document at all ([below](#moving-a-document)).
+There is no endpoint, form or command that sets it. `superseded` is reserved for a contract
+replaced by another and is not derived yet. The column is a string, so a later status needs no
+migration; a client should treat a status it does not recognise as informational.
 
 **Flags** are a JSON object keyed by flag, each with the reason and when it was raised. A messy
 history is flagged rather than refused. Every change to the history or its terms raises and
@@ -92,7 +93,12 @@ unit-tested (`tests/Unit/Contracts/TermsFoldTest.php`).
 the dates that explain it. It is pure; `tests/Unit/Contracts/StatusCalculatorTest.php` pins
 every rule below.
 
-0. **No terms** — nothing set, or everything null: `active`, and nothing else is derived. A
+0. **No documents** — the contract holds no instrument (every one was moved out):
+   `no_documents`, and nothing else is derived. Terms belong to instruments, so it has none,
+   and it has not ended. This is decided by `ContractStatusRefresher`, before the calculator,
+   which only ever sees terms.
+
+   **No terms** — nothing set, or everything null: `active`, and nothing else is derived. A
    contract signed here starts like this until someone records its terms, so it never
    expires by accident.
 1. **Roll forward.** With `auto_renew`, a `renewal_term_months` and a `term_end`, a term that has
@@ -441,6 +447,28 @@ A PDF over 4.5 MB, and every document in a manifest, is uploaded first:
 PUT there (streamed through the application, at most 50 MB, nothing presigned), and the
 `document_id` is then usable by one import for 24 hours.
 
+An upload that was never used is removed, with its file, once it has been expired for
+`esign.contracts.unused_upload_grace_days` (`ESIGN_CONTRACTS_UNUSED_UPLOAD_GRACE_DAYS`, default
+7):
+
+```bash
+php artisan esign:contracts:prune-uploads --dry-run   # how many would go
+php artisan esign:contracts:prune-uploads             # remove them
+```
+
+It runs **daily at 04:40** (`contracts:prune-uploads` in `routes/console.php`, without
+overlapping) and logs and prints what it removed. A used upload is never touched: its bytes are
+the imported record's. Because the file sits under the same content-addressed key as an imported
+document of the same bytes, the file is deleted only when no imported record whose bytes are
+still kept, and no upload still waiting to be imported, names it; the row goes either way. Each
+upload is decided under its own row lock and deleted with a `WHERE` that repeats the test, so an
+import claiming it at that moment either wins (and the upload stays) or finds it gone; an import
+can no longer claim it anyway once it has expired. A new PUT of the same bytes can reuse the
+file just as it is being deleted, before its own row names it; once the row does, the PUT checks
+the file is still there and stores it again if it went, so a PUT that succeeded always has its
+bytes (if that fails, the PUT fails and the same URL can be retried). A file that cannot be
+deleted leaves its row for the next run. It is idempotent, and in a restore drill (`ESIGN_RESTORE_DRILL`) it does nothing.
+
 `POST /api/v1/contracts/import/manifests` imports up to 200 such documents at once, as JSON or
 CSV. Lines that share a reference become one contract, imported in executed-date and then
 effective-date order; each line reports its own outcome — `created`, `attached`,
@@ -582,8 +610,19 @@ A document filed under the wrong contract is moved, not deleted and re-imported:
   update and delete): who, when, why, and the sequence before and after. A move back is
   another move. It is audited on both sides (`contracts.instrument_moved_out`,
   `contracts.instrument_moved_in`).
-- A contract left with no documents is kept, with its history, and flagged `no_documents`. Its
-  status reads `active` until something is attached or moved back.
+- A contract left with no documents is kept, with its history, flagged `no_documents`, and its
+  status is `no_documents` too: nothing is on file, so nothing is in force, and no date is
+  derived (`ended_at` is null, so it is not counted as ended either). Attaching a document —
+  signed here, imported, a recorded notice — or moving one back derives the status from the terms
+  again. Both transitions are status changes, audited as `contracts.status_changed` and shown in
+  the history; no webhook is sent for them. The status is listed and filtered like the others
+  (`?status=no_documents`, a chip on the contracts page, `list_contracts` over MCP).
+- **Deploying it.** No migration: the column is a string. A contract emptied by a release
+  before this one is stored as `active`; the daily status refresh gives it `no_documents` on its
+  first run, and a move into or out of it does at once. **Rolling back** past this release needs
+  one step first, because earlier releases read the status as a closed set and fail on a value
+  they do not know: put those contracts back on the status those releases derive for them
+  (`UPDATE contracts SET status = 'active' WHERE status = 'no_documents'`).
 
 ## History
 
@@ -674,6 +713,4 @@ sending against a contract, recording a notice and moving a document are such wr
 
 ## Not yet done
 
-- Pruning upload-first uploads that were never used.
 - Covering imported documents in `esign:artifacts:verify`.
-- A status of its own for a contract left with no documents.

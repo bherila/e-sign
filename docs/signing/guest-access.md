@@ -109,7 +109,9 @@ row instead of a single indexed read.
   "resend the link" mean something: the address that received the earlier mail loses the
   ability to sign. Keeping both alive would make every resend widen the set of people who can
   execute the agreement. `InvitationIssuer::reissue()` is the same operation named for what a
-  sender is doing, so the audit trail can say which happened.
+  sender is doing, so the audit trail can say which happened. A sender's resend
+  (`InvitationResender`) also withdraws the recipient's spent links, which could otherwise still
+  ask for a code ([below](#carrying-on-in-another-browser-re-verifying-the-mailbox-from-a-spent-link)).
 - **One shot.** `POST …/start` consumes it, with a compare-and-swap on `consumed_at IS NULL`,
   so two simultaneous submissions produce one session and the loser is told the credential is
   spent.
@@ -282,12 +284,18 @@ What remains:
   code for a token that is not a spent link costs one indexed lookup fewer than checking one for a
   spent link. The difference is a single query, the check is rate limited per client, and it says
   only what pressing the button and reading the mailbox would; it is stated rather than hidden.
-- **A resend by the sender does not withdraw a spent link.** `InvitationIssuer::reissue()` revokes
-  live links only, so a spent link can still re-verify after a resend. That is the same mailbox and
-  the same person; re-verifying then mints a newer link, so the resent one stops working, which
-  the sender should know if a signer reports it. A contact correction does withdraw spent links
-  (`InvitationIssuer::revokeAllSpentFor()`), because the mailbox they went to is no longer the
-  recipient's.
+- **Only the newest invitation re-verifies after a resend or a correction.** Minting a link
+  revokes live links only, so on its own a resend would leave every spent link able to ask for a
+  code, and re-verifying through one mints a newer link that revokes the one just resent. A
+  sender resends because something about the earlier mail went wrong, so the earlier links should
+  stop leading anywhere: a resend (`InvitationResender`, behind the sender's button, the native API
+  and agent tool, and the Firma facade's `POST /signing-requests/{id}/resend`) withdraws the
+  recipient's spent links too (`InvitationIssuer::revokeAllSpentFor()`, `revoked_reason`
+  `invitation_resent`), in the same transaction that mints the new one. A contact correction does
+  the same with reason `contact_corrected`, because the mailbox they went to is no longer the
+  recipient's (a correction also ends their open sessions). A resend ends no session: the browser
+  holding one carries on, but the old mail link no longer leads back into it; the resent
+  invitation is the way in.
 - **An unsolicited code is possible.** Anybody holding a spent link can make the recipient's
   mailbox receive a code, up to the per-recipient ceiling. They cannot use it without that mailbox.
 

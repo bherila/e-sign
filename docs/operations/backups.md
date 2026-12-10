@@ -253,7 +253,7 @@ delete is reversible, so its bytes must have come back too.
 | `template_document` | the revision each `template_versions` and `template_version_documents` row names | the revision's digest; the snapshotted `template_version_documents.sha256` | — |
 | `envelope_document` | the revision each `envelopes` and `envelope_documents` row names, for every envelope, pending ones included | `envelopes.document_sha256`; `envelope_documents.sha256` | — |
 | `imported_contract` | `contract_imported_records` | `contract_imported_records.sha256` | `bytes_purged_at` set: retention removed the bytes |
-| `contract_import_upload` | `contract_import_uploads` whose bytes arrived | `contract_import_uploads.sha256` | consumed (the bytes are the imported record's, checked there); expired unused |
+| `contract_import_upload` | `contract_import_uploads` whose bytes arrived | `contract_import_uploads.sha256` | consumed (the bytes are the imported record's, checked there); expired unused (removed, row and file, by `esign:contracts:prune-uploads` after the grace period) |
 | `branding_logo` | `workspace_brandings.logo_storage_key`, on the documents disk | `workspace_brandings.logo_sha256` | — |
 | `published_artifact` | `artifacts`, read by the artifact verifier (seal included), soft-deleted and held envelopes included | `artifacts.sha256` | `envelopes.purge_decided_at` set (even if `deleted_at` was cleared since); unpublished |
 
@@ -323,6 +323,23 @@ files in the bundle. `EvidenceExporter::bundle()` produces all of that with a
 Date, the backup's timestamp, what the two checks reported, how long the restore took, and
 anything you had to do by hand. The last one is the valuable part: every manual step is a
 step that will be forgotten in an emergency, and the drill exists to turn it into a script.
+
+A drill of a deployed backup is also the evidence for the release gate CI cannot provide
+([`release-gates.md`](../security/release-gates.md), gate 14). Record it in a form that can be
+published:
+
+| Field | What to write |
+|---|---|
+| Backup | When it was taken, and an identifier that names it without revealing where it lives (a dump file's SHA-256 works) |
+| Application | The commit the drill ran, and the commit the backed-up instance was running |
+| Documents | Local disk or object store; for an object store, whether the copy was taken with the dump or on its own schedule |
+| `esign:restore:verify` | Exit code; the manifest comparison's result; objects checked and exempted, per class |
+| `esign:artifacts:verify` | Exit code; artifacts checked; any finding, with the envelope it names |
+| Failure checks | That removing or corrupting one retained artifact failed the drill, including one of a soft-deleted envelope with no purge decided |
+| Findings | Every mismatch between the database and the documents, and how it was resolved. An unexplained missing artifact is a failed drill, not an exemption. |
+| By hand | Every step that was not in this runbook |
+
+Leave out keys, credentials, hostnames, bucket names and anything from the restored documents.
 
 Then destroy the environment. It holds a full copy of production.
 

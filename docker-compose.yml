@@ -72,7 +72,9 @@ services:
     networks: [esign]
 
   mariadb:
-    image: mariadb:10.11
+    # Third-party images are pinned by digest beside their tag, as the Dockerfile's bases are
+    # (tests/Unit/Docker/BaseImagePinTest; refresh with scripts/refresh-base-image-digests.sh).
+    image: mariadb:10.11@sha256:aed943ea1f5904cc600bc1459fb25fe09b1a4cf76b6c1ef9a65af57a8b9f1738
     container_name: esign-mariadb
     restart: unless-stopped
     environment:
@@ -91,7 +93,7 @@ services:
     networks: [esign]
 
   mailpit:
-    image: axllent/mailpit
+    image: axllent/mailpit:v1.33.1@sha256:aef2aacc11f075ec0fb6874275ee4a421e688e11a96ebb296134d1735c7761ce
     container_name: esign-mailpit
     restart: unless-stopped
     ports: ["8026:8025", "127.0.0.1:1026:1025"]

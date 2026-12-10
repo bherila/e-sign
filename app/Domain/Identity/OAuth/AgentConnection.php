@@ -15,9 +15,13 @@ use Illuminate\Support\Str;
  * What the console knows about one OAuth connection: a person, the client they connected and the
  * workspace they chose on the consent screen, when it was made and when it was last used.
  *
- * Bookkeeping only. It authorizes nothing: whether the connection is live is decided by its
- * Passport tokens, and what it may do by the token's scopes and the person's role, every call
- * ({@see AgentConnections}, App\Http\Middleware\AuthenticateApiCaller).
+ * Mostly bookkeeping: whether the connection is live is decided by its Passport tokens, and what
+ * it may do by the token's scopes and the person's role, every call ({@see AgentConnections},
+ * App\Http\Middleware\AuthenticateApiCaller). The one thing it decides is `generation`, the
+ * barrier that makes an end durable: every credential records the generation it was issued
+ * under, and is issued, renewed and accepted only while that is still this row's. A disconnect,
+ * the person's removal from the workspace and their agent permissions turning connect off each
+ * advance it, and nothing lowers it, so the row is kept through all three.
  *
  * @property int $id
  * @property string $public_id
@@ -28,7 +32,8 @@ use Illuminate\Support\Str;
  * @property list<string>|null $scopes The latest token's scopes: activity bookkeeping, not what the connection may do.
  * @property CarbonImmutable $created_at
  * @property CarbonImmutable|null $last_used_at
- * @property CarbonImmutable|null $disconnected_at Set by a disconnect; cleared only by a fresh consent.
+ * @property CarbonImmutable|null $disconnected_at Set by a disconnect, a removal or connect turning off; cleared only by a fresh consent. Display only.
+ * @property int $generation How many times this connection has been ended; only ever advanced.
  * @property-read Workspace|null $workspace
  * @property-read User|null $user
  */
@@ -54,6 +59,7 @@ class AgentConnection extends Model
             'created_at' => 'immutable_datetime',
             'last_used_at' => 'immutable_datetime',
             'disconnected_at' => 'immutable_datetime',
+            'generation' => 'integer',
         ];
     }
 

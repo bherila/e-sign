@@ -33,7 +33,11 @@ use Symfony\Component\HttpFoundation\Response;
  * (`workspace`, a workspace public id). It must be one they are a member of and may connect
  * agents to; a person with exactly one workspace may leave it out. The choice goes into {@see OAuthWorkspaceBinding},
  * from which the authorization code records it — the only time a workspace is ever chosen for
- * an agent. Denying (`DELETE`) needs no workspace.
+ * an agent. It is a preliminary choice: once Passport has validated the approval against the
+ * session, App\Http\Controllers\OAuth\AgentApproveAuthorizationController checks it again for the
+ * validated request's own person and client, under the membership and connection locks, and
+ * captures the connection generation the grant is issued under. Denying (`DELETE`) needs no
+ * workspace.
  */
 final class PrepareAgentAuthorization
 {

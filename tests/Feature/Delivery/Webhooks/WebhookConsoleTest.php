@@ -228,6 +228,11 @@ class WebhookConsoleTest extends TestCase
 
     public function test_the_backlog_command_reports_overdue_work_and_disabled_endpoints(): void
     {
+        // The reported age is whole seconds against the clock at the time of the command, and
+        // the stored timestamp loses its fraction (MySQL rounds it, MariaDB truncates it): a
+        // running clock could report 539s or 541s.
+        $this->freezeSecond();
+
         $workspace = Workspace::factory()->create();
         $endpoint = WebhookEndpoint::factory()->for($workspace)->disabled()->create();
         $event = $this->recordedEvent($workspace);
