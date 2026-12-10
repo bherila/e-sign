@@ -1,6 +1,7 @@
 <?php
 
 use App\Domain\Contracts\Console\BackfillContractsCommand;
+use App\Domain\Contracts\Console\PruneUnusedUploadsCommand;
 use App\Domain\Contracts\Console\RefreshContractStatusCommand;
 use App\Domain\Delivery\Events\Console\ExpireCommand;
 use App\Domain\Delivery\Events\Console\RemindCommand;
@@ -103,7 +104,8 @@ Schedule::command('bherila-auth:prune-refresh-token-families')
 
 /*
  * Re-read every published artifact once a week and check it still matches its row
- * (issue #40; docs/operations/retention.md).
+ * (issue #40; docs/operations/retention.md), and every imported contract document whose bytes
+ * are kept against its record's digest (docs/contracts/README.md).
  *
  * Weekly rather than daily because the work is proportional to the whole corpus — every
  * artifact is streamed back and re-hashed, and the executed PDFs are re-validated on top —
@@ -198,6 +200,21 @@ Schedule::command(RefreshContractStatusCommand::class)
     ->timezone((string) config('esign.contracts.timezone', 'UTC'))
     ->withoutOverlapping()
     ->name('contracts:refresh-status');
+
+/*
+ * Upload-first contract import uploads that were never used (docs/contracts/README.md).
+ *
+ * An upload can be imported for 24 hours; one that never was is scratch that keeps a row and
+ * usually a stored file forever. Once it has been expired for
+ * `esign.contracts.unused_upload_grace_days` (default 7) the row goes, and the file with it unless
+ * an imported document or an upload still waiting to be imported names the same bytes. Each
+ * upload is decided under its own row lock with a conditional delete, so an import claiming it
+ * wins or loses cleanly. Idempotent; daily is plenty for scratch.
+ */
+Schedule::command(PruneUnusedUploadsCommand::class)
+    ->dailyAt('04:40')
+    ->withoutOverlapping()
+    ->name('contracts:prune-uploads');
 
 /*
  * Seal readiness, re-checked on the worker (issue #37). Only where the key is mounted into the

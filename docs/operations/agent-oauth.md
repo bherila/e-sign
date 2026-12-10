@@ -30,7 +30,9 @@ and the compatibility facade whether the OAuth server is on or off.
   role in that workspace allows (`App\Domain\Identity\OAuth\AgentScopeCeiling`), on every request.
   Changing the person's role applies to the next call. Removing them from the workspace revokes
   every token and refresh token of theirs bound to it (audited as `agent_tokens_revoked` on
-  `identity.member_removed`). Disabling the account refuses every call and every new consent.
+  `identity.member_removed`) and ends each connection for good ([Generations](#generations)):
+  rejoining later needs a fresh consent. Disabling the account refuses every call and every new
+  consent.
 - **One audience.** A token is issued for either the MCP endpoint (`<APP_URL>/api/v1/mcp`, the
   default for a client that does not say) or the REST API (`<APP_URL>/api/v1`) and is refused by
   the other.
@@ -39,8 +41,10 @@ and the compatibility facade whether the OAuth server is on or off.
   the scopes they carry after the role ceiling: every grant the client still holds, not only the
   latest one issued. The person, or an owner or administrator, can disconnect it there, which
   revokes its tokens for that workspace at once (`identity.agent_connection_disconnected`;
-  [workspace-settings.md](workspace-settings.md#connected-agents)). Download links already given
-  to the agent stay valid until they expire, up to 15 minutes.
+  [workspace-settings.md](workspace-settings.md#connected-agents)) and ends that connection's
+  generation, so nothing from before the disconnect is ever issued or accepted again, even after
+  the person connects again ([Generations](#generations)). Download links already given to the
+  agent are not OAuth credentials and stay valid until they expire, up to 15 minutes.
   A workspace's **MCP access** switch refuses every MCP caller of that workspace without revoking
   anything.
 - **Only while the person may connect agents.** Owners and administrators set, for each member,
@@ -52,7 +56,8 @@ and the compatibility facade whether the OAuth server is on or off.
   code, access token and refresh token the person's clients hold for that workspace in the same
   transaction, under the lock on the membership row that every token issue also takes (audited on
   `identity.member_agent_permissions_changed` as `agent_connections_disconnected` and
-  `access_tokens_revoked`). While send is off their agents cannot cancel or resend over MCP
+  `access_tokens_revoked`), and ends the generation of each of the person's connections there, so
+  turning connect back on revives nothing: the person consents again. While send is off their agents cannot cancel or resend over MCP
   or REST (`agent_send_disabled`), and asking to send records a send request for a person to
   approve in the app ([send requests](workspace-settings.md#send-requests)).
 - **Ended by the identity provider, under provider identity enforcement.** In SSO mode with
@@ -73,7 +78,82 @@ and the compatibility facade whether the OAuth server is on or off.
   of the same person and client are untouched. This is the auth package's refresh-token reuse
   detection (on in its agent preset); its records live in `oauth_refresh_token_families` and
   `oauth_refresh_token_family_members` and are pruned daily past their tokens' expiry
-  (`bherila-auth:prune-refresh-token-families`, `routes/console.php`).
+  (`bherila-auth:prune-refresh-token-families`, `routes/console.php`). A family is one chain of
+  rotations from one consent; a connection that is disconnected and connected again holds a new
+  family, and families are independent of the connection's generation, which is what a
+  disconnect, removal or permission change ends.
+
+### Generations
+
+Ending a connection is permanent for everything issued, or about to be issued, before the end
+(issue #279). Each connection (one person, one client, one workspace: `agent_connections`) has a
+`generation`, a counter that only ever goes up. It is advanced, under the connection row's lock
+and in the same transaction that revokes the connection's codes, access tokens and refresh
+tokens, by:
+
+- a **disconnect** on the Connected agents page (that one connection);
+- the person's **removal** from the workspace (every connection of theirs there; the rows are
+  kept as barriers and no longer listed, rather than deleted);
+- their agent permissions there turning **connect off** (every connection of theirs there,
+  including ones already disconnected, since a consent may be pending on one of those).
+
+The generation a grant belongs to is captured once, when the person approves the consent screen
+(`App\Http\Controllers\OAuth\AgentApproveAuthorizationController`, after Passport has validated
+the approval against the session, under the membership and connection locks; a first consent
+creates the connection row, and nothing else ever does). It is stored on the authorization code
+(`agent_connection_generation`), copied to every access and refresh token minted from it, and
+kept on the refresh token's own row, so it survives `passport:purge` removing the access token.
+A code, an access token and a refresh token are each stored only while their generation is still
+the connection's, under its lock; a refresh token is also refused if its new access token was
+revoked meanwhile. Every API call compares the access token's generation with the connection's
+(`AuthenticateApiCaller`, reason `connection_ended`). So a token request already in flight when a
+connection ended (a refresh token consumed, a code validated, a consent approved) issues nothing
+afterwards, even once the person has consented again, rejoined or been allowed to connect again:
+those start from the new generation. A credential with no generation, or of a connection with no
+row, is refused; nothing ever repairs one by reading today's generation. Another client of the
+same person, or the same client in another workspace, is a different connection and is
+untouched.
+
+`disconnected_at` is what the Connected agents page shows, set by each end and cleared by the next
+fresh consent; it is no longer what refuses.
+
+Locks, in the order every path takes them: the auth package's refresh-family lock (only while it
+stores a rotated token, before e-sign's code runs; no e-sign revocation path takes it), the
+person's membership row (shared while issuing, for update while their permissions change or they
+are removed), the connection rows (for update, in id order), then Passport's rows. All of them are
+on the application's default database connection: `passport.connection` must stay unset (or name
+the same connection), or issuance refuses.
+
+### Rolling out generations
+
+The migration `2026_12_21_000001_add_agent_connection_generations` only adds columns
+(`agent_connections.generation`, default 0, and a nullable `agent_connection_generation` on
+`oauth_auth_codes`, `oauth_access_tokens` and `oauth_refresh_tokens`), which the previous release
+neither reads nor writes. In the same step it stamps generation 0 on the credentials that can still
+be attributed to a live connection: unrevoked and unexpired, of a connection that exists and is not
+disconnected, and, for an access token (or a refresh token whose access token survives), made no
+earlier than the connection's latest consent. Nothing else is stamped, so it stays refused: a
+credential a disconnect or removal should already have ended, a refresh token whose connection
+record was deleted by a removal under the previous release, and a code from a first consent that
+has not been exchanged yet (the person approves again). It never changes a generation or an
+existing stamp. It runs once, as a migration; there is no command to run it again, so a credential
+the previous release issues after it ran stays unstamped and is refused, and that agent connects
+again.
+
+Readiness: the migration has run, and the new release is the only one serving
+`/oauth/*` and the API. The cPanel deploy already guarantees this (the old release is in
+maintenance and quiesced before `migrate --force`, and the new one is selected after it;
+[.github/workflows/README.md](../../.github/workflows/README.md#what-a-deploy-does)). With Docker,
+stop the old `esign` web containers before running `esign-migrate`, or turn the OAuth server off
+for the window ([Turning it off](#turning-it-off)) and back on once the new containers serve.
+Then connect a client and run `whoami`, and check that an agent connected before the deploy still
+calls and refreshes.
+
+Rollback: the columns stay (they are additive, and no release runs `migrate:rollback`). The
+previous release ignores generations, so it would again let a token request in flight outlast a
+disconnect; while it serves, keep the OAuth server off ([Turning it off](#turning-it-off)) and
+use service credentials. Credentials it issued carry no generation and are refused once this
+release is back, so those agents connect again.
 
 There is no client secret anywhere: every client registers itself at `POST /oauth/register` as a
 public client and proves possession with S256 PKCE. `compat:firma-v1` is not an OAuth scope.
@@ -96,14 +176,17 @@ in [native-v1.md](../api/native-v1.md#observability) and
 reference from then on, so lines from before and after a rotation do not join on them.
 `connection_id` and `request_id` are not keyed and are unaffected.
 
+`connection_id` names the connection (one per person, client and workspace, kept across
+refreshes, disconnects and fresh consents), not a refresh-token family: the auth package records
+families (one chain of rotations from one consent) in `oauth_refresh_token_families`, and a
+connection holds a new one after each fresh consent. A refusal of a token from an ended generation
+is logged with reason `connection_ended`.
+
 What the lines cannot say yet:
 
-- **Which refresh-token family a token belongs to.** `connection_id` is the closest stable id: one
-  per person, client and workspace, kept across refreshes, disconnects and fresh consents. A
-  family in the stricter sense (one chain of rotations from one consent) needs the auth package's
-  credential lineage (`bherila-auth.oauth_server.revocation.enabled`), which is off here and adds
-  tables of its own. Until it is on, a fresh consent after a disconnect is told apart by
-  `token_ref` and time, not by a family id.
+- **Which refresh-token family a token belongs to.** The family is recorded in the database, not
+  on the line; a fresh consent after a disconnect is told apart on the lines by `token_ref` and
+  time.
 - **A request id from a proxy in front of the application.** Every id is generated here; an
   inbound `X-Request-Id` is ignored, because a client can put anything in it. Honouring one from
   a trusted proxy only would need a trusted-proxy rule of its own.

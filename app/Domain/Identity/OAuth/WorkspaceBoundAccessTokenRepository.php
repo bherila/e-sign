@@ -11,13 +11,13 @@ use League\OAuth2\Server\Entities\AccessTokenEntityInterface;
 use League\OAuth2\Server\Entities\ScopeEntityInterface;
 
 /**
- * Access tokens that carry the workspace of the grant they were minted from
- * ({@see OAuthWorkspaceBinding}): the code's at exchange, the refresh token's at renewal.
- * App\Http\Middleware\AuthenticateApiCaller reads it from this row on every request.
+ * Access tokens that carry the workspace and connection generation of the grant they were
+ * minted from ({@see OAuthWorkspaceBinding}): the code's at exchange, the refresh token's at
+ * renewal. App\Http\Middleware\AuthenticateApiCaller reads both from this row on every request.
  *
  * Each one also keeps the console's record of the connection current, and is issued under that
- * connection's lock so a disconnect that lands while a token request is in flight sticks
- * ({@see AgentConnections::issueAccessToken()}).
+ * connection's lock, only while its generation is still the connection's, so an end that lands
+ * while a token request is in flight sticks ({@see AgentConnections::issueAccessToken()}).
  */
 class WorkspaceBoundAccessTokenRepository extends ResourceAccessTokenRepository
 {
@@ -26,34 +26,41 @@ class WorkspaceBoundAccessTokenRepository extends ResourceAccessTokenRepository
         ?string $resource,
         bool $hasResourceColumn,
     ): void {
-        $workspaceId = app(OAuthWorkspaceBinding::class)->workspaceIdOrFail();
+        $binding = app(OAuthWorkspaceBinding::class);
+        $workspaceId = $binding->workspaceIdOrFail();
         $userId = $accessTokenEntity->getUserIdentifier();
 
-        $persist = function () use ($accessTokenEntity, $resource, $hasResourceColumn, $workspaceId): void {
+        if ($userId === null || $userId === '') {
             parent::persistResourceAccessToken($accessTokenEntity, $resource, $hasResourceColumn);
 
             Passport::token()->newQuery()
                 ->whereKey($accessTokenEntity->getIdentifier())
                 ->update(['workspace_id' => $workspaceId]);
-        };
-
-        if ($userId === null || $userId === '') {
-            $persist();
 
             return;
         }
 
-        // Under the connection's lock, so a disconnect cannot interleave with this issue.
+        $clientId = (string) $accessTokenEntity->getClient()->getIdentifier();
+        $generation = $binding->generationFor($userId, $clientId);
+
+        // Under the connection's lock, so an end cannot interleave with this issue.
         app(AgentConnections::class)->issueAccessToken(
             $workspaceId,
             $userId,
-            (string) $accessTokenEntity->getClient()->getIdentifier(),
+            $clientId,
+            $generation,
             OAuthResourceIndicator::nameFor($resource),
             array_values(array_map(
                 static fn (ScopeEntityInterface $scope): string => $scope->getIdentifier(),
                 $accessTokenEntity->getScopes(),
             )),
-            $persist,
+            function () use ($accessTokenEntity, $resource, $hasResourceColumn, $workspaceId, $generation): void {
+                parent::persistResourceAccessToken($accessTokenEntity, $resource, $hasResourceColumn);
+
+                Passport::token()->newQuery()
+                    ->whereKey($accessTokenEntity->getIdentifier())
+                    ->update(['workspace_id' => $workspaceId, 'agent_connection_generation' => $generation]);
+            },
         );
     }
 }

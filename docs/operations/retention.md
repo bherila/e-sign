@@ -260,6 +260,7 @@ order:
 | `esign:contracts:hold place` / `release` | contract | writes the hold; names what it cannot preserve |
 | A term change, and the daily status refresh | contract, then instruments | moves `ended_at` |
 | `esign:contracts:purge-imported` | every contract naming the object | re-checks; deletes; marks `bytes_purged_at` |
+| `esign:contracts:prune-uploads`, one unused import upload | the upload | re-checks unused and expired; deletes the file only if no kept record or waiting upload names it; deletes the row with the same test |
 
 **Each check is made against the locked rows, and the writes that commit to destruction or
 to a hold re-state it.** The purge records
@@ -452,7 +453,10 @@ php artisan esign:artifacts:verify
 Streams every published artifact back through the storage adapter, recomputes its SHA-256,
 compares it to the row, and re-runs `ArtifactValidator` on the executed PDFs. Exit status is
 non-zero the moment anything does not match. `routes/console.php` runs it weekly (Sunday
-03:10) and each run is recorded in `artifact_verification_runs`.
+03:10) and each run is recorded in `artifact_verification_runs`. `esign:restore:verify` asks the
+same verifier for published artifacts only, because its inventory re-reads imported contract
+documents as a class of their own; that narrower run is reported but not recorded, so the
+`artifact_integrity` probe never reads it as a verdict on documents it did not read.
 
 The digest is always recomputed and never taken from an ETag: an ETag is a transfer checksum
 whose algorithm depends on how the object was uploaded, which `docs/HANDOFF.md` section 12
@@ -486,6 +490,13 @@ on an envelope whose bytes a purge removed before purge decisions were recorded 
 inferred away. Confirm it against the `retention.artifact_blobs.purged` audit event for that
 envelope and resolve it as a reviewed change, as described in
 [`backups.md`](backups.md#missing-artifacts-of-a-soft-deleted-envelope).
+
+It also re-reads every imported contract document (and recorded notice letter) whose bytes are
+still kept, and checks it hashes to the SHA-256 on its record. Those are counted in the same
+totals and fail the run the same way; a finding names the imported record and its contract
+instead of an artifact and an envelope. A record whose bytes `esign:contracts:purge-imported`
+removed is skipped, and so are all of them on a `--key-id` run, since none carries a seal. See
+[`docs/contracts/README.md`](../contracts/README.md#integrity-of-imported-documents).
 
 An in-process validator is a self-check, not an independent one — it shares a library with
 the sealer. What it adds over the read-back check at publication time is elapsed time:

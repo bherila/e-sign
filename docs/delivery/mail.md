@@ -330,8 +330,11 @@ by email: nobody is mailed about a bounce.
 **Resend invitation** (`POST /workspaces/{workspace}/agreements/{envelope}/recipients/{recipient}/resend-invitation`,
 `App\Domain\Delivery\Events\InvitationResender`) is offered for a recipient being waited on
 (`active`, already invited, not a copy recipient) while the agreement is out for signature. It
-mints a fresh signing link, which revokes the previous one, writes a new `invitation` message
-(the bounced one keeps its state), and audits `delivery.invitation.resent` against the sender.
+mints a fresh signing link, which revokes the previous one, withdraws every link of theirs that
+was already spent (so none can still ask for a code to re-verify the mailbox,
+[guest-access.md](../signing/guest-access.md#carrying-on-in-another-browser-re-verifying-the-mailbox-from-a-spent-link)),
+writes a new `invitation` message (the bounced one keeps its state), and audits
+`delivery.invitation.resent` against the sender.
 The signing state does not move. It is refused with `409` (`not_open`, `not_waiting`) or `429`
 (`too_soon`, within `ESIGN_SIGNING_RESEND_COOLDOWN_MINUTES`, default 10, of the last invitation
 or reminder to that recipient). Resending a hard bounce to the same address will bounce again;

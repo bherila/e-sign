@@ -12,7 +12,7 @@ use App\Domain\Contracts\Terms\StatusCalculator;
  *
  * Status is derived, never set: there is no endpoint, button, or command that writes one. It
  * is computed from the contract's effective terms, its instruments, and today's date by
- * {@see StatusCalculator}, and written only by
+ * {@see StatusCalculator} (or is `no_documents` when it holds no instrument), and written only by
  * {@see ContractStatusRefresher} — right after a term changes and
  * once a day for every contract (docs/contracts/README.md).
  *
@@ -41,6 +41,13 @@ enum ContractStatus: string
     case Terminated = 'terminated';
 
     /**
+     * Holds no document: every one it held was moved to another contract. The contract and its
+     * history are kept (and flagged `no_documents`); it has no terms, so nothing about it is in
+     * force or ending. Attaching or moving a document back derives its status from the terms again.
+     */
+    case NoDocuments = 'no_documents';
+
+    /**
      * Replaced by another contract. Reserved: nothing derives it yet, because no instrument kind
      * says "this contract replaces that one". Kept so the vocabulary does not change when one
      * does.
@@ -55,6 +62,7 @@ enum ContractStatus: string
             self::Expiring => 'Expiring',
             self::Expired => 'Expired',
             self::Terminated => 'Terminated',
+            self::NoDocuments => 'No documents',
             self::Superseded => 'Superseded',
         };
     }

@@ -125,7 +125,8 @@ final class VerifyRestoreCommand extends Command
             }
         }
 
-        $run = $verifier->verify();
+        // Imported contract documents are already re-read by the inventory, as their own class.
+        $run = $verifier->verify(storedDocuments: false);
 
         // The published-artifact class is read by the artifact verifier rather than the inventory
         // verifier, so its line is written here, in the same shape, exemptions included.

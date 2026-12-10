@@ -407,8 +407,8 @@ final class McpToolCatalog
                         'uniqueItems' => true,
                         'description' => 'Only contracts with one of these statuses. `pending` has not taken effect yet; '
                             .'`active` is in force; `expiring` is in force and ends or reaches its notice deadline soon; '
-                            .'`expired` reached its end; `terminated` was ended by notice. `superseded` is reserved and '
-                            .'matches nothing yet.',
+                            .'`expired` reached its end; `terminated` was ended by notice; `no_documents` holds no document, '
+                            .'every one having been moved to another contract. `superseded` is reserved and matches nothing yet.',
                     ],
                     'reference' => [
                         'type' => 'string',

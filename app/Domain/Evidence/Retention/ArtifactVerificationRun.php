@@ -136,10 +136,23 @@ class ArtifactVerificationRun extends Model
      * One finding as a console line: what failed, where, and the envelope's state when it
      * changes what the operator should conclude (soft-deleted with no purge decided, held).
      *
+     * A document kept outside `artifacts` (an imported contract document) names the contract it
+     * belongs to instead of an envelope.
+     *
      * @param  array<string, mixed>  $finding
      */
     public static function describeFinding(array $finding): string
     {
+        if (isset($finding['document'])) {
+            return sprintf(
+                '%s document %s of contract %s: %s',
+                (string) ($finding['kind'] ?? 'unknown'),
+                (string) $finding['document'],
+                (string) ($finding['contract'] ?? 'unknown'),
+                (string) ($finding['detail'] ?? (string) ($finding['problem'] ?? 'unspecified')),
+            );
+        }
+
         $state = $finding['envelope_state'] ?? null;
 
         return sprintf(
