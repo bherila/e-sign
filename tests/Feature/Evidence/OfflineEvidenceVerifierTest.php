@@ -17,6 +17,7 @@ use App\Domain\Evidence\Sealing\SealCertificate;
 use App\Domain\Signing\Envelopes\AttestationDigest;
 use App\Domain\Signing\Models\Envelope;
 use App\Domain\Signing\Models\RecipientAttestation;
+use Com\Tecnick\Pdf\Sign\Cms\Asn1;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
@@ -243,6 +244,47 @@ class OfflineEvidenceVerifierTest extends TestCase
         $report = $this->verify($directory);
         $this->assertSame('PASS', $report['by_check']['seal-binding']['status'], $report['output']);
         $this->assertContains('timestamps.sealing, timestamps.publication, timestamps.publication_note', array_column($evidence['seal_binding']['not_bound'], 'path'));
+    }
+
+    public function test_the_seal_binding_reads_a_zero_padded_cms_and_fails_a_truncated_or_garbage_one(): void
+    {
+        $scenario = FinalizationScenario::signed();
+        $scenario->finalizer()->finalize($scenario->envelope);
+        $zipPath = $this->bundle($scenario->envelope->refresh());
+
+        $directory = $this->extract($zipPath);
+        $pdf = (string) file_get_contents($directory.'/executed-agreement.pdf');
+        [, $b, $c] = SealingFixtures::byteRange($pdf);
+        $hex = substr($pdf, $b + 1, $c - $b - 2);
+
+        // The CMS as the PDF holds it: shorter than its reserved /Contents, the rest zero padding.
+        $offset = 0;
+        $cms = (new Asn1)->readTlv((string) hex2bin($hex), $offset)['raw'];
+        $cmsHex = bin2hex($cms);
+        $this->assertGreaterThan(strlen($cmsHex), strlen($hex));
+        $this->assertSame(str_repeat('0', strlen($hex) - strlen($cmsHex)), substr($hex, strlen($cmsHex)));
+
+        $report = $this->verify($directory);
+        $this->assertSame('PASS', $report['by_check']['seal-binding']['status'], $report['output']);
+
+        // The same space holding half of the CMS, then zeros; and holding no CMS at all. Each keeps
+        // the file's length and /ByteRange, and is re-listed in the manifest.
+        foreach ([
+            'truncated' => substr($cmsHex, 0, intdiv(strlen($cmsHex), 2)),
+            'garbage' => str_repeat('5a', intdiv(strlen($cmsHex), 2)),
+        ] as $case => $replacement) {
+            $directory = $this->extract($zipPath);
+            $altered = substr_replace($pdf, str_pad($replacement, strlen($hex), '0'), $b + 1, strlen($hex));
+            $this->assertSame(strlen($pdf), strlen($altered));
+            $this->rewrite($directory, 'executed-agreement.pdf', $altered);
+
+            $report = $this->verify($directory);
+            $result = $report['by_check']['seal-binding'];
+
+            $this->assertSame(2, $report['exit'], $case.': '.$report['output']);
+            $this->assertSame('FAIL', $result['status'], $case.': '.$report['output']);
+            $this->assertStringContainsString('does not verify over its /ByteRange', $result['detail'], $case);
+        }
     }
 
     public function test_an_export_from_before_the_seal_binding_reports_not_present_and_still_passes(): void

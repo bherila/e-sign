@@ -1057,7 +1057,8 @@ function verifySealBinding(string $check, string $member, string $pdf, string $e
         return result(NOT_RECOMPUTABLE, $check, 'checking the PDF signature over its byte range needs the PHP openssl extension');
     }
 
-    $cms = cmsFromContents(substr($pdf, $b + 1, $c - $b - 2));
+    // The /Contents hole, angle brackets excluded, handed to OpenSSL as it stands.
+    $cms = signatureContents(substr($pdf, $b + 1, $c - $b - 2));
     $signer = $cms === null ? null : cmsSignerFingerprint(substr($pdf, $a, $b).substr($pdf, $c, $d), $cms);
 
     if ($signer === null) {
@@ -1170,12 +1171,13 @@ function signatureByteRange(string $pdf): ?array
 }
 
 /**
- * The DER CMS in a signature's /Contents hex string, without the zero padding reserved after it.
+ * The bytes of a signature's /Contents hex string, zero padding and all.
  *
- * The length comes from the outer element's own DER header; trimming trailing zeros instead
- * would eat a signature whose last byte happens to be zero.
+ * Only the hex is decoded here. Where the CMS ends inside the reserved space is OpenSSL's to
+ * decide: its DER reader takes one object and leaves the padding after it alone, so no ASN.1
+ * framing is read in this script.
  */
-function cmsFromContents(string $hex): ?string
+function signatureContents(string $hex): ?string
 {
     $hex = trim($hex);
 
@@ -1183,31 +1185,7 @@ function cmsFromContents(string $hex): ?string
         return null;
     }
 
-    $bytes = (string) hex2bin($hex);
+    $bytes = hex2bin($hex);
 
-    if (strlen($bytes) < 2 || ord($bytes[0]) !== 0x30) {
-        return null;
-    }
-
-    $length = ord($bytes[1]);
-    $header = 2;
-
-    if ($length & 0x80) {
-        $octets = $length & 0x7F;
-
-        // Zero octets is BER's indefinite length, which DER does not allow.
-        if ($octets < 1 || $octets > 4 || strlen($bytes) < 2 + $octets) {
-            return null;
-        }
-
-        $length = 0;
-
-        for ($i = 0; $i < $octets; $i++) {
-            $length = ($length << 8) | ord($bytes[2 + $i]);
-        }
-
-        $header += $octets;
-    }
-
-    return $header + $length <= strlen($bytes) ? substr($bytes, 0, $header + $length) : null;
+    return is_string($bytes) ? $bytes : null;
 }
