@@ -78,9 +78,10 @@ Schedule::command('bherila-auth:prune-delegated-nonces')
     ->name('delegated-access:prune');
 
 /*
- * The agent authorization server's bookkeeping (issue #242): expired and revoked OAuth codes and
- * tokens a week past their end, and self-registered clients nobody has used within the auth
- * package's retention window, with their tokens. Both succeed with the server switched off.
+ * The agent authorization server's bookkeeping (issue #242): revoked OAuth codes and tokens at
+ * the next run, expired ones a week past their expiry, and self-registered clients nobody has
+ * used within the auth package's retention window, with their tokens. Both succeed with the
+ * server switched off.
  */
 Schedule::command('passport:purge')
     ->daily()

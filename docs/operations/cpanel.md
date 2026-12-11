@@ -88,6 +88,9 @@ sha256sum -c bwh-esign-<version>.tar.gz.sha256
    php artisan passport:keys
    # the key pair turns the agent OAuth server on; there is no other switch
    ```
+
+   Upgrading to the release that adds agent connection generations (#279), or rolling back past
+   it, has its own order and checks: [oauth-activation.md](oauth-activation.md).
 6. **Bootstrap the first owner.** There is no default administrator and the first person to
    sign in is never promoted automatically — see
    [`docs/operations/bootstrap.md`](bootstrap.md) for the full SSO/standalone walkthrough:

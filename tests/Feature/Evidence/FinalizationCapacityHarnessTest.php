@@ -33,6 +33,13 @@ class FinalizationCapacityHarnessTest extends TestCase
 {
     use RefreshDatabase;
 
+    /**
+     * How far a job's duration, as the runner measures it from outside the worker, can fall short
+     * of its real duration: the runner samples the phase file every 100 ms, and its loop can lag
+     * on a loaded machine.
+     */
+    private const RUNNER_SAMPLING_TOLERANCE_SECONDS = 0.3;
+
     public function test_the_generator_is_deterministic_and_lands_just_under_its_target(): void
     {
         $preflight = new TcPdfPreflight;
@@ -201,11 +208,15 @@ class FinalizationCapacityHarnessTest extends TestCase
             $this->assertCount(3, $run['repeat']);
             $this->assertSame(2, $run['limits']['job_timeout_seconds']);
 
-            // The batch is still measured as a whole, and each job on its own.
+            // The batch is still measured as a whole, and each job on its own. The runner times a
+            // job from outside, by reading the phase file every 100 ms, so a job's start and end
+            // are each seen up to one sampling interval late (more on a busy runner): a job can
+            // measure a little under its 1.2-second pause. Allow for that, and still tell one job
+            // (about 1.2 s) from the batch (over 3.6 s) and from the 2-second timeout.
             $this->assertGreaterThan(3.0, $run['phases']['finalize']['seconds']);
             $this->assertCount(3, $run['jobs']);
             foreach ($run['jobs'] as $job) {
-                $this->assertGreaterThanOrEqual(1.2, $job['seconds']);
+                $this->assertGreaterThanOrEqual(1.2 - self::RUNNER_SAMPLING_TOLERANCE_SECONDS, $job['seconds']);
                 $this->assertLessThan(2.0, $job['seconds']);
             }
         } finally {
