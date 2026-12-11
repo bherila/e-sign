@@ -229,7 +229,9 @@ step and of selection: they are the pause window.
 
 - **The first deploy that finds no keys generates them** into the shared `storage/` and turns
   the OAuth server on, unless `storage/oauth-keys.off` exists (`verify-candidate.sh`). To bring
-  the release up with OAuth off and turn it on later, create the marker before the deploy. Then
+  the release up with OAuth off and turn it on later, create the marker before the deploy and
+  leave `PASSPORT_*_KEY` out of the server-owned `.env`: keys there turn the server on whatever
+  the marker says. Then
   follow [agent-oauth.md](agent-oauth.md#turning-it-on).
 - **If the deploy stops after migrating and the previous release comes back up**, that release
   ignores generations. Treat it as a rollback: turn OAuth off ([step 4](#4-rollback)) until a
@@ -378,11 +380,18 @@ one serving:
   store). Then set `ESIGN_IMAGE` back and `up -d esign esign-worker esign-scheduler`
   ([deploy-docker.md](deploy-docker.md#rollback)). The containers start without the keys, so
   the old release never serves OAuth.
-- **cPanel.** Move `storage/oauth-private.key` and `storage/oauth-public.key` out of the shared
-  `storage/` (keep a copy), and create an empty `storage/oauth-keys.off`. Without the marker the
-  next deploy would find no keys, generate a new pair and turn the server back on. Then rebuild
-  the configuration cache of the release that serves (`php artisan config:cache`; a deploy does
-  this itself). The marker is honoured by every release since the server became switched by
+- **cPanel.** Take both places the keys can come from away, because the server is on when
+  either holds a pair (`config/bherila-auth.php`):
+  - Move `storage/oauth-private.key` and `storage/oauth-public.key` out of the shared `storage/`
+    (keep a copy).
+  - If the server-owned `.env` sets `PASSPORT_PRIVATE_KEY` and `PASSPORT_PUBLIC_KEY`, remove both
+    lines from it (keep them in the secret store), and from the `.env` of the release that will
+    serve. The marker below does not switch the server off; it only stops a deploy from making
+    a new pair.
+
+  Then create an empty `storage/oauth-keys.off`. Without the marker the next deploy would find
+  no keys, generate a new pair and turn the server back on. Then rebuild the configuration cache
+  of the release that serves (`php artisan config:cache`; a deploy does this itself). The marker is honoured by every release since the server became switched by
   its keys (#251). A release older than that has its own switch, which is off unless set; leave
   it off.
 
@@ -405,7 +414,7 @@ revoke credentials without advancing a generation. With nothing issuable, no req
 them, and the revoked or purged rows stay refused after the return.
 
 **Coming back.** Deploy a release with generations as in [step 2](#2-activation). Put the keys
-back (and delete `storage/oauth-keys.off`) only once it is the only release serving, then run
+back, as files or as `.env` lines (and delete `storage/oauth-keys.off`), only once it is the only release serving, then run
 [step 3](#3-read-only-checks-after-activation). The migration does not run again. Credentials
 stamped before the rollback work again if they have not expired (15 minutes for an access
 token, 30 days for a refresh token).
