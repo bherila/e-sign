@@ -218,14 +218,34 @@ does, which decides the order:
 So: pause the old release's web role (or the OAuth server) before the migration, and let only the
 new release serve afterwards.
 
+**Pausing must also end the requests already running.** Maintenance mode refuses new requests;
+it does not stop one the old release is already serving. Such a request, a token request say,
+can finish after the migration and leave a credential the migration stamped behind a disconnect
+that did not advance the generation. Stopping or recreating a container ends its requests.
+Maintenance mode does not, so on a host that keeps serving through PHP-FPM, wait out the
+longest a web request may run before migrating: the web PHP `max_execution_time`, or the pool's
+`request_terminate_timeout` if that is shorter. `quiesce.sh` waits only for Artisan processes.
+
 ### cPanel (the GitHub deploy)
 
-The deploy already orders this ([.github/workflows/README.md](../../.github/workflows/README.md#what-a-deploy-does)).
+The deploy orders most of this ([.github/workflows/README.md](../../.github/workflows/README.md#what-a-deploy-does)).
 It removes the cron gate marker, puts the old release in maintenance (every route answers `503`;
 no route is excepted), and waits for its Artisan processes to exit (`quiesce.sh`). Only then does
-it run `migrate --force`, `verify-candidate.sh`, and select the new release. Nothing has to be
-done by hand beyond the preflight. Note the deploy run's id and the UTC times of its migrate
-step and of selection: they are the pause window.
+it run `migrate --force`, `verify-candidate.sh`, and select the new release. It does not wait for
+web requests the old release is already serving, so for this deploy turn the OAuth server off
+first:
+
+1. Turn it off as in [step 4](#4-rollback) (cPanel): key files and any `PASSPORT_*_KEY` lines
+   in `.env` out, `storage/oauth-keys.off` in, `php artisan config:cache` in the serving release.
+2. Check that `/.well-known/oauth-authorization-server` answers `404`, then wait out the longest
+   a web request may run (above). After that no old-release request can issue a credential.
+3. Run the deploy.
+4. Once the new release is the one selected, put the keys back, delete the marker and rebuild
+   the configuration cache ([agent-oauth.md](agent-oauth.md#turning-it-on)).
+
+With OAuth off, the old release's console keeps working; its ends revoke without advancing a
+generation, but nothing can be issued to outlast them. Note the deploy run's id and the UTC
+times of its migrate step and of selection: they are the pause window.
 
 - **The first deploy that finds no keys generates them** into the shared `storage/` and turns
   the OAuth server on, unless `storage/oauth-keys.off` exists (`verify-candidate.sh`). To bring
@@ -237,8 +257,9 @@ step and of selection: they are the pause window.
   ignores generations. Treat it as a rollback: turn OAuth off ([step 4](#4-rollback)) until a
   release with generations is selected.
 - **A manual release-bundle install** has no deploy to do this. Run `php artisan down` in the
-  release that is serving, migrate with the new one ([cpanel.md](cpanel.md#install), step 4),
-  and bring up only the new one (`php artisan up`).
+  release that is serving, wait out the longest a web request may run (above), migrate with the
+  new one ([cpanel.md](cpanel.md#install), step 4), and bring up only the new one
+  (`php artisan up`).
 
 ### Docker
 
@@ -247,6 +268,9 @@ containers keep serving. For this release, pause first, one of two ways.
 
 Both start after the release's pull step ([deploy-docker.md](deploy-docker.md#release-steps),
 steps 1 and 2).
+
+Stopping or recreating the `esign` container ends the requests it was serving, so neither way
+needs a further wait.
 
 **A. Stop the old web role** (agents and people both wait for the migration):
 
