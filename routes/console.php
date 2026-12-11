@@ -136,7 +136,9 @@ Schedule::command('esign:artifacts:verify')
  * artifact is missing. The command itself only acts on envelopes that have been waiting
  * longer than `esign.finalization.resume_after_minutes` (default 10), so a tick never
  * interrupts a worker that is simply still sealing, and `finalization_failed` is left alone
- * for the operator's explicit retry.
+ * for the operator's explicit retry. An envelope whose last
+ * `esign.finalization.max_abandoned_attempts` attempts all died without a result (issue #299)
+ * is moved to `finalization_failed` instead of being queued into the same death again.
  *
  * `withoutOverlapping()` for the same reason as the passes above: a slow tick on the cPanel
  * profile must not stack a second sweep queueing the same envelopes again. Re-dispatching is

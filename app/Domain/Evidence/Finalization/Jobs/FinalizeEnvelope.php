@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Evidence\Finalization\Jobs;
 
+use App\Domain\Evidence\Finalization\AbandonedAttempts;
 use App\Domain\Evidence\Finalization\EnvelopeFinalizer;
 use App\Domain\Signing\Models\Envelope;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -29,7 +30,10 @@ use Illuminate\Foundation\Queue\Queueable;
  *
  * Recovery from a *crash* is different from recovery from a failure and is handled inside
  * {@see EnvelopeFinalizer}: a worker killed between the upload and the publication leaves a
- * run in `uploaded`, and the next attempt republishes those exact bytes.
+ * run in `uploaded`, and the next attempt republishes those exact bytes. A crash that keeps
+ * happening — a worker that runs out of memory on this envelope every time — is not retried
+ * forever: once `esign.finalization.max_abandoned_attempts` attempts in a row have ended without
+ * a result, the resume sweep fails the envelope visibly ({@see AbandonedAttempts}).
  *
  * ## Idempotence
  *
@@ -60,8 +64,14 @@ final class FinalizeEnvelope implements ShouldQueue
      * at its timeout leaves the envelope `finalizing`, and the resume sweep would dispatch it into
      * the same timeout every ten minutes. `esign.queue.lease_ttl` (900 s) outlasts
      * `esign.queue.max_time` plus this, as the bounded worker requires.
+     *
+     * {@see AbandonedAttempts} also reads it: an attempt older than this with no result cannot
+     * still be running anywhere the timeout is enforced.
      */
-    public int $timeout = 600;
+    public const TIMEOUT_SECONDS = 600;
+
+    /** See {@see TIMEOUT_SECONDS}. */
+    public int $timeout = self::TIMEOUT_SECONDS;
 
     public function __construct(public readonly string $envelopePublicId) {}
 
