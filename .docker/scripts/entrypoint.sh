@@ -51,7 +51,13 @@ case "$ROLE" in
         if [ "${ESIGN_SEAL_READINESS:-local}" = "attested" ]; then
             php artisan esign:seal:attest || echo "esign:seal:attest could not record seal readiness" >&2
         fi
-        exec php artisan queue:work --queue="$queues" --tries=3 --timeout=600 --sleep=3 --max-time=3600 "$@"
+        # The worker alone gets 1280M (issue #297): finalization seals the whole document set in
+        # this process, and an image-heavy set at the 100 MiB admission ceiling peaks at about
+        # 840 MiB of PHP memory (docs/operations/capacity.md). The web and scheduler roles keep
+        # the image's 512M (.docker/php/php.ini). A ceiling, not a reservation: the worker only
+        # uses it while it seals a large set. `-d` wins over every ini file, so this is the one
+        # place the worker's limit is set; ESIGN_WORKER_MEMORY_LIMIT changes it.
+        exec php -d memory_limit="${ESIGN_WORKER_MEMORY_LIMIT:-1280M}" artisan queue:work --queue="$queues" --tries=3 --timeout=600 --sleep=3 --max-time=3600 "$@"
         ;;
     scheduler)
         exec sh -c 'while true; do php artisan schedule:run --no-interaction; sleep 60; done'

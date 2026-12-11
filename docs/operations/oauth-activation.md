@@ -18,7 +18,7 @@ earlier plan assumed, the step says what the code does.
 | Migrations | `2026_12_20_000001_create_oauth_refresh_token_families` (#277), `2026_12_21_000001_add_agent_connection_generations` (#279) |
 | First release with generations | commit `2d349cb0c69373d0caf6b063699c6a1ad12cce00` (#289) |
 | What enforces generations | The code of that release, from the moment it serves. There is no flag, and no command to run |
-| What turns the OAuth server on | Both signing keys configured: `PASSPORT_PRIVATE_KEY` and `PASSPORT_PUBLIC_KEY`, or `storage/oauth-private.key` and `storage/oauth-public.key` (`bherila-auth.oauth_server.enabled`, `config/bherila-auth.php`). Without them every OAuth route answers `404` |
+| What turns the OAuth server on | Both signing keys configured: `PASSPORT_PRIVATE_KEY` and `PASSPORT_PUBLIC_KEY`, or `storage/oauth-private.key` and `storage/oauth-public.key` (`bherila-auth.oauth_server.enabled`, `config/bherila-auth.php`). Without them every OAuth route answers `404`. On Docker the two variables are in `/etc/esign/oauth.env`, which the web role alone reads |
 | Key readiness check | The `oauth_signing_keys` probe, in `/health/ready` and `php artisan esign:doctor` (`OAuthSigningKeysProbe`) |
 | Daily jobs | `passport:purge` and `bherila-auth:prune-refresh-token-families` (`routes/console.php`) |
 | Tests | `DurableAgentRevocationTest`, `AgentOAuthDisabledTest`, the rest of `tests/Feature/Integration/OAuth` |
@@ -133,8 +133,8 @@ a path instead of a PEM, so check that it does not point at the seal material. C
 public halves and record only whether they differ:
 
 ```sh
-# Docker host: the OAuth public key from the env file, the seal key from its certificate.
-grep '^PASSPORT_PUBLIC_KEY=' /etc/esign/esign.env | cut -d= -f2- | tr -d '"' | sed 's/\\n/\n/g' \
+# Docker host: the OAuth public key from its env file, the seal key from its certificate.
+grep '^PASSPORT_PUBLIC_KEY=' /etc/esign/oauth.env | cut -d= -f2- | tr -d '"' | sed 's/\\n/\n/g' \
   | openssl pkey -pubin -outform DER | sha256sum
 openssl x509 -in /etc/esign/keys/seal.crt -noout -pubkey | openssl pkey -pubin -outform DER | sha256sum
 
@@ -145,26 +145,35 @@ openssl x509 -in <seal certificate> -noout -pubkey | openssl pkey -pubin -outfor
 
 If `PASSPORT_PUBLIC_KEY` holds a path, read that file instead. Only public halves are read here.
 
-**Role isolation (Docker).** The seal private key must still reach `esign-worker` alone, while the
-web role still has what issuing needs. The same checks as the `image` CI job, against the
-deployment's own Compose file:
+**Role isolation (Docker).** Each key reaches only the role that uses it: the seal private key
+`esign-worker` alone, the OAuth pair `esign` (web) alone
+([deploy-docker.md](deploy-docker.md#oauth-signing-pair-web-role-only)). The same checks as the
+`image` CI job, against the deployment's own Compose file, then inside the running containers:
 
 ```sh
 docker compose -f docker-compose.prod.example.yml --profile release config --format json \
   | jq -e '[.services | to_entries[] | select(any(.value.volumes[]?; .source == "/etc/esign/keys")) | .key] == ["esign-worker"]'
+docker compose -f docker-compose.prod.example.yml --profile release config --format json \
+  | jq -e '[.services | to_entries[] | select((.value.environment // {}) | has("PASSPORT_PRIVATE_KEY") or has("PASSPORT_PUBLIC_KEY")) | .key] == ["esign"]'
+! grep -q '^PASSPORT_' /etc/esign/esign.env && echo "shared env file: no OAuth pair"
 docker compose -f docker-compose.prod.example.yml exec -T esign sh -c 'test ! -e /keys' && echo "web: no /keys"
 docker compose -f docker-compose.prod.example.yml exec -T esign-scheduler sh -c 'test ! -e /keys' && echo "scheduler: no /keys"
 docker compose -f docker-compose.prod.example.yml exec -T esign-worker sh -c 'test -r /keys/seal.key' && echo "worker: seal key readable"
+docker compose -f docker-compose.prod.example.yml exec -T esign-worker sh -c 'test -z "${PASSPORT_PRIVATE_KEY:-}${PASSPORT_PUBLIC_KEY:-}"' && echo "worker: no OAuth pair"
+docker compose -f docker-compose.prod.example.yml exec -T esign-scheduler sh -c 'test -z "${PASSPORT_PRIVATE_KEY:-}${PASSPORT_PUBLIC_KEY:-}"' && echo "scheduler: no OAuth pair"
 ```
 
-Pipe `config` straight into `jq` and do not save it: Compose inlines the env file, keys
-included, into its output.
+Pipe `config` straight into `jq` and do not save it: Compose inlines the env files, keys
+included, into its output. The `exec` checks test whether a variable is set and print nothing of
+it. If the worker or the scheduler still holds the pair, the deployment predates the split: move
+it as [deploy-docker.md](deploy-docker.md#oauth-signing-pair-web-role-only) says before
+activating.
 
-Issuing needs only the OAuth pair, and the web role has it from the shared env file. Its
+Issuing needs only the OAuth pair, and the web role has it from `/etc/esign/oauth.env`. Its
 `/health/ready` shows `oauth_signing_keys` as `ok`, and `signing_material` as the worker's
 attestation (`ESIGN_SEAL_READINESS=attested`, [deploy-docker.md](deploy-docker.md#seal-readiness)).
-The OAuth pair is in the env file every role reads, so the worker, scheduler and migrate
-containers hold it too; only the seal key is isolated by role.
+Nothing in this runbook needs the pair outside the web role: the migration, the daily jobs and the
+queue run without it.
 
 **cPanel.** The profile cannot isolate keys by role: the web process and the cron worker are the
 same OS user ([cpanel.md](cpanel.md#key-isolation-on-shared-hosting)). Check what it can show:
@@ -291,15 +300,18 @@ docker compose -f docker-compose.prod.example.yml up -d esign esign-worker esign
 **B. Turn the OAuth server off for the window** (the console and service credentials keep
 working):
 
-1. Move the `PASSPORT_PRIVATE_KEY` and `PASSPORT_PUBLIC_KEY` lines out of `/etc/esign/esign.env`
-   (the secret store keeps them). Recreate the web role on the **old** digest:
+1. Move `/etc/esign/oauth.env` out of `/etc/esign` (the secret store keeps it). Recreate the web
+   role on the **old** digest:
    `docker compose -f docker-compose.prod.example.yml up -d --force-recreate esign`. The
-   entrypoint rebuilds the configuration cache, which is where the switch is read.
+   entrypoint rebuilds the configuration cache, which is where the switch is read. The example
+   reads the file only if it exists, so nothing else needs changing. A deployment that predates
+   the split also has the two `PASSPORT_*` lines in `esign.env`: move those out too.
 2. Check that `/.well-known/oauth-authorization-server` answers `404`.
 3. Set `ESIGN_IMAGE` to the new digest, run `esign-migrate`, and
    `up -d esign esign-worker esign-scheduler`.
-4. Once `docker compose ps` shows every `esign` container on the new digest, put the two lines
-   back and `up -d --force-recreate esign` again.
+4. Once `docker compose ps` shows every `esign` container on the new digest, put
+   `/etc/esign/oauth.env` back and `up -d --force-recreate esign` again. Only the web role needs
+   recreating: no other role reads the file.
 
 Option B is safe with the old release still serving the console. Its disconnects, removals and
 permission changes revoke credentials without advancing a generation. But with OAuth off nothing
@@ -408,9 +420,10 @@ flight outlast a disconnect, a removal or connect being turned off. Turn the OAu
 **before** that release serves, and keep it off until a release with generations is the only
 one serving:
 
-- **Docker.** Move the `PASSPORT_*` lines out of `/etc/esign/esign.env` (keep them in the secret
-  store). Then set `ESIGN_IMAGE` back and `up -d esign esign-worker esign-scheduler`
-  ([deploy-docker.md](deploy-docker.md#rollback)). The containers start without the keys, so
+- **Docker.** Move `/etc/esign/oauth.env` out of `/etc/esign` (keep it in the secret store), and
+  any `PASSPORT_*` lines left in `/etc/esign/esign.env` from before the split. Then set
+  `ESIGN_IMAGE` back and `up -d esign esign-worker esign-scheduler`
+  ([deploy-docker.md](deploy-docker.md#rollback)). The web container starts without the keys, so
   the old release never serves OAuth.
 - **cPanel.** Take both places the keys can come from away, because the server is on when
   either holds a pair (`config/bherila-auth.php`):

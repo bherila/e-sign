@@ -4,6 +4,7 @@
 # production image as it runs in production, with a worker killed mid-finalization.
 #
 #   web + worker roles  ·  MySQL 8.4  ·  Garage (S3)  ·  the synthetic seal fixtures
+#   ·  a per-run OAuth signing pair, in the web role alone
 #
 # 1. Start MySQL and Garage; give Garage a layout, a bucket and a key; write the env file.
 # 2. Run the release migration against the disposable database (the `esign-migrate` step a
@@ -31,7 +32,7 @@ dump() {
     "${COMPOSE[@]}" ps -a || true
     "${COMPOSE[@]}" logs --no-color --tail=200 esign esign-worker garage 2>&1 || true
 }
-trap 'status=$?; [ "$status" -ne 0 ] && dump; "${COMPOSE[@]}" --profile release down -v --remove-orphans >/dev/null 2>&1 || true; rm -f e2e.env caddy-root.crt; exit "$status"' EXIT
+trap 'status=$?; [ "$status" -ne 0 ] && dump; "${COMPOSE[@]}" --profile release down -v --remove-orphans >/dev/null 2>&1 || true; rm -f e2e.env e2e-oauth.env caddy-root.crt; exit "$status"' EXIT
 
 sql() {
     "${COMPOSE[@]}" exec -T mysql mysql -N -B "${DB_ROOT[@]}" -e "$1" 2>/dev/null
@@ -43,6 +44,7 @@ sql_session() {
 
 # --- 1. Storage and database --------------------------------------------------------------
 : > e2e.env
+: > e2e-oauth.env
 log "Starting MySQL and Garage"
 "${COMPOSE[@]}" up -d --wait mysql garage mailpit
 
@@ -65,7 +67,8 @@ garage bucket allow --read --write --owner esign-e2e --key esign-e2e >/dev/null
 [ -n "$access_key" ] && [ -n "$secret_key" ] || { echo "Garage issued no key"; exit 1; }
 
 # The OAuth server's token signing pair, generated per run and handed over as a deployment does:
-# one line each in the env file, newlines written as \n (docs/operations/agent-oauth.md).
+# one line each, newlines written as \n (docs/operations/agent-oauth.md), in an env file of its
+# own that only the web role reads (docs/operations/deploy-docker.md).
 one_line() { awk '{printf "%s\\n", $0}'; }
 oauth_private=$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null)
 oauth_public=$(printf '%s\n' "$oauth_private" | openssl pkey -pubout)
@@ -105,6 +108,9 @@ ESIGN_SEAL_PRIVATE_KEY_PATH=/keys/seal.test.pkey
 ESIGN_SEAL_CHAIN_PATH=/keys/root.test.crt
 ESIGN_FINALIZATION_RESUME_AFTER_MINUTES=1
 ESIGN_SEAL_READINESS=attested
+ENV
+
+cat > e2e-oauth.env <<ENV
 PASSPORT_PRIVATE_KEY="$(printf '%s\n' "$oauth_private" | one_line)"
 PASSPORT_PUBLIC_KEY="$(printf '%s\n' "$oauth_public" | one_line)"
 ENV
@@ -128,7 +134,9 @@ BASE=https://localhost:8443
 # --- 3. The shared scenario -----------------------------------------------------------------------
 artisan() { "${COMPOSE[@]}" exec -T esign php artisan "$@"; }
 
-# The web role holds no key: it sends on the worker's attestation that the key is usable.
+# The web role holds no seal key: it sends on the worker's attestation that the key is usable.
+# The worker holds no OAuth key: the agent walk-through (e2e_oauth) then shows the split works,
+# with the worker sending the agent's invitations without it.
 profile_ready() {
     local attested=""
     for _ in $(seq 1 30); do
@@ -137,6 +145,10 @@ profile_ready() {
     done
     [ -n "$attested" ] || die "The worker never attested seal readiness"
     "${COMPOSE[@]}" exec -T esign test ! -e /keys/seal.test.pkey || die "The web role can see the private key"
+    "${COMPOSE[@]}" exec -T esign-worker sh -c 'test -z "${PASSPORT_PRIVATE_KEY:-}${PASSPORT_PUBLIC_KEY:-}"' \
+        || die "The worker role holds the OAuth signing pair"
+    "${COMPOSE[@]}" exec -T esign sh -c 'test -n "${PASSPORT_PRIVATE_KEY:-}" && test -n "${PASSPORT_PUBLIC_KEY:-}"' \
+        || die "The web role is missing the OAuth signing pair"
 }
 
 worker_stop() { "${COMPOSE[@]}" stop esign-worker >/dev/null; }

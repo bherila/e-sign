@@ -52,9 +52,14 @@ services:
     depends_on:
       - esign
 
+  # The only role with the OAuth token-signing pair, as in docker-compose.prod.example.yml: the
+  # shared env file, then the pair's own, which the worker and the release step never read.
   esign:
     <<: *esign
     command: ["web"]
+    env_file:
+      - ./e2e.env
+      - ./e2e-oauth.env
 
   # The only role with key material, as in docker-compose.prod.example.yml: the synthetic seal
   # fixtures, read-only.

@@ -584,9 +584,12 @@ jobs:
         run: |
           set -eu
           # docker-compose.prod.example.yml promises that signing keys reach esign-worker only,
-          # read-only, and that every service runs read-only with every capability dropped
-          # (issue #37). Compose resolves the file; jq checks what it resolved to.
+          # read-only, that the OAuth token-signing pair reaches esign (web) only, and that every
+          # service runs read-only with every capability dropped (issue #37). Compose resolves
+          # the file; jq checks what it resolved to. The OAuth env file holds synthetic values:
+          # Compose inlines env files into what it resolves, so this is where a key would show.
           sudo mkdir -p /etc/esign && sudo touch /etc/esign/esign.env
+          printf 'PASSPORT_PRIVATE_KEY=ci-synthetic-private\nPASSPORT_PUBLIC_KEY=ci-synthetic-public\n' | sudo tee /etc/esign/oauth.env >/dev/null
           ESIGN_IMAGE=bwh-esign:ci docker compose -f docker-compose.prod.example.yml --profile release config --format json > /tmp/compose.json
           jq -e '.services | keys | sort == ["esign", "esign-migrate", "esign-scheduler", "esign-worker"]' /tmp/compose.json
           # Exactly one service mounts the key directory, it is the worker, and the mount is read-only.
@@ -594,7 +597,12 @@ jobs:
           jq -e '.services["esign-worker"].volumes | all(.source != "/etc/esign/keys" or .read_only == true)' /tmp/compose.json
           # Nothing else mounts anything from the host at all.
           jq -e '[.services | to_entries[] | select(.key != "esign-worker") | .value.volumes[]?] == []' /tmp/compose.json
+          # The OAuth signing pair, from its own env file, reaches the web role and nothing else:
+          # not the worker, the scheduler or the release step, none of which issues or checks a token.
+          jq -e '[.services | to_entries[] | select((.value.environment // {}) | has("PASSPORT_PRIVATE_KEY") or has("PASSPORT_PUBLIC_KEY")) | .key] == ["esign"]' /tmp/compose.json
           jq -e '.services | all(.read_only == true and (.cap_drop | index("ALL")) != null)' /tmp/compose.json
+          # The worker's container leaves room for its 1280M PHP limit (issue #297): at least 1.5 GiB.
+          jq -e '(.services["esign-worker"].deploy.resources.limits.memory | tonumber) >= 1536 * 1024 * 1024' /tmp/compose.json
           # Only the web role publishes a port, and only on loopback.
           jq -e '[.services | to_entries[] | select(.value.ports != null) | .key] == ["esign"]' /tmp/compose.json
           jq -e '.services.esign.ports | all(.host_ip == "127.0.0.1")' /tmp/compose.json
