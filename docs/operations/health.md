@@ -71,7 +71,9 @@ backlog thresholds live under the `mail` key, overridable by `ESIGN_MAIL_BACKLOG
 `ESIGN_MAIL_FAILED_*`. The artifact-integrity window lives under `retention`, overridable by
 `ESIGN_RETENTION_VERIFICATION_WARN_DAYS`. The finalization window lives under `finalization`,
 overridable by `ESIGN_FINALIZATION_RESUME_AFTER_MINUTES`; the count and the age at which that
-probe fails are fixed in the probe.
+probe fails are fixed in the probe. An envelope whose last `ESIGN_FINALIZATION_MAX_ABANDONED_ATTEMPTS`
+(default 3) attempts all ended without a result leaves the backlog: the sweep moves it to
+`finalization_failed` rather than re-dispatching it again.
 
 **Overall status** is the worst of every probe: `ok` only if all probes are `ok`, `degraded`
 if the worst is a `warn`, `fail` if any probe `fail`s.

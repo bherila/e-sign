@@ -51,6 +51,9 @@ It deliberately never touches `finalization_failed`. That state is a *visible* f
 operator retries on purpose (`retryFinalization()` plus a fresh dispatch); sweeping it would
 turn one legible failure into a new one every five minutes.
 
+It does give up on an envelope whose attempts keep dying, and moves it *to*
+`finalization_failed`; see [Attempts that never finish](#attempts-that-never-finish).
+
 **The `finalization_backlog` readiness probe.** Counts exactly the set the sweep would
 re-dispatch, so the two cannot disagree — both read
 `App\Domain\Evidence\Finalization\StalledFinalizations`. Any waiting envelope is a `warn`;
@@ -185,6 +188,44 @@ can name a storage key (which contains a digest), a certificate subject, or a TS
 Retrying is `EnvelopeStateMachine::retryFinalization()` followed by a fresh dispatch — an
 explicit decision, which is why the job sets `tries = 1`. An automatic queue retry would find
 the envelope no longer `finalizing` and fail again for a different, more confusing reason.
+
+### Attempts that never finish
+
+A worker that runs out of memory, is killed, or reaches the job's 600-second timeout throws
+nothing. Step 4 never runs, the envelope stays `finalizing`, and the attempt's run is left
+`started`, `rendered` or `uploaded` with no `finished_at`: an attempt that ended without a
+result. The resume sweep re-dispatches it, which is right for a crash that will not repeat and,
+before issue #299, sent an envelope that needs more memory than the worker has into the same
+exhaustion every ten minutes, indefinitely.
+
+`App\Domain\Evidence\Finalization\AbandonedAttempts` bounds that. Before the sweep
+re-dispatches an envelope, it reads the envelope's newest runs under the envelope lock. If the
+last `esign.finalization.max_abandoned_attempts` of them (`ESIGN_FINALIZATION_MAX_ABANDONED_ATTEMPTS`,
+default 3) all ended without a result, it closes each out as `failed` (its error says it ended
+without a result; any `outputs` are kept for the retry to reuse) and calls
+`markFinalizationFailed()` with a reason starting `attempts_exhausted`. That is the same
+transition step 4 takes, so the same sink records it once: the `esign.envelope.finalization.failed`
+audit event and webhook carry the reason, and the workspace owners get the usual alert. The
+envelope is not dispatched again.
+
+- **An attempt that is still running never counts.** The newest run must have started before
+  both the resume window and the job's timeout (`FinalizeEnvelope::TIMEOUT_SECONDS`); a worker
+  that enforces the timeout has stopped the job by then, because its clock starts before the run
+  row is written. A deployment with a shorter resume window still has the slow attempt
+  re-dispatched, as before, but not failed.
+- **An attempt that finished never counts**, whether it published, failed visibly, lost a race,
+  or failed transiently and was left for the sweep. Only attempts in a row count, so one with a
+  result in between starts the count again; so does an operator's retry, because giving up closed
+  the dead runs out.
+- **A worker that was alive after all** and reaches step 3 afterwards finds the envelope
+  `finalization_failed` and publishes nothing; one that published first left it `completed`, and
+  the sweep, re-checking under the lock, does nothing. Exactly one of the two outcomes is ever
+  published.
+- **A job lost before step 1 committed** leaves no run and does not count. It cost nothing, and
+  the sweep keeps re-dispatching it as before.
+
+No schema change: the count is read from `finalization_runs` as it already exists, so the
+previous release runs unchanged beside it.
 
 The republish path re-derives each key from its own digest, confirms every object is still
 present, and re-hashes it before publishing. It does not re-seal: a second seal would burn a
@@ -613,9 +654,11 @@ memory grows with the set. Measured at the admitted ceilings
   passes none, no longer applies its default of 60.
 
 A worker that runs out of memory crashes rather than failing: the envelope stays `finalizing`
-and the resume sweep dispatches it again into the same exhaustion. The follow-ups (a set-wide
-page bound at admission, the Docker worker's memory, less allocation, and a terminal state for
-repeated crashes) are listed in the capacity document.
+and the resume sweep dispatches it again, until `esign.finalization.max_abandoned_attempts`
+attempts in a row have died that way and it moves the envelope to `finalization_failed`
+([Attempts that never finish](#attempts-that-never-finish)). The remaining follow-ups (a set-wide
+page bound at admission, the Docker worker's memory, and less allocation) are listed in the
+capacity document.
 
 ## Tests
 
@@ -640,6 +683,10 @@ repeated crashes) are listed in the capacity document.
 (`tests/Support/Capacity`) and `scripts/finalization-capacity.php` end to end at a few hundred
 kilobytes; the measurements at the ceilings are a manual run (`docs/operations/capacity.md`).
 `tests/Feature/Evidence/FinalizeEnvelopeTimeoutTest.php` pins the job's own timeout.
+`tests/Feature/Evidence/FinalizationAttemptsBoundTest.php` kills real attempts mid-render and pins
+the bound: repeated deaths end in `finalization_failed` with one failure publication and no
+further dispatch, a live or slow attempt is never counted, a late worker cannot publish after the
+sweep gave up, and a completion or an operator retry after earlier deaths still completes.
 
 `tests/Feature/Evidence/EvidenceDeliveryTest.php` covers the downloader, the export bundle, and
 the pruner. `tests/Feature/Evidence/OfflineEvidenceVerifierTest.php` runs `scripts/verify-evidence.php`

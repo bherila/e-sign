@@ -31,8 +31,10 @@ the times do not, and are given as ranges with a margin applied.
 - **Time is not the constraint** once the job carries its own 600-second timeout (fixed here; the
   cPanel worker was killing finalizations at 60 seconds), and documents reach the read child
   without a quadratic copy (fixed here). The slowest completed case took 41 seconds.
-- An **out-of-memory finalization is retried forever** by the resume sweep rather than failing
-  visibly. Follow-up 3.
+- An **out-of-memory finalization is no longer retried forever** (issue #299). After
+  `ESIGN_FINALIZATION_MAX_ABANDONED_ATTEMPTS` (default 3) attempts in a row end without a result,
+  the resume sweep moves the envelope to `finalization_failed`, where the owners are alerted.
+  Follow-up 3, now fixed.
 
 ## What is admitted
 
@@ -386,13 +388,19 @@ bound enforced before invitations, or less allocation).
    admission, sized to the deployment, would turn them into a refusal before invitations.
    Raising the read-back budget alone does not help: tried, the same 10,000-page set then ran a
    1G worker out of memory in the sealer instead, which is the worse failure (next item).
-3. **Running out of memory is not a terminal state.** An out-of-memory fatal is a crash, not a
-   failure: the run is left as it was, the envelope stays `finalizing`, and the resume sweep
-   dispatches it again after ten minutes into the same exhaustion, indefinitely. The
-   `finalization_backlog` readiness probe does report it (`docs/operations/health.md`). Crash
-   recovery itself is covered (`docs/evidence/finalization.md`, "Recovery"); what is missing is a
-   bound on repeated crashed attempts that moves the envelope to `finalization_failed`, where an
-   operator sees it.
+3. **Fixed (issue #299): running out of memory now ends in a terminal state.** An out-of-memory
+   fatal is a crash, not a failure: the run is left unfinished and the envelope stays
+   `finalizing`, and the resume sweep used to dispatch it again every ten minutes into the same
+   exhaustion, indefinitely. The sweep now counts attempts in a row that ended without a result
+   and, after `esign.finalization.max_abandoned_attempts` of them
+   (`ESIGN_FINALIZATION_MAX_ABANDONED_ATTEMPTS`, default 3), moves the envelope to
+   `finalization_failed` through the ordinary failure transition, with a reason starting
+   `attempts_exhausted`: the owners are alerted, the webhook and audit events are the usual
+   ones, and nothing is dispatched again until an operator retries. An attempt still inside the
+   resume window or the job's 600-second timeout is never counted
+   ([`docs/evidence/finalization.md`](../evidence/finalization.md), "Attempts that never
+   finish"). What remains is the cause, follow-ups 1 and 2: the envelope still cannot finalize on
+   that worker, and the retry needs the memory above.
 4. **The database queue's `retry_after` (90 s) is shorter than the job timeout (600 s).** With
    more than one worker on the same queue, a finalization still running after 90 seconds is
    handed to a second worker, which records it as failed (`tries = 1`) without touching the
