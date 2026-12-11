@@ -5,9 +5,9 @@ unprivileged `www-data` user and serves HTTP on **8080**. The container command 
 
 | Command | What runs | Notes |
 |---|---|---|
-| `web` (default) | php-fpm on a unix socket + nginx in the foreground | health at `/up` |
-| `worker` | `queue:work` on the database queue, bounded by `--max-time` | the only role that needs signing key material; mount keys here and nowhere else |
-| `scheduler` | `schedule:run` every 60 s | |
+| `web` (default) | php-fpm on a unix socket + nginx in the foreground | health at `/up`; PHP `memory_limit` 512M; the only role that needs the agent OAuth signing pair (`PASSPORT_*`), so give it here and nowhere else |
+| `worker` | `queue:work` on the database queue, bounded by `--max-time` | PHP `memory_limit` 1280M (`ESIGN_WORKER_MEMORY_LIMIT`), for finalization; the only role that needs the seal key; mount it here and nowhere else |
+| `scheduler` | `schedule:run` every 60 s | PHP `memory_limit` 512M; needs no key |
 | `release` | one-shot release step: `migrate --force`, then `bherila-auth:provider-identity-cutover check` | what `esign-migrate` runs; exits non-zero on a failed migration or a configuration that disagrees with a recorded provider identity cutover ([docs/operations/provider-identity.md](docs/operations/provider-identity.md)) |
 | `artisan …` | one-shot artisan command | e.g. `migrate --force` |
 
@@ -29,7 +29,7 @@ One-shot `artisan` invocations report healthy unconditionally; they have no stea
 
 ```bash
 docker build --target production -f .docker/Dockerfile -t bwh-esign:$(git rev-parse --short HEAD) .
-docker run --rm -p 8080:8080 --env-file .env bwh-esign:<tag>            # web
+docker run --rm -p 8080:8080 --env-file .env --env-file oauth.env bwh-esign:<tag>   # web; oauth.env only with agent OAuth
 docker run --rm --env-file .env -v /secure/keys:/keys:ro bwh-esign:<tag> worker
 ```
 

@@ -37,13 +37,15 @@ declare(strict_types=1);
  * See docs/operations/capacity.md.
  */
 const PROFILES = [
-    // The shipped image: .docker/php/php.ini (512M) and the worker's --timeout=600
-    // (.docker/scripts/entrypoint.sh). Document reads run in a child process there ('auto').
+    // The shipped image's worker role (.docker/scripts/entrypoint.sh): `-d memory_limit=1280M`
+    // (ESIGN_WORKER_MEMORY_LIMIT's default; the web and scheduler roles keep php.ini's 512M,
+    // issue #297) and --timeout=600. Document reads run in a child process there ('process').
+    // Headroom is the same share of the limit as the other profiles': 1000 of 1280 MiB.
     'docker' => [
-        'memory_limit' => '512M',
+        'memory_limit' => '1280M',
         'isolation' => 'process',
         'job_timeout_seconds' => 600,
-        'headroom_allocated_bytes' => 400 * 1024 * 1024,
+        'headroom_allocated_bytes' => 1000 * 1024 * 1024,
     ],
     // The documented cPanel cron line (`-d memory_limit=1G`) with a trusted isolation child.
     // esign:queue:work-bounded runs queue:work without --timeout; the job's own $timeout (600)

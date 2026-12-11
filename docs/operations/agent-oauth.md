@@ -222,8 +222,8 @@ targets are all derived from it.
 
 ### Docker
 
-The containers keep nothing on disk between restarts, so the keys go in `/etc/esign/esign.env`,
-one line each with the newlines written as `\n`:
+The containers keep nothing on disk between restarts, so the keys go in an env file,
+`/etc/esign/oauth.env`, one line each with the newlines written as `\n`:
 
 ```sh
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -out oauth-private.key
@@ -232,10 +232,22 @@ printf 'PASSPORT_PRIVATE_KEY="%s"\n' "$(awk '{printf "%s\\n", $0}' oauth-private
 printf 'PASSPORT_PUBLIC_KEY="%s"\n' "$(awk '{printf "%s\\n", $0}' oauth-public.key)"
 ```
 
-Append the two printed lines to the env file, then delete the two
-`.key` files (the secret store holds the env file). Every role reads the same env file; only the
-web role uses the keys. They are a **secret** like `APP_KEY`, and unrelated to the seal key in
-`/etc/esign/keys`.
+Write the two printed lines to `/etc/esign/oauth.env` (mode `0600`, owned by root), then delete
+the two `.key` files (the secret store holds the env file). `docker-compose.prod.example.yml`
+gives that file to the `esign` (web) service alone, the way it mounts the seal key into
+`esign-worker` alone ([deploy-docker.md](deploy-docker.md#oauth-signing-pair-web-role-only)).
+Never put the two lines in `/etc/esign/esign.env`, which every role reads. Then recreate the web
+role: `docker compose -f docker-compose.prod.example.yml up -d --force-recreate esign`. They are a
+**secret** like `APP_KEY`, and unrelated to the seal key in `/etc/esign/keys`.
+
+Only the web role issues and checks tokens, so it is the only one that needs the pair. The worker,
+the scheduler and the release step run with the server off in their own configuration, which
+changes nothing they do: no job or scheduled command issues, verifies or revokes a token by its
+signature, and the daily `passport:purge`, `bherila-auth:prune-dynamic-clients` and
+`bherila-auth:prune-refresh-token-families` read and delete database rows without either key
+(`tests/Feature/Integration/OAuth/OAuthBookkeepingWithoutKeysTest.php`). Read the
+`oauth_signing_keys` probe from the web role (`/health/ready`); run in another role,
+`esign:doctor` reports "Agent OAuth is off" there, which is true of that container.
 
 ### cPanel / shared hosting
 
@@ -257,7 +269,8 @@ two files up with the deployment's other secrets. The environment-variable form 
 ### CI
 
 Neither end-to-end job uses committed keys. `compose-e2e` generates a pair with `openssl` for each
-run and writes it into the job's env file as above (`scripts/e2e/compose-smoke.sh`); `cpanel-e2e`
+run and writes it into an env file only the web role reads, as above, and checks that the worker
+holds neither half (`scripts/e2e/compose-smoke.sh`); `cpanel-e2e`
 runs `php artisan passport:keys` after migrating, as this runbook says
 (`scripts/e2e/cpanel-smoke.sh`). Both then connect an MCP client as the bootstrapped owner through
 the whole flow (`scripts/e2e/drive.py oauth`). The PHPUnit suite generates a throwaway pair in
@@ -267,8 +280,9 @@ memory (`tests/Support/InteractsWithAgentOAuth.php`).
 
 ## Rotating the keys
 
-Replace both halves together and restart (Docker) or overwrite with `php artisan passport:keys
---force` (cPanel). Every access token signed by the old key stops verifying at once; clients
+Replace both halves together and recreate the web role (Docker: rewrite `/etc/esign/oauth.env`,
+then `up -d --force-recreate esign`) or overwrite with `php artisan passport:keys --force`
+(cPanel). Every access token signed by the old key stops verifying at once; clients
 refresh, and their refresh tokens (which are not signed with this key) keep working. Nothing
 else depends on these keys, so losing them costs people a reconnect and nothing more; back them up
 with the rest of the deployment's secrets ([backups.md](backups.md)) all the same.
@@ -281,7 +295,9 @@ caller of that workspace ([workspace-settings.md](workspace-settings.md#connecte
 
 To take the whole server down, in an incident say, remove the signing keys from the deployment
 (unset both variables, or move the two `storage/oauth-*.key` files out of `storage/`; keep a copy)
-and rebuild the configuration. On the production host, also create an empty
+and rebuild the configuration. With Docker, move `/etc/esign/oauth.env` out of `/etc/esign` and
+recreate the web role (`up -d --force-recreate esign`): the example reads that file only if it
+exists. On the production host, also create an empty
 `storage/oauth-keys.off` in the shared `storage/`: otherwise the next deploy finds no keys and
 generates a new pair, which turns the server back on. Delete the marker and put the keys back to
 undo it. Discovery, registration, consent and the token endpoint answer

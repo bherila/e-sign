@@ -380,7 +380,8 @@ services:
   esign:
     image: esign
     command: ["web"]
-    env_file: /etc/esign/esign.env
+    # The agent OAuth pair is this role's alone, in an env file of its own (deploy-docker.md).
+    env_file: [/etc/esign/esign.env, /etc/esign/oauth.env]
     # no seal material here
 
   esign-worker:

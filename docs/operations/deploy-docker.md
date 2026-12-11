@@ -62,6 +62,11 @@ in the Docker profile; it mirrors `.env.example`, minus the local-development-on
 **Secret** means: generate it once per environment, never log it, never commit it, and rotate it
 independently of code deploys.
 
+No signing key is in this file. Each key goes to the one role that uses it: the seal key is a
+directory mounted into `esign-worker` alone ([below](#key-directory-contract-etcesignkeys-mounted-ro-into-esign-worker-only)),
+and the agent OAuth pair is a second env file, `/etc/esign/oauth.env`, that `esign` alone reads
+([OAuth signing pair](#oauth-signing-pair-web-role-only)).
+
 ### App identity
 
 | Variable | Notes |
@@ -143,11 +148,54 @@ from the database. See [`backups.md`](backups.md).
 | `OAUTH_CLIENT_SECRET` | **Secret.** |
 | `OAUTH_REDIRECT_URI` | Optional: defaults to `APP_URL` + `/auth/callback`. Set it only if the provider has a different callback registered. |
 
-### OAuth for agents (optional — off unless set)
+### OAuth for agents (optional — off unless set) — **in `/etc/esign/oauth.env`, read by `esign` only**
 
 | Variable | Notes |
 |---|---|
-| `PASSPORT_PRIVATE_KEY`, `PASSPORT_PUBLIC_KEY` | **Secret** (the private half). The RSA pair that signs and verifies access tokens, one line each with newlines written as `\n`; generate it as [agent-oauth.md](agent-oauth.md#docker) shows. Setting both is what lets people connect agents to one of their workspaces with OAuth ([agent-oauth.md](agent-oauth.md)); unset, the OAuth server answers nothing. Set them here, not as `passport:keys` files: the containers keep no `storage/` between restarts. Not related to the SSO variables above: those make e-sign a client of an identity provider, this makes it a server for agents. |
+| `PASSPORT_PRIVATE_KEY`, `PASSPORT_PUBLIC_KEY` | **Secret** (the private half). The RSA pair that signs and verifies access tokens, one line each with newlines written as `\n`; generate it as [agent-oauth.md](agent-oauth.md#docker) shows. Setting both is what lets people connect agents to one of their workspaces with OAuth ([agent-oauth.md](agent-oauth.md)); unset, the OAuth server answers nothing. Put them in `/etc/esign/oauth.env`, **never in `esign.env`**, which every role reads; and not as `passport:keys` files: the containers keep no `storage/` between restarts. Not related to the SSO variables above: those make e-sign a client of an identity provider, this makes it a server for agents. |
+
+#### OAuth signing pair: web role only
+
+`docker-compose.prod.example.yml` lists `/etc/esign/oauth.env` as a second `env_file` of the
+`esign` service and of no other, as it mounts `/etc/esign/keys` into `esign-worker` and no other.
+The file is optional (`required: false`): without it agent OAuth is off, and moving it aside, then
+recreating `esign`, is how the server is turned off. Keep it `0600`, owned by root; the Docker
+daemon reads it, the containers never see the file itself.
+
+Only web requests use the pair: the token endpoint signs access tokens with the private half, and
+the API checks them with the public half. Nothing outside a web request needs either:
+
+| Role | Needs the pair? | Why not |
+|---|---|---|
+| `esign` (web) | **yes, both halves** | issues tokens (`/oauth/token`) and verifies them on `/api/v1` and `/api/v1/mcp`; its `/health/ready` checks the pair (`oauth_signing_keys`) |
+| `esign-worker` | no | no queued job issues, verifies or revokes a token |
+| `esign-scheduler` | no | `passport:purge`, `bherila-auth:prune-dynamic-clients` and `bherila-auth:prune-refresh-token-families` delete revoked, expired and unused rows by their columns; no scheduled command signs or verifies anything (`OAuthBookkeepingWithoutKeysTest`) |
+| `esign-migrate` | no | the migrations, including the one that stamps connection generations, are SQL over Passport's tables |
+
+Each role builds its own configuration cache at start, so the worker, the scheduler and the
+release step see the OAuth server as off. That is true of them and changes nothing they do: the
+server's routes are served by `esign` alone, the auth package's switch only decides how those
+routes and token issuance and checking behave, and revocation (a disconnect, a removal, connect
+turned off) happens in web requests. Read the `oauth_signing_keys` probe from the web role: run in any
+other container, `esign:doctor` reports "Agent OAuth is off", which is right for that container.
+The CI `image` job holds the example to this: the pair, from its own env file, must reach `esign`
+and nothing else. `compose-e2e` runs its agent walk-through with the pair in the web role alone
+and checks that the worker holds neither half.
+
+**Moving an existing deployment to this layout.** Before this split the example put the pair in
+`esign.env`, so every role held it. To move:
+
+1. Copy the two `PASSPORT_*` lines from `/etc/esign/esign.env` into a new `/etc/esign/oauth.env`
+   (`0600`, root), then delete them from `esign.env`.
+2. Give your Compose file the `esign` service's two-entry `env_file` from the example.
+3. Recreate all three long-running roles, so the worker and the scheduler drop the pair from
+   their environment: `docker compose -f docker-compose.prod.example.yml up -d --force-recreate
+   esign esign-worker esign-scheduler`.
+4. Check with the role isolation commands in
+   [oauth-activation.md](oauth-activation.md#keys): the web role's `oauth_signing_keys` is `ok`,
+   and the worker and scheduler hold neither half.
+
+Nothing is issued or refused differently: the same pair signs and verifies in the same role.
 
 ### Document sealing — **worker only in principle; every container gets these vars, but only `esign-worker` mounts the files they point at**
 
@@ -219,40 +267,46 @@ a different binary must be a CLI of the same PHP version with the required exten
 
 ### Finalization: memory and time
 
-Finalization runs in `esign-worker`, under the image's `memory_limit` of **512M** and the
-worker's `--timeout=600`. Measured at the admitted ceilings ([capacity.md](capacity.md)):
+Finalization runs in `esign-worker`, under the worker's own PHP `memory_limit` of **1280M** and
+its `--timeout=600`. The web and scheduler roles keep the image's 512M (`.docker/php/php.ini`):
+they do not finalize. Measured at the admitted ceilings at 1280M ([capacity.md](capacity.md#the-docker-worker-at-1280m-issue-297)):
 
-| | PHP peak | Fits 512M |
-|---|---|---|
-| One document at the per-document ceilings (32 MiB, 500 pages) | about 330 MiB | yes, with headroom |
-| A set of up to 500 pages, image-heavy, 25 / 50 / 100 MiB | 317 / 492 / 839–841 MiB | yes / barely / **no** |
-| A set of up to 500 pages, text-heavy, 50 / 100 MiB | 359–362 / 556–559 MiB | yes / **no** |
-| A set of 1,000 / 1,500 / 2,000 pages | 276–418 / 411 / 714 MiB | yes / yes / **no** |
+| | PHP peak | Process tree peak | Fits 1280M |
+|---|---|---|---|
+| One document at the per-document ceilings (32 MiB, 500 pages) | 269–332 MiB | 361–396 MiB | yes, with headroom |
+| A set of up to 500 pages at the 100 MiB and 20-document ceilings, image-heavy / text-heavy | 841 / 558–559 MiB | 870–878 / 643–658 MiB | yes, with headroom |
+| A set of 1,500 pages, 6 / 94 MiB image-heavy, 96 MiB text-heavy | 413 / 1,028 / 793 MiB | 456 / 1,054 / 811 MiB | yes; the 94 MiB image-heavy set without headroom |
+| A set of 10,000 pages, only with `ESIGN_DOCUMENTS_MAX_SET_PAGES` raised that far (refused at admission by default since #298) | – | 1,277 MiB | **no**, on every profile: `finalization_failed`, because reading back the combined output exceeds the per-read budget |
 
-So the shipped worker finalizes single documents at their ceilings and sets up to about 50 MiB
-and 1,500 pages. Pages are bounded at admission to match: a set of more than
-`ESIGN_DOCUMENTS_MAX_SET_PAGES` (default 1,500) pages is refused before anyone is invited. Bytes
-are held only to the 100 MiB set ceiling, so the worker does **not finalize every set the set
-ceilings admit**: a set above about 50 MiB runs it out of memory during sealing, after every
-signer has signed. The envelope stays `finalizing` while the resume sweep retries it (`finalization_backlog` reports it), and after
-`ESIGN_FINALIZATION_MAX_ABANDONED_ATTEMPTS` (default 3) attempts in a row die that way it moves
-to `finalization_failed` and the owners are alerted. A follow-up decides between a
-larger default, an admission bound on bytes and less allocation; until then, if you need to
-finalize sets up to the 100 MiB ceiling, or raise the page limit, give the worker alone a larger
-limit and its container the memory for it (a 1G worker finalized up to about 3,000 pages):
+Pages are bounded at admission to match: a set of more than `ESIGN_DOCUMENTS_MAX_SET_PAGES`
+(default 1,500) pages is refused before anyone is invited (#298). With that bound and the 100 MiB
+set ceiling, the worker at 1280M finalizes every set admission accepts. Before issue #297 the
+worker had the same 512M as the other roles and ran out of memory on any set above about 50 MiB
+or 1,500 pages, after every signer had signed. If you raise the page limit, measure first
+([capacity.md](capacity.md)): a 1G worker finalized up to about 3,000 pages, and 4,000 ran it out
+of memory.
 
-- mount one more read-only file into `esign-worker`, for example
-  `/etc/esign/php/worker.ini:/usr/local/etc/php/conf.d/zz-worker.ini:ro`, containing
-  `memory_limit = 1280M` (it is read after the image's own ini, which sets 512M);
-- give `esign-worker` at least **1.5 GiB** of container memory if it has a limit (the example's
-  commented `1G` is not enough): the PHP peak plus the document-read child process peaked at
-  865–881 MiB of resident memory at the ceilings.
+**How it is set.** The entrypoint starts the worker's `queue:work` with
+`php -d memory_limit="${ESIGN_WORKER_MEMORY_LIMIT:-1280M}"`. `-d` wins over every ini file, so
+that variable is the one place to change the worker's limit; an ini file mounted into
+`esign-worker` (the workaround this section used to describe) no longer has any effect on it.
+`docker-compose.prod.example.yml` caps the `esign-worker` container at **1.5 GiB**
+(`deploy.resources.limits.memory: 1536M`): the process tree peaked at 1,054 MiB, and the rest is
+room for `/tmp`, a tmpfs charged to the same limit, and page cache. If you raise
+`ESIGN_WORKER_MEMORY_LIMIT`, raise the container limit with it.
 
-Only the worker needs this; the web role does not finalize. The CI check on the compose file
-allows host mounts in `esign-worker` and nowhere else. Time is not the limit: the slowest
-measured finalization took 41 seconds against the 600-second timeout. The php.ini
-`max_execution_time` of 300 seconds (CPU time, on Linux) is restarted for every job, so it is a
-per-job backstop rather than a budget the worker's whole hour shares.
+**Ceilings, not reservations.** Neither number is memory set aside: PHP allocates only what a job
+needs, and the container limit only stops the worker from taking more. The worker sits well below
+both except while it seals a large set, and `queue:work` exits after a job that leaves it above
+its `--memory` threshold (128 MB), so the next job starts in a fresh process. Plan the host so
+that the worker can reach its ceiling while the web role serves at the same time; a host without
+that much free memory should lower both numbers together and accept that the largest sets will
+not finalize there (they end `finalization_failed` after
+`ESIGN_FINALIZATION_MAX_ABANDONED_ATTEMPTS`, default 3, attempts, and the owners are alerted).
+
+Time is not the limit: the slowest measured finalization took 41 seconds against the 600-second
+timeout. The php.ini `max_execution_time` of 300 seconds (CPU time, on Linux) is restarted for
+every job, so it is a per-job backstop rather than a budget the worker's whole hour shares.
 
 ### Evidence export: memory and temporary space
 
@@ -280,9 +334,10 @@ mount a disk-backed volume at `/tmp` instead of the tmpfs. Smaller exports scale
 
 CI holds `docker-compose.prod.example.yml` to this (issue #37): the `image` job resolves it with
 `docker compose config` and fails unless `/etc/esign/keys` is mounted into `esign-worker` alone,
-read-only, no other service mounts anything from the host, every service is read-only with every
-capability dropped, and only `esign` publishes a port, on loopback. A copy you adapt is yours to
-keep to the same contract.
+read-only, no other service mounts anything from the host, the OAuth pair from
+`/etc/esign/oauth.env` reaches `esign` alone, every service is read-only with every capability
+dropped, `esign-worker` has at least 1.5 GiB of container memory, and only `esign` publishes a
+port, on loopback. A copy you adapt is yours to keep to the same contract.
 
 | File | Env var it satisfies | Permissions |
 |---|---|---|
@@ -332,8 +387,10 @@ Docker deploys roll back by digest, not by re-running a migration backwards:
    back deployment before considering the rollback complete.
 
 Rolling back past the release that added agent connection generations (#279) needs one more step
-first: remove the `PASSPORT_*` keys from the env file, so the older release never serves agent
-OAuth ([oauth-activation.md](oauth-activation.md#4-rollback)).
+first: move `/etc/esign/oauth.env` aside (the secret store keeps it), so the older release never
+serves agent OAuth ([oauth-activation.md](oauth-activation.md#4-rollback)). A deployment that still
+has `PASSPORT_*` lines in `esign.env`, from before the pair had a file of its own, removes those
+lines as well.
 
 ## What the shared-hosting (cPanel) profile cannot provide
 

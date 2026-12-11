@@ -20,14 +20,18 @@ the times do not, and are given as ranges with a margin applied.
 - **cPanel (1G cron line)** finalizes every workload the issue names that the set ceilings admit,
   up to 100 MiB and 20 documents, in 10–22 seconds. Image-heavy sets at 100 MiB peak at 839–841
   MiB, over the 800 MiB headroom target; give the worker **1280M** for headroom.
-- **Docker as shipped (512M)** finalizes single documents at the per-document ceilings with
-  headroom, but **not document sets above about 50 MiB**: every 100 MiB boundary set runs the
-  worker out of memory while sealing. Admission accepts those sets, so they fail after everyone
-  has signed. Follow-up 1 below; a deployment can give the worker alone 1280M today.
+- **Docker as shipped now (the worker alone at 1280M, issue #297)** finalizes every named workload
+  the set ceilings admit, up to 100 MiB, 20 documents and 1,500 pages, with headroom: 841 MiB at
+  most for 500 pages; a 1,500-page set of 94 MiB peaks at 1,028 MiB, over the 1,000 MiB headroom
+  target but inside the limit. See [The Docker worker at 1280M](#the-docker-worker-at-1280m-issue-297).
+- **Docker before #297 (512M for every role)** finalized single documents at the per-document
+  ceilings with headroom, but **not document sets above about 50 MiB**: every 100 MiB boundary
+  set ran the worker out of memory while sealing. The `docker` rows in the tables below the 1280M
+  section are those measurements.
 - **Pages in a set are bounded at admission** (issue #298): 1,500 by default, the most the
-  Docker worker finalized, configurable with `ESIGN_DOCUMENTS_MAX_SET_PAGES`. Without it no
-  profile finalized 4,000 pages; from 8,000 the envelope ended `finalization_failed`, below that
-  the worker ran out of memory. Follow-up 2, now fixed.
+  Docker worker finalized at 512M, configurable with `ESIGN_DOCUMENTS_MAX_SET_PAGES`. Without it
+  no profile finalized 4,000 pages; from 8,000 the envelope ended `finalization_failed`, below
+  that the worker ran out of memory. Follow-up 2, now fixed.
 - **Time is not the constraint** once the job carries its own 600-second timeout (fixed here; the
   cPanel worker was killing finalizations at 60 seconds), and documents reach the read child
   without a quadratic copy (fixed here). The slowest completed case took 41 seconds.
@@ -52,7 +56,7 @@ below; that one was set from them (issue #298).
 | Pages in a set | 1,500 | `ESIGN_DOCUMENTS_MAX_SET_PAGES` → `documents.max_set_pages` (at least 1) |
 | Memory for one document read | 256 MiB | `ESIGN_DOCUMENTS_PREFLIGHT_MEMORY_BUDGET_BYTES` → `documents.preflight_memory_budget_bytes`; it also bounds reading back an assembled output |
 
-**Why 1,500 pages.** It is the largest set the shipped Docker worker (512M) finalized in the
+**Why 1,500 pages.** It is the largest set the Docker worker as then shipped (512M) finalized in the
 [pages ladder](#pages-in-a-set): `3x500x2.5-image`, 1,500 pages, 411 MiB of PHP memory at the peak
 (454 MiB for the process tree) in 13.5 seconds, inside the hard limits though not inside the
 400 MiB headroom target. 2,000 pages ran it out of memory. The cPanel profile (1G) finalized
@@ -65,8 +69,8 @@ an envelope is created, when a draft's set gains pages and when a template versi
 so a sender is refused before anyone is invited
 ([`docs/preparation/document-sets.md`](../preparation/document-sets.md#limits)). It is not checked
 again after that: an envelope sent before the limit was lowered still finalizes. It bounds pages
-only; a 1,500-page set of large image-heavy documents is still bounded by bytes, and still subject
-to follow-up 1 on Docker.
+only; a 1,500-page set of large image-heavy documents is still bounded by bytes. The Docker worker
+at 1280M (follow-up 1, issue #297) finalizes the largest measured, 94 MiB, at 1,028 MiB.
 
 ## Reproducing the measurements
 
@@ -136,7 +140,7 @@ as such, with the log, never as a missing row.
 
 | Profile | `memory_limit` | Document reads | Job timeout | Headroom target |
 |---|---|---|---|---|
-| `docker` | 512M (`.docker/php/php.ini`) | child process (`ESIGN_DOCUMENTS_ISOLATION=process` in the image) | 600 s (`--timeout=600`) | 400 MiB PHP allocated |
+| `docker` | 1280M (the worker role's `-d memory_limit`, `ESIGN_WORKER_MEMORY_LIMIT` in `.docker/scripts/entrypoint.sh`; 512M before #297) | child process (`ESIGN_DOCUMENTS_ISOLATION=process` in the image) | 600 s (`--timeout=600`) | 1,000 MiB PHP allocated (400 MiB at 512M) |
 | `cpanel` | 1G (the documented cron lines) | child process | 600 s (`FinalizeEnvelope::$timeout`; it was 60 s before, see below) | 800 MiB |
 | `cpanel-in-process` | 1G | in the worker itself (a host that cannot start a child) | 600 s | 800 MiB |
 
@@ -175,7 +179,8 @@ fresh-process samples of every case agreed to the MiB. It is reported as PHP's a
 (`memory_get_peak_usage(true)`, what `memory_limit` is checked against) and as the peak resident
 memory of the whole process tree, which includes document-read child processes. The margin applied
 to memory is the issue's operating headroom: a profile has headroom when its peak is at most
-400 MiB of 512 (Docker) or 800 MiB of 1 GiB (cPanel), about 78% of the limit.
+1,000 MiB of 1,280 (Docker; 400 MiB of 512 before #297) or 800 MiB of 1 GiB (cPanel), about 78%
+of the limit.
 
 **Time** depends on the machine and on what else it is doing. Timings are the range over three
 fresh processes; the stage tables are the first. The margin applied to time: assume production
@@ -188,12 +193,66 @@ ceilings (at most 22 seconds) the factor is above 20.
 
 `Finalize s` is the queued job, from dispatch to return; for a case that did not complete, it is
 the time until it failed. `Hard limits` is "completed under the `memory_limit` and inside the job
-timeout"; `Headroom` is the 400/800 MiB and 80%-of-timeout budget. The raw results, with every
-document's seed, size and SHA-256, the per-stage figures and the machine record, are in
+timeout"; `Headroom` is the profile's PHP budget (1,000 MiB for Docker at 1280M, 400 at 512M,
+800 for cPanel) and 80% of the timeout. The raw results, with every document's seed, size and
+SHA-256, the per-stage figures and the machine record, are in
 [`capacity/finalization-2026-12.json`](capacity/finalization-2026-12.json) and
-[`.csv`](capacity/finalization-2026-12.csv).
+[`.csv`](capacity/finalization-2026-12.csv) for the runs before #297, and in the files the next
+section names for the Docker worker at 1280M.
 
-### The issue's workloads, three fresh processes each
+### The Docker worker at 1280M (issue #297)
+
+The decision on #297 gives the Docker worker role alone a 1280M PHP limit, in a container capped
+at 1.5 GiB; the web and scheduler roles keep 512M. The `docker` profile now measures that.
+Results: [`capacity/finalization-2026-12-docker-1280m.json`](capacity/finalization-2026-12-docker-1280m.json)
+and [`.csv`](capacity/finalization-2026-12-docker-1280m.csv), from two runs of
+`php scripts/finalization-capacity.php --profile=docker` on the same machine as below, at commit
+`bd0a9d7` with only the harness profile changed. Another test suite shared the CPUs for part of
+the run, so these times are higher than the 512M ones; the memory figures are unaffected (every
+sample of a case agreed to the MiB, and with the 512M runs, within 2 MiB, wherever both
+completed).
+
+Every named workload, three fresh processes each (`--samples=3`):
+
+| Workload | Outcome | Docs | Pages | Set MiB | Finalize s (min / median / max) | PHP peak allocated MiB | Process tree peak RSS MiB | Hard limits | Headroom |
+|---|---|---:|---:|---:|---|---:|---:|---|---|
+| `control` | completed | 2 | 4 | 0.0 | 0.6 / 0.6 / 0.6 | 85 | 188 | yes | yes |
+| `single-image` | completed | 1 | 500 | 31.4 | 3.5 / 3.5 / 3.6 | 332 | 396 | yes | yes |
+| `single-text` | completed | 1 | 500 | 31.8 | 5.0 / 5.2 / 5.3 | 269 | 361 | yes | yes |
+| `aggregate-image` | completed | 4 | 500 | 99.2 | 11.6 / 11.7 / 12.0 | 841 | 878 | yes | yes |
+| `aggregate-text` | completed | 4 | 500 | 99.8 | 27.6 / 27.8 / 29.2 | 558 | 643 | yes | yes |
+| `count-image` | completed | 20 | 500 | 99.2 | 14.3 / 14.3 / 15.1 | 841 | 870 | yes | yes |
+| `count-text` | completed | 20 | 500 | 99.7 | 29.3 / 29.8 / 30.2 | 559 | 658 | yes | yes |
+| `pages` (before the page limit) | finalization failed | 20 | 10,000 | 94.3 | 13.9 / 14.1 / 16.6 | – | 1277 | **no** | – |
+
+That run, before the set page limit, exits 1, because of `pages` alone: as on every profile,
+reading back the 10,000-page combined output exceeds the 256 MiB per-read budget and the envelope
+moves to `finalization_failed`. Memory is not the cause, so no worker limit fixes it. The page
+limit per set at admission (#298, follow-up 2) turns it into a refusal before invitations, which
+the harness records as `admission_refused` and counts as within limits. Run again with that limit
+merged (one sample, results in
+[`capacity/finalization-2026-12-docker-1280m-page-limit.json`](capacity/finalization-2026-12-docker-1280m-page-limit.json)
+and [`.csv`](capacity/finalization-2026-12-docker-1280m-page-limit.csv)), every other named
+workload peaks within 1 MiB of the table above (841 MiB at most), `pages` is refused at admission
+("A document set has at most 1500 pages in all, and this one has 10000"), and
+`php scripts/finalization-capacity.php --profile=docker` **exits 0**.
+
+The sets the 1,500-page limit still admits, one sample each:
+
+| Workload | Outcome | Docs | Pages | Set MiB | Finalize s | PHP peak allocated MiB | Process tree peak RSS MiB | Hard limits | Headroom |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| `3x500x2.5-image` | completed | 3 | 1,500 | 6.4 | 25.3 | 413 | 456 | yes | yes |
+| `3x500x32-image` | completed | 3 | 1,500 | 94.3 | 29.6 | 1028 | 1054 | yes | **no** |
+| `3x500x32-text` | completed | 3 | 1,500 | 95.5 | 36.1 | 793 | 811 | yes | yes |
+
+That run exits 0. The worst of them, 1,500 image-heavy pages at 94 MiB, peaks at 1,028 MiB: 80%
+of 1280M, so it completes, but above the 1,000 MiB headroom target. The process tree, which a
+container limit counts, peaked at 1,054 MiB, inside the 1.5 GiB container with room for `/tmp`.
+
+### Before #297: the issue's workloads, three fresh processes each
+
+Every `docker` row from here to the end of [A long-lived worker](#a-long-lived-worker) was
+measured at the earlier 512M limit, and says what that limit did.
 
 | Workload | Profile | Outcome | Docs | Pages | Set MiB | Finalize s (min / median / max) | PHP peak allocated MiB | Process tree peak RSS MiB | Hard limits | Headroom |
 |---|---|---|---:|---:|---:|---|---:|---:|---|---|
@@ -357,37 +416,36 @@ that fails without its fix.
 
 ## Supported limits, and what each profile needs
 
-| | Docker as shipped (512M) | cPanel (1G cron line) |
+| | Docker as shipped (worker 1280M, since #297) | cPanel (1G cron line) |
 |---|---|---|
 | Single documents at the per-document ceilings (32 MiB, 500 pages) | **supported**, with headroom (332 MiB) | **supported**, with headroom |
-| Sets of up to 500 pages in all | **up to about 50 MiB** of image-heavy documents (492 MiB, no headroom; 25 MiB with headroom), 50 MiB text-heavy with headroom; 75 MiB and up runs out of memory | **supported to the 100 MiB and 20-document ceilings**: 839–841 MiB (image-heavy, over the 800 MiB headroom target), 556–559 MiB (text-heavy) |
-| Pages in a set | **up to about 1,500** (411 MiB at 6.4 MiB); 2,000 runs out of memory. 1,500 is the default admission limit | **up to about 3,000** (900 MiB, no headroom); 4,000 runs out of memory. Raise the limit to 3,000 at most |
+| Sets of up to 500 pages in all | **supported to the 100 MiB and 20-document ceilings**, with headroom: 841 MiB (image-heavy), 558–559 MiB (text-heavy) | **supported to the 100 MiB and 20-document ceilings**: 839–841 MiB (image-heavy, over the 800 MiB headroom target), 556–559 MiB (text-heavy) |
+| Pages in a set | **1,500, the default admission limit, at up to 94 MiB**: 1,028 MiB image-heavy (no headroom), 793 MiB text-heavy. More pages were not measured at 1280M (at 1G, 3,000 completed at 900 MiB and 4,000 ran out of memory); measure before raising the limit | **up to about 3,000** (900 MiB, no headroom); 4,000 runs out of memory. Raise the limit to 3,000 at most |
 | Sets of 8,000 pages or more | refused at admission by the page limit; with the limit raised that far, refused at finalization (`finalization_failed`, below) | the same |
 | Time | at most 41 s against 600 s | the same; 600 s now applies |
 
 What finalizing everything the set ceilings admit up to about 3,000 pages needs, with the
 headroom margin:
 
-- **PHP `memory_limit` in the worker: 1280M** (the measured 841–929 MiB peak is 66–73% of it).
-  1G completes every measured case up to 3,000 pages but without headroom, and is what the cPanel
-  cron lines already set. The worker is the only process that needs it; the web role does not
-  finalize.
+- **PHP `memory_limit` in the worker: 1280M** (the measured 841–929 MiB peak at 500 pages is
+  66–73% of it; a 1,500-page set of 94 MiB reached 1,028 MiB, 80%). 1G completes every measured
+  case up to 3,000 pages but without headroom, and is what the cPanel cron lines already set. The
+  worker is the only process that needs it; the web role does not finalize.
 - **Worker host or container memory: at least 1.5 GiB**, for the PHP peak plus the document-read
-  child (process-tree peaks of 865–947 MiB at the 100 MiB ceiling, 943 MiB at 3,000 pages, with
-  1 GiB). The example compose file's commented `1G` limit for `esign-worker` is not enough for
-  that.
+  child (process-tree peaks of 865–947 MiB at the 100 MiB ceiling, 943 MiB at 3,000 pages with
+  1 GiB, and 1,054 MiB for the 1,500-page set at 1280M), with room for `/tmp`, which is a tmpfs
+  in the example and is charged to the same limit.
 - **Job timeout: 600 seconds**, as now on both profiles. The slowest measured case needs 41.
 - **Temporary space for the export: about twice the archive**, 800 MiB at the ceilings, in the
   web process's temporary directory, as `deploy-docker.md` already says.
 
-Docker does not ship with that: its worker reads the same 512M `.docker/php/php.ini` as the web
-role. Until a follow-up decides between raising it, bounding admission by bytes and reducing the
-allocation (below), a Docker deployment that must finalize sets above about 50 MiB, or more than
-1,500 pages (with `ESIGN_DOCUMENTS_MAX_SET_PAGES` raised to match), can give the worker alone a
-larger limit by mounting one more read-only ini file into
-`esign-worker` (for example `/etc/esign/php/worker.ini` holding `memory_limit = 1280M`, at
-`/usr/local/etc/php/conf.d/zz-worker.ini`) and giving its container the memory above. The CI
-contract on the compose file allows the worker, and only the worker, to mount host files.
+Docker ships with that since #297: the entrypoint runs the worker role's `queue:work` with
+`-d memory_limit=1280M` (`ESIGN_WORKER_MEMORY_LIMIT` changes it), and
+`docker-compose.prod.example.yml` caps `esign-worker` at 1.5 GiB. The web and scheduler roles keep
+`.docker/php/php.ini`'s 512M. Both are ceilings, not reservations: a worker that is not sealing a
+large set uses far less. `WorkerMemoryLimitTest` keeps the entrypoint, the example and this
+harness's `docker` profile at the same limit. A deployment that raises
+`ESIGN_DOCUMENTS_MAX_SET_PAGES` above 1,500 should measure its worker at the new limit first.
 
 ## Not supported yet: follow-ups
 
@@ -395,16 +453,17 @@ Each of these is an admitted workload that does not complete; none is fixed here
 needs a decision the issue reserves for a reviewed follow-up (deployment resources, an admission
 bound enforced before invitations, or less allocation).
 
-1. **The shipped Docker profile cannot finalize sets the ceilings admit.** Every 100 MiB
-   boundary set, and any set above about 50 MiB (image-heavy), runs the worker out of its 512M
-   during the seal. Sets above 1,500 pages are now refused at admission (item 2). Options: give
-   the worker 1280M and its container 1.5 GiB by default; bound sets' bytes at admission to what
-   the deployment can finalize; or allocate less (hand
-   the sealer's re-import to a child process as assembly already is, seal by incremental update
-   instead of re-importing, or let `EnvelopeFinalizer` release the review bytes and each unsealed
-   output as soon as it is sealed).
+1. **Fixed (issue #297): the shipped Docker profile now finalizes the sets the ceilings admit.**
+   At 512M every 100 MiB boundary set, and any set above about 50 MiB (image-heavy), ran the
+   worker out of memory during the seal. The worker role alone now runs with 1280M in a 1.5 GiB
+   container ([The Docker worker at 1280M](#the-docker-worker-at-1280m-issue-297)); sets above
+   1,500 pages are refused at admission (item 2). Allocating less (hand the sealer's re-import to
+   a child process as assembly already is, seal by incremental update instead of re-importing, or
+   let `EnvelopeFinalizer` release the review bytes and each unsealed output as soon as it is
+   sealed) remains a possible later improvement; it would bring the 1,500-page, 94 MiB set back
+   under the headroom target.
 2. **Fixed (issue #298): pages in a set are bounded at admission**, to 1,500 by default
-   (`ESIGN_DOCUMENTS_MAX_SET_PAGES`, at least 1), the most the shipped Docker worker finalized; see
+   (`ESIGN_DOCUMENTS_MAX_SET_PAGES`, at least 1), the most the Docker worker finalized at 512M; see
    [What is admitted](#what-is-admitted). A set over it is refused before anyone is invited. What
    it prevents, as measured without it: no profile finalizes 4,000 pages. 4,000 and
    6,000 pages run a 1G worker out of memory; 8,000 and more fail cleanly, because reading back
@@ -424,8 +483,9 @@ bound enforced before invitations, or less allocation).
    ones, and nothing is dispatched again until an operator retries. An attempt still inside the
    resume window or the job's 600-second timeout is never counted
    ([`docs/evidence/finalization.md`](../evidence/finalization.md), "Attempts that never
-   finish"). What remains is the cause, follow-ups 1 and 2: the envelope still cannot finalize on
-   that worker, and the retry needs the memory above.
+   finish"). What remains is the cause, on a worker given less than the memory above or a page
+   limit raised past what the worker finalizes: the envelope still cannot finalize there, and the
+   retry needs it.
 4. **The database queue's `retry_after` (90 s) is shorter than the job timeout (600 s).** With
    more than one worker on the same queue, a finalization still running after 90 seconds is
    handed to a second worker, which records it as failed (`tries = 1`) without touching the

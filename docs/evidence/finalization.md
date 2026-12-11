@@ -644,11 +644,13 @@ memory grows with the set. Measured at the admitted ceilings
   PHP memory, within the shipped Docker `memory_limit` with headroom.
 - A document set at the set ceilings (100 MiB, 20 documents, 500 pages in all) peaks at 839–841
   MiB with image-heavy documents and 556–559 MiB with text-heavy ones: it completes under the
-  cPanel profile's 1G, and **runs the shipped Docker worker's 512M out of memory**. Docker
-  finalizes image-heavy sets up to about 50 MiB.
-- Pages cost more than bytes, and the set ceilings do not bound them: 2,000 pages exceed 512M,
-  4,000 exceed 1G, and from about 8,000 the read-back of the combined output exceeds the
-  per-read memory budget and the envelope ends `finalization_failed`.
+  cPanel profile's 1G and under the Docker worker's 1280M (issue #297). At the 512M the Docker
+  worker had before, it ran out of memory above about 50 MiB.
+- Pages cost more than bytes, so a set is bounded to 1,500 pages at admission (issue #298,
+  `ESIGN_DOCUMENTS_MAX_SET_PAGES`): a 1,500-page set of 94 MiB needs 1,028 MiB, under the Docker
+  worker's 1280M. Without that bound, 2,000 pages exceed 512M, 4,000 exceed 1G, and from about
+  8,000 the read-back of the combined output exceeds the per-read memory budget and the envelope
+  ends `finalization_failed`.
 - Time is 10–22 seconds at the ceilings and 41 seconds for 3,000 pages on a 4-CPU development
   machine. `FinalizeEnvelope` carries its own 600-second timeout, so the cPanel worker, which
   passes none, no longer applies its default of 60.
@@ -656,9 +658,8 @@ memory grows with the set. Measured at the admitted ceilings
 A worker that runs out of memory crashes rather than failing: the envelope stays `finalizing`
 and the resume sweep dispatches it again, until `esign.finalization.max_abandoned_attempts`
 attempts in a row have died that way and it moves the envelope to `finalization_failed`
-([Attempts that never finish](#attempts-that-never-finish)). The remaining follow-ups (a set-wide
-page bound at admission, the Docker worker's memory, and less allocation) are listed in the
-capacity document.
+([Attempts that never finish](#attempts-that-never-finish)). The remaining follow-up (less
+allocation) is listed in the capacity document.
 
 ## Tests
 
