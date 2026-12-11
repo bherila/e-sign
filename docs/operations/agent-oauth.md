@@ -155,6 +155,10 @@ disconnect; while it serves, keep the OAuth server off ([Turning it off](#turnin
 use service credentials. Credentials it issued carry no generation and are refused once this
 release is back, so those agents connect again.
 
+The step-by-step procedure is [oauth-activation.md](oauth-activation.md). It covers the
+preflight, the activation order on each profile, the read-only checks afterwards, rollback, and
+an evidence record for the release gate.
+
 There is no client secret anywhere: every client registers itself at `POST /oauth/register` as a
 public client and proves possession with S256 PKCE. `compat:firma-v1` is not an OAuth scope.
 

@@ -35,6 +35,9 @@ Release) deploy, the same way it already refreshes its other service images:
    ([provider-identity.md](provider-identity.md)). A pipeline that copied an older
    `esign-migrate` (`command: ["artisan", "migrate", "--force"]`) must switch to
    `command: ["release"]` or run the check itself after migrating.
+   Deploying the first release with agent connection generations (#279) is the exception to
+   migrating while the previous containers serve. Stop the old `esign` role, or turn agent OAuth
+   off, before this step ([oauth-activation.md](oauth-activation.md#docker)).
 4. **Restart.** Recreate `esign`, `esign-worker`, and `esign-scheduler` on the new digest:
    ```bash
    docker compose -f docker-compose.prod.example.yml up -d esign esign-worker esign-scheduler
@@ -323,6 +326,10 @@ Docker deploys roll back by digest, not by re-running a migration backwards:
    from the database backup instead of rolling the schema back live.
 4. Re-run steps 5 (`/up`, then `/health/ready`) from the release steps above against the rolled-
    back deployment before considering the rollback complete.
+
+Rolling back past the release that added agent connection generations (#279) needs one more step
+first: remove the `PASSPORT_*` keys from the env file, so the older release never serves agent
+OAuth ([oauth-activation.md](oauth-activation.md#4-rollback)).
 
 ## What the shared-hosting (cPanel) profile cannot provide
 
