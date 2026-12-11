@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Evidence\Finalization\Console;
 
+use App\Domain\Evidence\Finalization\AbandonedAttempts;
 use App\Domain\Evidence\Finalization\FinalizationTrigger;
 use App\Domain\Evidence\Finalization\Jobs\FinalizeEnvelope;
 use App\Domain\Evidence\Finalization\StalledFinalizations;
@@ -36,6 +37,13 @@ use Illuminate\Contracts\Config\Repository;
  * - **Anything that already completed**, or is cancelled, declined, or expired.
  * - **An envelope whose newest run started inside the window.** That is a worker doing its
  *   job; sealing is slow.
+ *
+ * What it gives up on (issue #299): an envelope whose last
+ * `esign.finalization.max_abandoned_attempts` attempts all ended without a result. A worker that
+ * runs out of memory, is killed, or reaches the job timeout leaves no failure behind, only an
+ * unfinished run, and re-dispatching an envelope that does that every time would repeat it every
+ * ten minutes forever. {@see AbandonedAttempts} moves it to `finalization_failed` instead, through
+ * the ordinary failure transition, and it is then the operator's like any other visible failure.
  */
 final class ResumeCommand extends Command
 {
@@ -43,20 +51,40 @@ final class ResumeCommand extends Command
 
     protected $description = 'Re-dispatch finalization for envelopes stuck in finalizing.';
 
-    public function handle(StalledFinalizations $stalled, Repository $config): int
+    public function handle(StalledFinalizations $stalled, AbandonedAttempts $abandoned, Repository $config): int
     {
         $minutes = max(1, (int) $config->get('esign.finalization.resume_after_minutes', 10));
-        $waiting = $stalled->before(CarbonImmutable::now()->subMinutes($minutes));
+        $limit = max(1, (int) $config->get('esign.finalization.max_abandoned_attempts', AbandonedAttempts::DEFAULT_LIMIT));
+        $now = CarbonImmutable::now();
+        $waiting = $stalled->before($now->subMinutes($minutes));
+        $deadBefore = AbandonedAttempts::deadBefore($now, $minutes);
+
+        $dispatched = 0;
+        $failed = 0;
 
         foreach (array_keys($waiting) as $envelopePublicId) {
+            if ($abandoned->failIfExhausted($envelopePublicId, $deadBefore, $limit)) {
+                $failed++;
+
+                continue;
+            }
+
             FinalizeEnvelope::dispatch($envelopePublicId);
+            $dispatched++;
         }
 
-        $this->components->info(
-            $waiting === []
-                ? "No envelope has been waiting to finalize for more than {$minutes} minute(s)."
-                : 'Re-dispatched finalization for '.count($waiting).' envelope(s).'
-        );
+        if ($failed > 0) {
+            $this->components->warn(
+                "Moved {$failed} envelope(s) to finalization_failed: their last {$limit} attempt(s) "
+                .'each ended without a result ('.AbandonedAttempts::REASON.').'
+            );
+        }
+
+        if ($waiting === []) {
+            $this->components->info("No envelope has been waiting to finalize for more than {$minutes} minute(s).");
+        } elseif ($dispatched > 0) {
+            $this->components->info('Re-dispatched finalization for '.$dispatched.' envelope(s).');
+        }
 
         return self::SUCCESS;
     }

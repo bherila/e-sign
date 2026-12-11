@@ -231,8 +231,10 @@ worker's `--timeout=600`. Measured at the admitted ceilings ([capacity.md](capac
 
 So the shipped worker finalizes single documents at their ceilings and sets up to about 50 MiB
 and 1,500 pages, but **not every set the set ceilings admit**: a larger set runs the worker out of
-memory during sealing, after every signer has signed, and the envelope stays `finalizing` while
-the resume sweep retries it (`finalization_backlog` reports it). A follow-up decides between a
+memory during sealing, after every signer has signed. The envelope stays `finalizing` while the
+resume sweep retries it (`finalization_backlog` reports it), and after
+`ESIGN_FINALIZATION_MAX_ABANDONED_ATTEMPTS` (default 3) attempts in a row die that way it moves
+to `finalization_failed` and the owners are alerted. A follow-up decides between a
 larger default, an admission bound and less allocation; until then, if you need to finalize sets
 up to the 100 MiB ceiling, give the worker alone a larger limit and its container the memory for
 it:

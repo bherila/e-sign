@@ -1021,10 +1021,31 @@ return [
     | starts allocating competing generations, which is safe (the publishing
     | compare-and-swap lets exactly one attempt publish) but wasteful.
     |
+    | max_abandoned_attempts (issue #299) bounds attempts that end without a
+    | result: a worker that ran out of memory, was killed, or reached the job's
+    | 600-second timeout throws nothing and leaves only an unfinished run. Once
+    | this many attempts in a row have ended that way, and the newest is older
+    | than both this window and the job timeout (so no worker can still hold
+    | it), the sweep moves the envelope to `finalization_failed` through the
+    | ordinary failure transition, with a reason starting `attempts_exhausted`,
+    | instead of re-dispatching it again
+    | (App\Domain\Evidence\Finalization\AbandonedAttempts). Attempts that end
+    | normally, in success or failure, never count, and one in between starts
+    | the count again.
+    |
+    | Three: one crash is routinely something else's fault (a deploy restarting
+    | the worker, a neighbour taking the host's memory), and two in a row can
+    | still be; a third identical death is the envelope, and each attempt costs
+    | a whole worker's memory for up to ten minutes. With the default window the
+    | sender is told within about half an hour, and the operator's retry starts
+    | the count afresh. Minimum 1.
+    |
     */
 
     'finalization' => [
         'resume_after_minutes' => (int) env('ESIGN_FINALIZATION_RESUME_AFTER_MINUTES', 10),
+
+        'max_abandoned_attempts' => (int) env('ESIGN_FINALIZATION_MAX_ABANDONED_ATTEMPTS', 3),
 
         // Where an evidence export stages its members and builds its ZIP before the response
         // streams it, both removed afterwards (App\Domain\Evidence\Finalization\ExportStaging).

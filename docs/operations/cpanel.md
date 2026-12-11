@@ -223,7 +223,9 @@ passes no `--timeout`, so a job that names none gets `queue:work`'s default of *
 `FinalizeEnvelope` names its own, **600 seconds** (the Docker worker's `--timeout`): finalizing a
 document set at the admitted ceilings was measured taking most of a minute on this profile before
 it did ([capacity.md](capacity.md)), and a finalization killed at its timeout stays `finalizing`
-until the resume sweep sends it back into the same timeout. The default `lease_ttl` (900 s)
+until the resume sweep sends it back into the same timeout (after
+`ESIGN_FINALIZATION_MAX_ABANDONED_ATTEMPTS`, default 3, such attempts in a row, the sweep fails it
+visibly instead). The default `lease_ttl` (900 s)
 outlasts `max_time` (50 s) plus that 600; keep it that way if you change either.
 
 ## Memory and time limits
