@@ -80,6 +80,13 @@ return [
 
         'max_bytes' => (int) env('ESIGN_DOCUMENTS_MAX_BYTES', 33_554_432),
         'max_pages' => (int) env('ESIGN_DOCUMENTS_MAX_PAGES', 500),
+        // Pages in a whole document set, every member added up (issue #298).
+        // Checked when an envelope is created, when a draft's set changes and
+        // when a template version takes a set, so a sender is refused before
+        // anyone is invited. Never re-checked after that: a set already sent
+        // finalizes whatever this is now. 1,500 is what the shipped Docker
+        // worker (512M) finalizes; see docs/operations/capacity.md. At least 1.
+        'max_set_pages' => max(1, (int) env('ESIGN_DOCUMENTS_MAX_SET_PAGES', 1_500)),
         'max_objects' => (int) env('ESIGN_DOCUMENTS_MAX_OBJECTS', 100_000),
         // At most 32 MiB, and not 0. The PDF import engine re-reads every
         // document under that fixed per-stream ceiling and cannot be given

@@ -582,6 +582,29 @@ class TemplateLifecycleTest extends TestCase
         }
     }
 
+    /** Issue #298: refused when the version is drafted, not at every send from it later. */
+    public function test_a_versions_document_set_is_held_to_the_page_limit(): void
+    {
+        $template = $this->newTemplate();
+        $first = $this->readyDocument();
+        $schedule = $this->intake('multi-page-mixed-size');
+        config(['esign.documents.max_set_pages' => 4]);
+
+        try {
+            $this->templates->createDraftVersion($template, $this->sender, $first, FieldSchemaFixture::asArray(), additionalDocuments: [$schedule]);
+            $this->fail('A template version took a document set over the page limit.');
+        } catch (TemplateStateException $e) {
+            $this->assertSame('document_set_invalid', $e->reason);
+            $this->assertStringContainsString('at most 4 pages in all, and this one has 5', $e->getMessage());
+        }
+
+        $this->assertDatabaseCount('template_versions', 0);
+
+        config(['esign.documents.max_set_pages' => 5]);
+        $version = $this->templates->createDraftVersion($template, $this->sender, $first, FieldSchemaFixture::asArray(), additionalDocuments: [$schedule]);
+        $this->assertSame(5, $version->documentSet()?->totalPages());
+    }
+
     public function test_a_retired_template_refuses_new_versions_and_publishes(): void
     {
         $document = $this->readyDocument();

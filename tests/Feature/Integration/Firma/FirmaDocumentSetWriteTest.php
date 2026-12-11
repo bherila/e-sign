@@ -241,6 +241,39 @@ class FirmaDocumentSetWriteTest extends TestCase
         $this->postJson(self::BASE, $this->body(['document_id' => $a]), $this->headers)->assertCreated();
     }
 
+    /** Issue #298: ours, answered as upstream answers a set that is too large. */
+    public function test_a_set_over_the_page_limit_is_refused_as_too_large(): void
+    {
+        config(['esign.documents.max_set_pages' => 3]);
+
+        $first = $this->largeUpload('multi-page-mixed-size', 'master-agreement.pdf');
+        $second = $this->smallUpload('single-page-letter', 'schedule-a.pdf');
+
+        $this->postJson(self::BASE, $this->body(['document_ids' => [$first, $second]], 4), $this->headers)
+            ->assertStatus(413)
+            ->assertJsonPath('error', 'document_set_too_large')
+            ->assertJsonPath('details.reason', 'max_pages_exceeded')
+            ->assertJsonPath('details.pages', 4)
+            ->assertJsonPath('details.max_pages', 3);
+
+        $this->assertSame(0, Envelope::query()->count());
+        $this->assertSame(0, FirmaDocumentUpload::query()->whereNotNull('consumed_at')->count());
+
+        // A document sent inline is a set of one, refused the same way where the envelope is made.
+        $this->postJson(self::BASE, $this->body(['document' => base64_encode(PdfFixtures::bytes('multi-page-mixed-size'))]), $this->headers)
+            ->assertCreated();
+        config(['esign.documents.max_set_pages' => 2]);
+        $this->postJson(self::BASE, $this->body(['document' => base64_encode(PdfFixtures::bytes('multi-page-mixed-size'))]), $this->headers)
+            ->assertStatus(413)
+            ->assertJsonPath('error', 'document_set_too_large')
+            ->assertJsonPath('details.reason', 'max_pages_exceeded');
+        $this->assertSame(1, Envelope::query()->count());
+
+        // Exactly at the limit is admitted, with the same uploads.
+        config(['esign.documents.max_set_pages' => 4]);
+        $this->postJson(self::BASE, $this->body(['document_ids' => [$first, $second]], 4), $this->headers)->assertCreated();
+    }
+
     public function test_an_expired_upload_is_not_found(): void
     {
         $id = $this->smallUpload('single-page-letter', 'a.pdf');
@@ -394,6 +427,41 @@ class FirmaDocumentSetWriteTest extends TestCase
         // Refused before anything moved, and without using the upload.
         $this->assertSame(1, $envelope->refresh()->documents_version);
         $this->assertNull(FirmaDocumentUpload::query()->where('public_id', $added)->value('consumed_at'));
+    }
+
+    public function test_an_added_document_is_held_to_the_sets_page_limit(): void
+    {
+        $envelope = $this->draftSet();
+        config(['esign.documents.max_set_pages' => 4]);
+        $added = $this->smallUpload('single-page-letter', 'extra.pdf');
+
+        $this->postJson(self::BASE.'/'.$envelope->public_id.'/documents', ['document_id' => $added], $this->headers)
+            ->assertStatus(413)
+            ->assertJsonPath('error', 'document_set_too_large')
+            ->assertJsonPath('details.reason', 'max_pages_exceeded')
+            ->assertJsonPath('details.pages', 5)
+            ->assertJsonPath('details.max_pages', 4);
+
+        // Refused before anything moved, and without using the upload.
+        $this->assertSame(1, $envelope->refresh()->documents_version);
+        $this->assertSame(4, $envelope->documentSet()->totalPages());
+        $this->assertNull(FirmaDocumentUpload::query()->where('public_id', $added)->value('consumed_at'));
+    }
+
+    /**
+     * A draft admitted under a higher limit is not stuck: a change that adds no pages is never
+     * refused for pages, so it can be reordered, renamed and cut down to fit.
+     */
+    public function test_a_draft_over_a_lowered_page_limit_can_still_be_cut_down(): void
+    {
+        $envelope = $this->draftSet();
+        $ids = $this->documentIds($envelope);
+        config(['esign.documents.max_set_pages' => 2]);
+
+        $this->putJson(self::BASE.'/'.$envelope->public_id.'/documents/order', ['document_ids' => array_reverse($ids)], $this->headers)->assertOk();
+        $this->deleteJson(self::BASE.'/'.$envelope->public_id.'/documents/'.$ids[0], [], $this->headers)->assertOk();
+
+        $this->assertSame(1, $envelope->refresh()->documentSet()->totalPages());
     }
 
     public function test_an_edited_draft_sends_and_binds_the_edited_set(): void

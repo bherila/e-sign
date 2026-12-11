@@ -16,6 +16,7 @@ use App\Domain\Preparation\Documents\DocumentIntake;
 use App\Domain\Preparation\Documents\DocumentSet;
 use App\Domain\Preparation\Documents\Models\Document;
 use App\Domain\Preparation\Documents\Models\DocumentRevision;
+use App\Domain\Signing\Exceptions\DocumentSetChangeRejected;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\URL;
 use Throwable;
@@ -242,6 +243,7 @@ final readonly class FirmaDocumentUploads
 
         $resolved = [];
         $bytes = 0;
+        $pages = 0;
 
         foreach ($uploadIds as $index => $id) {
             $upload = $uploads->get($id);
@@ -260,6 +262,7 @@ final readonly class FirmaDocumentUploads
             }
 
             $bytes += (int) $revision->bytes;
+            $pages += (int) $revision->page_count;
             $resolved[] = ['upload' => $upload, 'document' => $upload->document, 'revision' => $revision];
         }
 
@@ -268,6 +271,16 @@ final readonly class FirmaDocumentUploads
                 FirmaErrorCode::DocumentSetTooLarge,
                 'The documents total '.$bytes.' bytes, over the '.DocumentSet::MAX_TOTAL_BYTES.'-byte limit for a set.',
                 ['bytes' => $bytes, 'max_bytes' => DocumentSet::MAX_TOTAL_BYTES],
+            );
+        }
+
+        // Ours, not upstream's (issue #298); answered as upstream answers a set that is too large.
+        // Envelope creation checks it again, for every surface.
+        if ($pages > DocumentSet::maxPages()) {
+            throw FirmaException::of(
+                FirmaErrorCode::DocumentSetTooLarge,
+                'The documents total '.$pages.' pages, over the '.DocumentSet::maxPages().'-page limit for a set.',
+                ['reason' => DocumentSetChangeRejected::TOO_MANY_PAGES, 'pages' => $pages, 'max_pages' => DocumentSet::maxPages()],
             );
         }
 
