@@ -222,9 +222,18 @@ new release serve afterwards.
 it does not stop one the old release is already serving. Such a request, a token request say,
 can finish after the migration and leave a credential the migration stamped behind a disconnect
 that did not advance the generation. Stopping or recreating a container ends its requests.
-Maintenance mode does not, so on a host that keeps serving through PHP-FPM, wait out the
-longest a web request may run before migrating: the web PHP `max_execution_time`, or the pool's
-`request_terminate_timeout` if that is shorter. `quiesce.sh` waits only for Artisan processes.
+Maintenance mode does not, and `quiesce.sh` waits only for Artisan processes. On a host that
+keeps serving through PHP-FPM, end the old release's requests before migrating, by one of:
+
+- waiting out the pool's `request_terminate_timeout`, if the host sets one: it is a wall-clock
+  limit, after which PHP-FPM kills the request;
+- restarting the account's PHP-FPM processes (from the host's panel, or by asking the host),
+  which ends every running request;
+- confirming from the pool's status page (`pm.status_path`, `?full`) that no request is active.
+
+PHP's `max_execution_time` is not such a bound: on Linux it counts the script's own time, not
+time spent waiting on the database or other I/O, so a request blocked there can run past it.
+Call this "ending the old requests" below.
 
 ### cPanel (the GitHub deploy)
 
@@ -237,8 +246,8 @@ first:
 
 1. Turn it off as in [step 4](#4-rollback) (cPanel): key files and any `PASSPORT_*_KEY` lines
    in `.env` out, `storage/oauth-keys.off` in, `php artisan config:cache` in the serving release.
-2. Check that `/.well-known/oauth-authorization-server` answers `404`, then wait out the longest
-   a web request may run (above). After that no old-release request can issue a credential.
+2. Check that `/.well-known/oauth-authorization-server` answers `404`, then end the old
+   requests (above). After that no old-release request can issue a credential or end a connection.
 3. Run the deploy.
 4. Once the new release is the one selected, put the keys back, delete the marker and rebuild
    the configuration cache ([agent-oauth.md](agent-oauth.md#turning-it-on)).
@@ -257,9 +266,8 @@ times of its migrate step and of selection: they are the pause window.
   ignores generations. Treat it as a rollback: turn OAuth off ([step 4](#4-rollback)) until a
   release with generations is selected.
 - **A manual release-bundle install** has no deploy to do this. Run `php artisan down` in the
-  release that is serving, wait out the longest a web request may run (above), migrate with the
-  new one ([cpanel.md](cpanel.md#install), step 4), and bring up only the new one
-  (`php artisan up`).
+  release that is serving, end the old requests (above), migrate with the new one
+  ([cpanel.md](cpanel.md#install), step 4), and bring up only the new one (`php artisan up`).
 
 ### Docker
 
