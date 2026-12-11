@@ -243,7 +243,6 @@ final readonly class FirmaDocumentUploads
 
         $resolved = [];
         $bytes = 0;
-        $pages = 0;
 
         foreach ($uploadIds as $index => $id) {
             $upload = $uploads->get($id);
@@ -262,7 +261,6 @@ final readonly class FirmaDocumentUploads
             }
 
             $bytes += (int) $revision->bytes;
-            $pages += (int) $revision->page_count;
             $resolved[] = ['upload' => $upload, 'document' => $upload->document, 'revision' => $revision];
         }
 
@@ -274,8 +272,23 @@ final readonly class FirmaDocumentUploads
             );
         }
 
-        // Ours, not upstream's (issue #298); answered as upstream answers a set that is too large.
-        // Envelope creation checks it again, for every surface.
+        return $resolved;
+    }
+
+    /**
+     * Refuse a new set over the page limit (issue #298), answered as upstream answers a set that is
+     * too large. Only creation asks: a change to a draft is held to the limit by the state machine,
+     * which lets a change that adds no pages through, so a draft admitted under a higher limit can
+     * still be edited. Envelope creation checks it again, for every surface.
+     *
+     * @param  list<array{upload: FirmaDocumentUpload, document: Document, revision: DocumentRevision}>  $resolved
+     *
+     * @throws FirmaException
+     */
+    public function assertWithinPageLimit(array $resolved): void
+    {
+        $pages = array_sum(array_map(static fn (array $member): int => (int) $member['revision']->page_count, $resolved));
+
         if ($pages > DocumentSet::maxPages()) {
             throw FirmaException::of(
                 FirmaErrorCode::DocumentSetTooLarge,
@@ -283,8 +296,6 @@ final readonly class FirmaDocumentUploads
                 ['reason' => DocumentSetChangeRejected::TOO_MANY_PAGES, 'pages' => $pages, 'max_pages' => DocumentSet::maxPages()],
             );
         }
-
-        return $resolved;
     }
 
     /**

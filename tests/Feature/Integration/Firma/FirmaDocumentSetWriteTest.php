@@ -464,6 +464,21 @@ class FirmaDocumentSetWriteTest extends TestCase
         $this->assertSame(1, $envelope->refresh()->documentSet()->totalPages());
     }
 
+    /** A replacement adds no pages, so a limit lowered below the member it replaces doesn't refuse it. */
+    public function test_a_draft_over_a_lowered_page_limit_can_still_replace_a_document(): void
+    {
+        $envelope = $this->draftSet();
+        $ids = $this->documentIds($envelope);
+        config(['esign.documents.max_set_pages' => 2]);
+
+        $same = $this->largeUpload('multi-page-mixed-size', 'master-agreement-v2.pdf');
+        $this->patchJson(self::BASE.'/'.$envelope->public_id.'/documents/'.$ids[0], ['document_id' => $same], $this->headers)
+            ->assertOk()
+            ->assertJsonPath('documents.0.document_id', $ids[0]);
+
+        $this->assertSame(4, $envelope->refresh()->documentSet()->totalPages());
+    }
+
     public function test_an_edited_draft_sends_and_binds_the_edited_set(): void
     {
         $envelope = $this->draftSet();
