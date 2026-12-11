@@ -98,8 +98,10 @@ final class FirmaErrorMap
                 )],
             ),
 
+            // A set over the page limit is the one snapshot refusal upstream would call a set
+            // that is too large (issue #298), as a draft's set change refused for pages is.
             $exception instanceof InvalidEnvelopeSnapshot => FirmaException::of(
-                FirmaErrorCode::InvalidRequest,
+                $exception->reason === DocumentSetChangeRejected::TOO_MANY_PAGES ? FirmaErrorCode::DocumentSetTooLarge : FirmaErrorCode::InvalidRequest,
                 $exception->getMessage(),
                 ['reason' => $exception->reason],
             ),
@@ -223,7 +225,7 @@ final class FirmaErrorMap
         $code = match ($exception->reason) {
             DocumentSetChangeRejected::NOT_FOUND => FirmaErrorCode::DocumentNotFound,
             DocumentSetChangeRejected::TOO_MANY => FirmaErrorCode::MaxDocumentsExceeded,
-            DocumentSetChangeRejected::TOO_LARGE => FirmaErrorCode::DocumentSetTooLarge,
+            DocumentSetChangeRejected::TOO_LARGE, DocumentSetChangeRejected::TOO_MANY_PAGES => FirmaErrorCode::DocumentSetTooLarge,
             DocumentSetChangeRejected::INVALID_ORDER => FirmaErrorCode::InvalidDocumentOrder,
             DocumentSetChangeRejected::MIN_DOCUMENTS => FirmaErrorCode::MinDocumentsRequired,
             DocumentSetChangeRejected::PAGE_COUNT_MISMATCH => FirmaErrorCode::PageCountMismatch,

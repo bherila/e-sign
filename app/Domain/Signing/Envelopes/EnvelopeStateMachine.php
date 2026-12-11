@@ -623,7 +623,8 @@ final readonly class EnvelopeStateMachine
             function (Envelope $locked) use ($envelope, $change): DocumentSetChange {
                 $this->assertLegal('change_documents', $locked);
 
-                $result = $change($locked->documentSet());
+                $current = $locked->documentSet();
+                $result = $change($current);
                 $next = DocumentSet::of(array_map(static fn (array $member): array => [
                     'revision_id' => $member['revision_id'],
                     'title' => $member['title'],
@@ -632,7 +633,7 @@ final readonly class EnvelopeStateMachine
                     'public_id' => $member['public_id'],
                 ], $result->members));
 
-                $this->assertSetWithinLimits($locked, $next);
+                $this->assertSetWithinLimits($locked, $current, $next);
 
                 $schemaChanges = $this->schemaFollowingPages($locked, $result);
 
@@ -1150,15 +1151,25 @@ final readonly class EnvelopeStateMachine
     // ---------------------------------------------------------------------------------
 
     /**
-     * Upstream's per-set limits, and the tenancy of every member: a revision of another
-     * workspace's document is as absent here as anywhere else.
+     * Upstream's per-set limits, the set's page limit, and the tenancy of every member: a
+     * revision of another workspace's document is as absent here as anywhere else.
+     *
+     * The page limit (issue #298) refuses a change that adds pages and leaves the set over it.
+     * A change that adds none (a reorder, a rename, a replacement, a removal) is never refused
+     * for pages, so a draft admitted under a higher limit can still be cut down to fit.
      *
      * @throws DocumentSetChangeRejected
      */
-    private function assertSetWithinLimits(Envelope $locked, DocumentSet $next): void
+    private function assertSetWithinLimits(Envelope $locked, DocumentSet $current, DocumentSet $next): void
     {
         if ($next->count() > DocumentSet::MAX_DOCUMENTS) {
             throw DocumentSetChangeRejected::tooMany(DocumentSet::MAX_DOCUMENTS);
+        }
+
+        $pages = $next->totalPages();
+
+        if ($pages > DocumentSet::maxPages() && $pages > $current->totalPages()) {
+            throw DocumentSetChangeRejected::tooManyPages($pages, DocumentSet::maxPages());
         }
 
         $revisions = DocumentRevision::query()

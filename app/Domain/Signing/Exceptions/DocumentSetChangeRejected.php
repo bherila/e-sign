@@ -21,6 +21,8 @@ final class DocumentSetChangeRejected extends SigningException
 
     public const TOO_LARGE = 'document_set_too_large';
 
+    public const TOO_MANY_PAGES = 'max_pages_exceeded';
+
     public const INVALID_ORDER = 'invalid_document_order';
 
     public const MIN_DOCUMENTS = 'min_documents_required';
@@ -67,6 +69,15 @@ final class DocumentSetChangeRejected extends SigningException
             self::TOO_LARGE,
             'The document set would be '.$bytes.' bytes, over the '.$max.'-byte limit.',
             ['bytes' => $bytes, 'max_bytes' => $max],
+        );
+    }
+
+    public static function tooManyPages(int $pages, int $max): self
+    {
+        return new self(
+            self::TOO_MANY_PAGES,
+            'The document set would have '.$pages.' pages, over the '.$max.'-page limit.',
+            ['pages' => $pages, 'max_pages' => $max],
         );
     }
 

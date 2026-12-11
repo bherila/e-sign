@@ -472,6 +472,7 @@ final readonly class SigningRequestCreation
         $this->placement->validateWithoutDocument($fields);
 
         $resolved = $this->uploads->resolve($workspace, $uploadIds);
+        $this->uploads->assertWithinPageLimit($resolved);
         $first = $resolved[0];
         $isSet = count($resolved) > 1;
 

@@ -480,6 +480,8 @@ quietly ignored.
 The alternative source is a document plus the `field_schema` to place on it: `document_id` for
 one document, or `document_ids` for a set of 2 to 20, in order, with fields placed on absolute
 page numbers across the set ([`docs/preparation/document-sets.md`](../preparation/document-sets.md)).
+A set, or a single document, with more pages in all than `ESIGN_DOCUMENTS_MAX_SET_PAGES` (default
+1,500) is `422 invalid_snapshot` with `details.reason: max_pages_exceeded`, and nothing is created.
 Exactly one of `template_version_id`, `document_id` or `document_ids` is required; sending more
 than one, or none, is a `422`.
 

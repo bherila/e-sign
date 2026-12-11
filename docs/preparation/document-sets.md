@@ -91,6 +91,27 @@ acceptance; a draft has none, and after send the transition is illegal.
 At most 20 documents and 100 MB per set, upstream's limits. Each member is a document that passed
 intake and preflight on its own; the set does not re-admit them.
 
+At most 1,500 pages per set, every member added up (issue #298). This one is ours, not upstream's,
+and configurable: `ESIGN_DOCUMENTS_MAX_SET_PAGES` → `esign.documents.max_set_pages`, at least 1. It
+is what the shipped Docker worker finalizes (`docs/operations/capacity.md`); a set with more pages
+would fail only after everyone had signed. A single document is a set of one and is held to it
+too, which only matters when it is set below `max_pages`.
+
+It is checked at admission, by `DocumentSet::maxPages()`:
+
+- when an envelope is created (`EnvelopeFactory`, which every surface goes through: the
+  agreement pages, the native API, the MCP tools and the Firma facade);
+- when a draft's set changes. Only a change that adds pages is refused, so a draft admitted under
+  a higher limit can still be reordered, renamed or cut down;
+- when a template version takes a set, so a version is refused when it is drafted rather than at
+  every send from it;
+- on the Firma facade, when a create names its uploads, so the answer is upstream's
+  `413 document_set_too_large`.
+
+The refusal is `max_pages_exceeded` (`invalid_snapshot` on the native API, `document_set_invalid`
+for a template, `document_set_too_large` with `details.reason` on the Firma facade). Nothing after
+admission checks it: a set already sent finalizes whatever the limit is now.
+
 ## Surfaces
 
 - **Native API:** `POST /api/v1/envelopes` accepts `document_ids` (an ordered list) in place of

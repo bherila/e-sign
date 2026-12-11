@@ -107,6 +107,23 @@ class DocumentSetFinalizationTest extends TestCase
         }
     }
 
+    /**
+     * Issue #298: the set page limit is an admission limit. A set sent before it was lowered
+     * finalizes; nothing between send and publication checks it again.
+     */
+    public function test_a_set_sent_before_the_page_limit_was_lowered_still_finalizes(): void
+    {
+        [, $envelope] = $this->signedSet();
+        config(['esign.documents.max_set_pages' => 1]);
+
+        $this->assertGreaterThan(DocumentSet::maxPages(), $envelope->documentSet()->totalPages());
+
+        app(EnvelopeFinalizer::class)->finalize($envelope);
+
+        $this->assertSame(EnvelopeState::Completed, $envelope->refresh()->state);
+        $this->assertSame(1, Artifact::query()->where('envelope_id', $envelope->getKey())->where('kind', ArtifactKind::ExecutedPdf)->count());
+    }
+
     public function test_a_member_that_no_longer_hashes_to_the_set_publishes_nothing(): void
     {
         [, $envelope] = $this->signedSet();
