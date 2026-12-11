@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "f05a25cb522458de2b85e2d7643f78d2",
+    "content-hash": "9de87aacc96e82fbdd52e5785cc5bb44",
     "packages": [
         {
             "name": "aws/aws-crt-php",
@@ -121,16 +121,16 @@
         },
         {
             "name": "aws/aws-sdk-php",
-            "version": "3.413.1",
+            "version": "3.413.2",
             "source": {
                 "type": "git",
                 "url": "https://github.com/aws/aws-sdk-php.git",
-                "reference": "13ebd0be4645082650105bb44be465759e3b052b"
+                "reference": "3591cb25c39d7092278e232a7c16fd195efdee5a"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/aws/aws-sdk-php/zipball/13ebd0be4645082650105bb44be465759e3b052b",
-                "reference": "13ebd0be4645082650105bb44be465759e3b052b",
+                "url": "https://api.github.com/repos/aws/aws-sdk-php/zipball/3591cb25c39d7092278e232a7c16fd195efdee5a",
+                "reference": "3591cb25c39d7092278e232a7c16fd195efdee5a",
                 "shasum": ""
             },
             "require": {
@@ -212,22 +212,22 @@
             "support": {
                 "forum": "https://github.com/aws/aws-sdk-php/discussions",
                 "issues": "https://github.com/aws/aws-sdk-php/issues",
-                "source": "https://github.com/aws/aws-sdk-php/tree/3.413.1"
+                "source": "https://github.com/aws/aws-sdk-php/tree/3.413.2"
             },
-            "time": "2026-12-09T19:03:35+00:00"
+            "time": "2026-12-10T19:04:36+00:00"
         },
         {
             "name": "bherila/auth-laravel",
-            "version": "v0.33.1",
+            "version": "v0.33.2",
             "source": {
                 "type": "git",
                 "url": "https://github.com/bherila/auth-laravel.git",
-                "reference": "9d7f67f199c682278a811ffa3a3909b04d8364f1"
+                "reference": "2a24f122dfef4c8bc1c321d4c1715e68422dda84"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/bherila/auth-laravel/zipball/9d7f67f199c682278a811ffa3a3909b04d8364f1",
-                "reference": "9d7f67f199c682278a811ffa3a3909b04d8364f1",
+                "url": "https://api.github.com/repos/bherila/auth-laravel/zipball/2a24f122dfef4c8bc1c321d4c1715e68422dda84",
+                "reference": "2a24f122dfef4c8bc1c321d4c1715e68422dda84",
                 "shasum": ""
             },
             "require": {
@@ -252,6 +252,7 @@
                 "orchestra/testbench": "^11.0"
             },
             "suggest": {
+                "ext-curl": "Required only for OAuth Client ID Metadata Documents (libcurl 7.85 or later).",
                 "laravel/passport": "Required only when using the optional OAuth authorization-server helpers."
             },
             "type": "library",
@@ -277,7 +278,7 @@
                 "issues": "https://github.com/bherila/auth-laravel/issues",
                 "source": "https://github.com/bherila/auth-laravel"
             },
-            "time": "2026-12-09T18:03:04+00:00"
+            "time": "2026-12-11T07:49:29+00:00"
         },
         {
             "name": "bherila/mcp-laravel-bridge",
@@ -2142,16 +2143,16 @@
         },
         {
             "name": "league/commonmark",
-            "version": "2.10.11",
+            "version": "2.10.12",
             "source": {
                 "type": "git",
                 "url": "https://github.com/thephpleague/commonmark.git",
-                "reference": "6b3e51fc89ef73ae5f0178ebe4e426492c230c07"
+                "reference": "a5f8f142e6c17e01da2a1df5b4da00488cc77f47"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/thephpleague/commonmark/zipball/6b3e51fc89ef73ae5f0178ebe4e426492c230c07",
-                "reference": "6b3e51fc89ef73ae5f0178ebe4e426492c230c07",
+                "url": "https://api.github.com/repos/thephpleague/commonmark/zipball/a5f8f142e6c17e01da2a1df5b4da00488cc77f47",
+                "reference": "a5f8f142e6c17e01da2a1df5b4da00488cc77f47",
                 "shasum": ""
             },
             "require": {
@@ -2245,7 +2246,7 @@
                     "type": "tidelift"
                 }
             ],
-            "time": "2026-12-01T12:13:14+00:00"
+            "time": "2026-12-10T23:24:15+00:00"
         },
         {
             "name": "league/config",
@@ -13196,5 +13197,5 @@
     "platform-overrides": {
         "php": "8.5.0"
     },
-    "plugin-api-version": "2.6.0"
+    "plugin-api-version": "2.9.0"
 }
