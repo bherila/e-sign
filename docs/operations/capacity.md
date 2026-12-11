@@ -21,17 +21,17 @@ the times do not, and are given as ranges with a margin applied.
   up to 100 MiB and 20 documents, in 10–22 seconds. Image-heavy sets at 100 MiB peak at 839–841
   MiB, over the 800 MiB headroom target; give the worker **1280M** for headroom.
 - **Docker as shipped now (the worker alone at 1280M, issue #297)** finalizes every named workload
-  the set ceilings admit, up to 100 MiB and 20 documents, with headroom: 841 MiB at most for 500
-  pages, 1,028 MiB for a 1,500-page set of 94 MiB (over the 1,000 MiB headroom target, inside the
-  limit). The 10,000-page `pages` set still fails, as on every profile (follow-up 2, issue #298).
-  See [The Docker worker at 1280M](#the-docker-worker-at-1280m-issue-297).
+  the set ceilings admit, up to 100 MiB, 20 documents and 1,500 pages, with headroom: 841 MiB at
+  most for 500 pages; a 1,500-page set of 94 MiB peaks at 1,028 MiB, over the 1,000 MiB headroom
+  target but inside the limit. See [The Docker worker at 1280M](#the-docker-worker-at-1280m-issue-297).
 - **Docker before #297 (512M for every role)** finalized single documents at the per-document
-  ceilings with headroom, but **not document sets above about 50 MiB or about 1,500 pages**:
-  every 100 MiB boundary set ran the worker out of memory while sealing. The `docker` rows in the
-  tables below the 1280M section are those measurements.
-- **Pages in a set are not bounded at admission**, and no profile finalizes 4,000 of them; from
-  8,000 the envelope ends `finalization_failed`, below that the worker runs out of memory.
-  Follow-up 2.
+  ceilings with headroom, but **not document sets above about 50 MiB**: every 100 MiB boundary
+  set ran the worker out of memory while sealing. The `docker` rows in the tables below the 1280M
+  section are those measurements.
+- **Pages in a set are bounded at admission** (issue #298): 1,500 by default, the most the
+  Docker worker finalized at 512M, configurable with `ESIGN_DOCUMENTS_MAX_SET_PAGES`. Without it
+  no profile finalized 4,000 pages; from 8,000 the envelope ended `finalization_failed`, below
+  that the worker ran out of memory. Follow-up 2, now fixed.
 - **Time is not the constraint** once the job carries its own 600-second timeout (fixed here; the
   cPanel worker was killing finalizations at 60 seconds), and documents reach the read child
   without a quadratic copy (fixed here). The slowest completed case took 41 seconds.
@@ -42,8 +42,9 @@ the times do not, and are given as ranges with a margin applied.
 
 ## What is admitted
 
-Nothing here is a new limit. These are the ceilings a document and a document set pass before an
-envelope can be sent, and so the largest work finalization can be handed.
+These are the ceilings a document and a document set pass before an envelope can be sent, and so
+the largest work finalization can be handed. All but the set page limit predate the measurements
+below; that one was set from them (issue #298).
 
 | Limit | Value | Where |
 |---|---|---|
@@ -52,8 +53,24 @@ envelope can be sent, and so the largest work finalization can be handed.
 | Objects in one document | 100,000 | `ESIGN_DOCUMENTS_MAX_OBJECTS` → `documents.max_objects` |
 | Documents in a set | 20 | `DocumentSet::MAX_DOCUMENTS` |
 | Bytes in a set | 100 MiB (104,857,600 bytes) | `DocumentSet::MAX_TOTAL_BYTES` |
-| Pages in a set | **no limit of its own**: up to 20 × 500 = 10,000 | — |
+| Pages in a set | 1,500 | `ESIGN_DOCUMENTS_MAX_SET_PAGES` → `documents.max_set_pages` (at least 1) |
 | Memory for one document read | 256 MiB | `ESIGN_DOCUMENTS_PREFLIGHT_MEMORY_BUDGET_BYTES` → `documents.preflight_memory_budget_bytes`; it also bounds reading back an assembled output |
+
+**Why 1,500 pages.** It is the largest set the Docker worker as then shipped (512M) finalized in the
+[pages ladder](#pages-in-a-set): `3x500x2.5-image`, 1,500 pages, 411 MiB of PHP memory at the peak
+(454 MiB for the process tree) in 13.5 seconds, inside the hard limits though not inside the
+400 MiB headroom target. 2,000 pages ran it out of memory. The cPanel profile (1G) finalized
+3,000 pages (900 MiB, no headroom) and not 4,000, so a deployment whose worker has 1G can raise the
+limit to about 3,000; nothing measured finalizes more. Before this limit a set could reach
+20 × 500 = 10,000 pages and fail only after everyone had signed.
+
+The limit counts every member's pages, and a single document is a set of one. It is checked when
+an envelope is created, when a draft's set gains pages and when a template version takes a set,
+so a sender is refused before anyone is invited
+([`docs/preparation/document-sets.md`](../preparation/document-sets.md#limits)). It is not checked
+again after that: an envelope sent before the limit was lowered still finalizes. It bounds pages
+only; a 1,500-page set of large image-heavy documents is still bounded by bytes. The Docker worker
+at 1280M (follow-up 1, issue #297) finalizes the largest measured, 94 MiB, at 1,028 MiB.
 
 ## Reproducing the measurements
 
@@ -76,7 +93,11 @@ php scripts/finalization-capacity.php --workload=4x125x12.5-image --profile=dock
 | `--out=<dir>` | Where `results.json`, `results.csv` and one log per case go. Default: a new temporary directory. |
 
 It prints one line per case as it finishes and a Markdown summary at the end, and exits 0 only
-when every admitted case completed within its profile's hard limits. The same runner is the
+when every admitted case completed within its profile's hard limits. Under the default set page
+limit, workloads above 1,500 pages (the `pages` workload and most of the pages ladder) are now
+`admission_refused`; to measure them, run with the limit raised, for example
+`ESIGN_DOCUMENTS_MAX_SET_PAGES=10000 php scripts/finalization-capacity.php --workload=pages`. The
+runner passes its environment to every case. The same runner is the
 manual-only [`capacity.yml`](../../.github/workflows/capacity.yml) workflow, which uploads the
 results; it is never part of the pull-request gate (`docs/operations/ci.md`). The gate runs
 `tests/Feature/Evidence/FinalizationCapacityHarnessTest.php` instead, which takes the same harness
@@ -202,15 +223,21 @@ Every named workload, three fresh processes each (`--samples=3`):
 | `aggregate-text` | completed | 4 | 500 | 99.8 | 27.6 / 27.8 / 29.2 | 558 | 643 | yes | yes |
 | `count-image` | completed | 20 | 500 | 99.2 | 14.3 / 14.3 / 15.1 | 841 | 870 | yes | yes |
 | `count-text` | completed | 20 | 500 | 99.7 | 29.3 / 29.8 / 30.2 | 559 | 658 | yes | yes |
-| `pages` | finalization failed | 20 | 10,000 | 94.3 | 13.9 / 14.1 / 16.6 | – | 1277 | **no** | – |
+| `pages` (before the page limit) | finalization failed | 20 | 10,000 | 94.3 | 13.9 / 14.1 / 16.6 | – | 1277 | **no** | – |
 
-That run exits 1, because of `pages` alone: as on every profile, reading back the 10,000-page
-combined output exceeds the 256 MiB per-read budget and the envelope moves to
-`finalization_failed` (follow-up 2). Memory is not the cause, so no worker limit fixes it; a page
-limit per set at admission (#298) turns it into a refusal before invitations, which the harness
-records as `admission_refused` and counts as within limits.
+That run, before the set page limit, exits 1, because of `pages` alone: as on every profile,
+reading back the 10,000-page combined output exceeds the 256 MiB per-read budget and the envelope
+moves to `finalization_failed`. Memory is not the cause, so no worker limit fixes it. The page
+limit per set at admission (#298, follow-up 2) turns it into a refusal before invitations, which
+the harness records as `admission_refused` and counts as within limits. Run again with that limit
+merged (one sample, results in
+[`capacity/finalization-2026-12-docker-1280m-page-limit.json`](capacity/finalization-2026-12-docker-1280m-page-limit.json)
+and [`.csv`](capacity/finalization-2026-12-docker-1280m-page-limit.csv)), every other named
+workload peaks within 1 MiB of the table above (841 MiB at most), `pages` is refused at admission
+("A document set has at most 1500 pages in all, and this one has 10000"), and
+`php scripts/finalization-capacity.php --profile=docker` **exits 0**.
 
-The sets a limit of 1,500 pages per set would still admit, one sample each:
+The sets the 1,500-page limit still admits, one sample each:
 
 | Workload | Outcome | Docs | Pages | Set MiB | Finalize s | PHP peak allocated MiB | Process tree peak RSS MiB | Hard limits | Headroom |
 |---|---|---:|---:|---:|---:|---:|---:|---|---|
@@ -393,8 +420,8 @@ that fails without its fix.
 |---|---|---|
 | Single documents at the per-document ceilings (32 MiB, 500 pages) | **supported**, with headroom (332 MiB) | **supported**, with headroom |
 | Sets of up to 500 pages in all | **supported to the 100 MiB and 20-document ceilings**, with headroom: 841 MiB (image-heavy), 558–559 MiB (text-heavy) | **supported to the 100 MiB and 20-document ceilings**: 839–841 MiB (image-heavy, over the 800 MiB headroom target), 556–559 MiB (text-heavy) |
-| Pages in a set | **1,500 at up to 94 MiB**: 1,028 MiB image-heavy (no headroom), 793 MiB text-heavy; more pages were not measured at 1280M (at 1G, 3,000 completed at 900 MiB and 4,000 ran out of memory) | **up to about 3,000** (900 MiB, no headroom); 4,000 runs out of memory |
-| Sets of 8,000 pages or more | refused at finalization (`finalization_failed`, below) | the same |
+| Pages in a set | **1,500, the default admission limit, at up to 94 MiB**: 1,028 MiB image-heavy (no headroom), 793 MiB text-heavy. More pages were not measured at 1280M (at 1G, 3,000 completed at 900 MiB and 4,000 ran out of memory); measure before raising the limit | **up to about 3,000** (900 MiB, no headroom); 4,000 runs out of memory. Raise the limit to 3,000 at most |
+| Sets of 8,000 pages or more | refused at admission by the page limit; with the limit raised that far, refused at finalization (`finalization_failed`, below) | the same |
 | Time | at most 41 s against 600 s | the same; 600 s now applies |
 
 What finalizing everything the set ceilings admit up to about 3,000 pages needs, with the
@@ -417,7 +444,8 @@ Docker ships with that since #297: the entrypoint runs the worker role's `queue:
 `docker-compose.prod.example.yml` caps `esign-worker` at 1.5 GiB. The web and scheduler roles keep
 `.docker/php/php.ini`'s 512M. Both are ceilings, not reservations: a worker that is not sealing a
 large set uses far less. `WorkerMemoryLimitTest` keeps the entrypoint, the example and this
-harness's `docker` profile at the same limit.
+harness's `docker` profile at the same limit. A deployment that raises
+`ESIGN_DOCUMENTS_MAX_SET_PAGES` above 1,500 should measure its worker at the new limit first.
 
 ## Not supported yet: follow-ups
 
@@ -426,19 +454,22 @@ needs a decision the issue reserves for a reviewed follow-up (deployment resourc
 bound enforced before invitations, or less allocation).
 
 1. **Fixed (issue #297): the shipped Docker profile now finalizes the sets the ceilings admit.**
-   At 512M every 100 MiB boundary set, and any set above about 50 MiB (image-heavy) or 1,500
-   pages, ran the worker out of memory during the seal. The worker role alone now runs with
-   1280M in a 1.5 GiB container ([The Docker worker at 1280M](#the-docker-worker-at-1280m-issue-297)).
-   Allocating less (hand the sealer's re-import to a child process as assembly already is, seal
-   by incremental update instead of re-importing, or let `EnvelopeFinalizer` release the review
-   bytes and each unsealed output as soon as it is sealed) remains a possible later improvement;
-   it would bring the 1,500-page, 94 MiB set back under the headroom target.
-2. **Pages in a set have no admission bound, and no profile finalizes 4,000 of them.** 4,000 and
+   At 512M every 100 MiB boundary set, and any set above about 50 MiB (image-heavy), ran the
+   worker out of memory during the seal. The worker role alone now runs with 1280M in a 1.5 GiB
+   container ([The Docker worker at 1280M](#the-docker-worker-at-1280m-issue-297)); sets above
+   1,500 pages are refused at admission (item 2). Allocating less (hand the sealer's re-import to
+   a child process as assembly already is, seal by incremental update instead of re-importing, or
+   let `EnvelopeFinalizer` release the review bytes and each unsealed output as soon as it is
+   sealed) remains a possible later improvement; it would bring the 1,500-page, 94 MiB set back
+   under the headroom target.
+2. **Fixed (issue #298): pages in a set are bounded at admission**, to 1,500 by default
+   (`ESIGN_DOCUMENTS_MAX_SET_PAGES`, at least 1), the most the Docker worker finalized at 512M; see
+   [What is admitted](#what-is-admitted). A set over it is refused before anyone is invited. What
+   it prevents, as measured without it: no profile finalizes 4,000 pages. 4,000 and
    6,000 pages run a 1G worker out of memory; 8,000 and more fail cleanly, because reading back
    the combined output exceeds the 256 MiB per-read memory budget (`Page geometry could not be
    read: Inspecting this PDF needed more than the 268435456 bytes...`) and the envelope moves to
-   `finalization_failed`. Both happen after everyone has signed. A set-wide page limit at
-   admission, sized to the deployment, would turn them into a refusal before invitations.
+   `finalization_failed`. Both happened after everyone had signed.
    Raising the read-back budget alone does not help: tried, the same 10,000-page set then ran a
    1G worker out of memory in the sealer instead, which is the worse failure (next item).
 3. **Fixed (issue #299): running out of memory now ends in a terminal state.** An out-of-memory
@@ -452,8 +483,9 @@ bound enforced before invitations, or less allocation).
    ones, and nothing is dispatched again until an operator retries. An attempt still inside the
    resume window or the job's 600-second timeout is never counted
    ([`docs/evidence/finalization.md`](../evidence/finalization.md), "Attempts that never
-   finish"). What remains is the cause, follow-up 2 (and, on a worker given less than the
-   memory above, its limit): the envelope still cannot finalize there, and the retry needs it.
+   finish"). What remains is the cause, on a worker given less than the memory above or a page
+   limit raised past what the worker finalizes: the envelope still cannot finalize there, and the
+   retry needs it.
 4. **The database queue's `retry_after` (90 s) is shorter than the job timeout (600 s).** With
    more than one worker on the same queue, a finalization still running after 90 seconds is
    handed to a second worker, which records it as failed (`tries = 1`) without touching the

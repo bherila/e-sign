@@ -248,9 +248,10 @@ image-heavy sets at 100 MiB peaked at 839–841 MiB of PHP memory, above the 800
 headroom, so **`-d memory_limit=1280M` on the queue-worker line** is the measured recommendation.
 On a host that cannot start a document-read child (`document_isolation` falls back to in-process)
 the peak is about 90 MiB higher. The account's own memory limit (CloudLinux LVE, for example)
-counts the whole process tree, child included: about 950 MiB at the ceilings. Sets of more than
-about 3,000 pages in all are not finalized within 1G at all; see the capacity document's
-follow-ups.
+counts the whole process tree, child included: about 950 MiB at the ceilings. Sets are held to
+`ESIGN_DOCUMENTS_MAX_SET_PAGES` (default 1,500) pages at admission. A 1G worker finalized up to
+about 3,000, so you can raise it that far on this profile and no further; see the capacity
+document.
 
 For the **CLI** SAPI the cron lines run under, the limit is on each cron line itself
 (`-d memory_limit=1G`, above), because no ini file next to the application is read by the CLI.

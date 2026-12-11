@@ -64,6 +64,18 @@ final class InvalidEnvelopeSnapshot extends SigningException
         );
     }
 
+    /**
+     * A set, or a single document, over `esign.documents.max_set_pages` (issue #298). The same
+     * reason as a draft's set change refused for pages.
+     */
+    public static function tooManyPages(int $pages, int $max): self
+    {
+        return new self(
+            'A document set has at most '.$max.' pages in all, and this one has '.$pages.'.',
+            DocumentSetChangeRejected::TOO_MANY_PAGES,
+        );
+    }
+
     public static function unknownDocumentRevision(int $revisionId): self
     {
         return new self(

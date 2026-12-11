@@ -192,7 +192,7 @@ appears only when there is something structured to say. This is **not** the nati
 | `too_soon` | 429 | A resend inside the cooldown after the last invitation or reminder to that recipient (`details.retry_after`, `details.recipient`, and a `Retry-After` header) |
 | `no_document_available` | 409 | Asked for a document before the request was sent |
 | `request_too_large` | 413 | The request body is over this surface's 6 MiB ceiling |
-| `document_set_too_large` | 413 | A set over 100 MB, or an upload's bytes over its declared `file_size` |
+| `document_set_too_large` | 413 | A set over 100 MB, a set over this deployment's page limit (`details.reason: max_pages_exceeded`, `details.pages`, `details.max_pages`; default 1,500 pages), or an upload's bytes over its declared `file_size` |
 | `unprocessable_entity` | 422 | Not sendable, or a template with no published version (`details.problems`) |
 | `validation_failed` | 422 | `create-and-send` two-phase validation; see below |
 | `unsupported` | 501 | Declared upstream, not implemented here (`details.unsupported_option`) |
@@ -374,7 +374,9 @@ not (`501`, `content_type`).
 
 ### A draft's documents
 
-A request may carry up to 20 documents and 100 MB (issue #163). `fields[].page_number` counts
+A request may carry up to 20 documents and 100 MB (issue #163), and up to 1,500 pages in all
+(`ESIGN_DOCUMENTS_MAX_SET_PAGES`; issue #298, not an upstream limit). Adding a document that would
+take the set over it is `413 document_set_too_large`. `fields[].page_number` counts
 across the whole set: the first document's pages are 1..n, the second's start at n+1. While the
 request is a draft its documents can change; every change goes through the same state machine
 as a send, under the request's lock, and answers the whole set and its two counters:

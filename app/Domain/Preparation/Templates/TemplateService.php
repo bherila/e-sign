@@ -774,12 +774,22 @@ final readonly class TemplateService
             }
         }
 
-        return DocumentSet::of(array_map(static fn (array $member): array => [
+        $set = DocumentSet::of(array_map(static fn (array $member): array => [
             'revision_id' => (int) $member[1]->getKey(),
             'title' => (string) $member[0]->title,
             'sha256' => $member[1]->sha256,
             'page_count' => max(1, (int) $member[1]->page_count),
         ], $members));
+
+        // Every agreement sent from this version is held to it again when it is created; this
+        // refuses the version now rather than every send from it later (issue #298).
+        if ($set->totalPages() > DocumentSet::maxPages()) {
+            throw TemplateStateException::documentSetInvalid(
+                'a document set has at most '.DocumentSet::maxPages().' pages in all, and this one has '.$set->totalPages().'.',
+            );
+        }
+
+        return $set;
     }
 
     /**

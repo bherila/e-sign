@@ -149,7 +149,7 @@ enum FirmaErrorCode: string
      */
     case RequestTooLarge = 'request_too_large';
 
-    /** A document set over 100 MB, or an upload over its own limit. */
+    /** A document set over 100 MB or over the set page limit, or an upload over its own limit. */
     case DocumentSetTooLarge = 'document_set_too_large';
 
     /* ------------------------------------------------------------------------ 429 */

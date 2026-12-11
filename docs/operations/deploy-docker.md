@@ -276,10 +276,15 @@ they do not finalize. Measured at the admitted ceilings at 1280M ([capacity.md](
 | One document at the per-document ceilings (32 MiB, 500 pages) | 269–332 MiB | 361–396 MiB | yes, with headroom |
 | A set of up to 500 pages at the 100 MiB and 20-document ceilings, image-heavy / text-heavy | 841 / 558–559 MiB | 870–878 / 643–658 MiB | yes, with headroom |
 | A set of 1,500 pages, 6 / 94 MiB image-heavy, 96 MiB text-heavy | 413 / 1,028 / 793 MiB | 456 / 1,054 / 811 MiB | yes; the 94 MiB image-heavy set without headroom |
-| A set of 10,000 pages | – | 1,277 MiB | **no**, on every profile: `finalization_failed`, because reading back the combined output exceeds the per-read budget (a page limit per set, #298, refuses it at admission instead) |
+| A set of 10,000 pages, only with `ESIGN_DOCUMENTS_MAX_SET_PAGES` raised that far (refused at admission by default since #298) | – | 1,277 MiB | **no**, on every profile: `finalization_failed`, because reading back the combined output exceeds the per-read budget |
 
-Before issue #297 the worker had the same 512M as the other roles and ran out of memory on any
-set above about 50 MiB or 1,500 pages, after every signer had signed.
+Pages are bounded at admission to match: a set of more than `ESIGN_DOCUMENTS_MAX_SET_PAGES`
+(default 1,500) pages is refused before anyone is invited (#298). With that bound and the 100 MiB
+set ceiling, the worker at 1280M finalizes every set admission accepts. Before issue #297 the
+worker had the same 512M as the other roles and ran out of memory on any set above about 50 MiB
+or 1,500 pages, after every signer had signed. If you raise the page limit, measure first
+([capacity.md](capacity.md)): a 1G worker finalized up to about 3,000 pages, and 4,000 ran it out
+of memory.
 
 **How it is set.** The entrypoint starts the worker's `queue:work` with
 `php -d memory_limit="${ESIGN_WORKER_MEMORY_LIMIT:-1280M}"`. `-d` wins over every ini file, so
@@ -314,7 +319,7 @@ each file is streamed from storage into a private staging file (`0600`, in a `07
 | | At the ceilings | Where the number comes from |
 |---|---|---|
 | Largest single document | 32 MiB | `ESIGN_DOCUMENTS_MAX_BYTES` (`config/esign.php` → `documents.max_bytes`) |
-| Largest document set | 20 documents, 100 MiB of reviewed revisions | `DocumentSet::MAX_DOCUMENTS`, `DocumentSet::MAX_TOTAL_BYTES` |
+| Largest document set | 20 documents, 100 MiB of reviewed revisions, 1,500 pages | `DocumentSet::MAX_DOCUMENTS`, `DocumentSet::MAX_TOTAL_BYTES`, `ESIGN_DOCUMENTS_MAX_SET_PAGES` |
 | Export members | about 300 MiB: the reviewed revisions, one executed PDF per set member, and the combined executed PDF (each executed PDF is its revisions plus the completion report); about 400 MiB when normalization keeps a separate original upload per document | `EvidenceExporter` |
 | PHP memory (`memory_limit`) | about 1–2 MiB over the request's baseline, independent of the export's size | `tests/Feature/Evidence/EvidenceExportMemoryTest.php` measures 1.2 MB of peak growth exporting 48 MiB of incompressible members; the previous in-memory exporter grew by 101 MB on the same set, about twice the member total, which at the ceilings (600–800 MiB) is over the shipped 512 MB `memory_limit` |
 | Temporary space (`/tmp`) | about twice the member total, 600–800 MiB, at the moment the archive is closed: the staged copies plus the archive itself (PDF members barely compress) | The staged copies are removed before the response starts; the archive when the download finishes or the request ends |

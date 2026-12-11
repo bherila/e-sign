@@ -25,6 +25,9 @@ final readonly class DocumentSet
 
     public const MAX_TOTAL_BYTES = 100 * 1024 * 1024;
 
+    /** {@see maxPages()} when nothing is configured. */
+    public const DEFAULT_MAX_PAGES = 1_500;
+
     /** The canonical encoding the set digest is computed under. */
     public const ENCODING = 'esign.document_set.v1';
 
@@ -80,6 +83,22 @@ final readonly class DocumentSet
         }
 
         return new self($entries);
+    }
+
+    /**
+     * The most pages a set may have in all, every member added up (issue #298):
+     * `esign.documents.max_set_pages`, at least 1.
+     *
+     * Ours, not upstream's, and configurable, because it is what a deployment's worker can
+     * finalize: memory grows with pages much faster than with bytes, and a set over it fails
+     * only after everyone has signed (docs/operations/capacity.md). It is an admission limit:
+     * envelope creation, a draft's set changes and a template version's set are held to it, so a
+     * sender is refused before anyone is invited. Nothing that reads a set already admitted
+     * checks it, so lowering it never strands an envelope that was sent.
+     */
+    public static function maxPages(): int
+    {
+        return max(1, (int) config('esign.documents.max_set_pages', self::DEFAULT_MAX_PAGES));
     }
 
     public function isMultiple(): bool

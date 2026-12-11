@@ -16,6 +16,7 @@ use App\Domain\Preparation\Documents\DocumentIntake;
 use App\Domain\Preparation\Documents\DocumentSet;
 use App\Domain\Preparation\Documents\Models\Document;
 use App\Domain\Preparation\Documents\Models\DocumentRevision;
+use App\Domain\Signing\Exceptions\DocumentSetChangeRejected;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\URL;
 use Throwable;
@@ -272,6 +273,29 @@ final readonly class FirmaDocumentUploads
         }
 
         return $resolved;
+    }
+
+    /**
+     * Refuse a new set over the page limit (issue #298), answered as upstream answers a set that is
+     * too large. Only creation asks: a change to a draft is held to the limit by the state machine,
+     * which lets a change that adds no pages through, so a draft admitted under a higher limit can
+     * still be edited. Envelope creation checks it again, for every surface.
+     *
+     * @param  list<array{upload: FirmaDocumentUpload, document: Document, revision: DocumentRevision}>  $resolved
+     *
+     * @throws FirmaException
+     */
+    public function assertWithinPageLimit(array $resolved): void
+    {
+        $pages = array_sum(array_map(static fn (array $member): int => (int) $member['revision']->page_count, $resolved));
+
+        if ($pages > DocumentSet::maxPages()) {
+            throw FirmaException::of(
+                FirmaErrorCode::DocumentSetTooLarge,
+                'The documents total '.$pages.' pages, over the '.DocumentSet::maxPages().'-page limit for a set.',
+                ['reason' => DocumentSetChangeRejected::TOO_MANY_PAGES, 'pages' => $pages, 'max_pages' => DocumentSet::maxPages()],
+            );
+        }
     }
 
     /**

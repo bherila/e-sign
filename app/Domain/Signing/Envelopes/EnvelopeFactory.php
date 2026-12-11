@@ -165,7 +165,8 @@ final readonly class EnvelopeFactory
 
     /**
      * The snapshot's documents as a set, each member checked as the first one always was: it
-     * exists, it is this workspace's, and it has a known page count. Within the set's limits.
+     * exists, it is this workspace's, and it has a known page count. Within the set's limits,
+     * including its page limit.
      *
      * @throws InvalidEnvelopeSnapshot
      */
@@ -188,12 +189,12 @@ final readonly class EnvelopeFactory
         }
 
         if (count($revisions) === 1) {
-            return DocumentSet::of([[
+            return self::withinPageLimit(DocumentSet::of([[
                 'revision_id' => (int) $first->getKey(),
                 'title' => (string) ($first->document?->title ?? $snapshot->title),
                 'sha256' => $first->sha256,
                 'page_count' => max(1, (int) $first->page_count),
-            ]]);
+            ]]));
         }
 
         $bytes = 0;
@@ -223,7 +224,23 @@ final readonly class EnvelopeFactory
             );
         }
 
-        return DocumentSet::of($members);
+        return self::withinPageLimit(DocumentSet::of($members));
+    }
+
+    /**
+     * The set's page limit (issue #298), for a set of one as for any other. Every envelope is
+     * created here, so this is where every sender is refused before anyone is invited; nothing
+     * after creation checks it again.
+     *
+     * @throws InvalidEnvelopeSnapshot
+     */
+    private static function withinPageLimit(DocumentSet $set): DocumentSet
+    {
+        if ($set->totalPages() > DocumentSet::maxPages()) {
+            throw InvalidEnvelopeSnapshot::tooManyPages($set->totalPages(), DocumentSet::maxPages());
+        }
+
+        return $set;
     }
 
     private function createRecipient(
