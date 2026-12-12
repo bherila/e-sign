@@ -160,7 +160,7 @@ final readonly class DocumentIntake
             Workspace::query()->whereKey($workspace->getKey())->lockForUpdate()->firstOrFail();
             $maxCount = (int) config('esign.documents.workspace_original_count');
             $maxBytes = (int) config('esign.documents.workspace_original_bytes');
-            $sizes = Document::query()->inWorkspace($workspace)->limit(max(1, $maxCount))->lockForUpdate()->pluck('original_bytes');
+            $sizes = Document::query()->withTrashed()->inWorkspace($workspace)->limit(max(1, $maxCount))->lockForUpdate()->pluck('original_bytes');
             if ($sizes->count() >= $maxCount || $staged->bytes > $maxBytes - $sizes->sum()) {
                 throw ValidationException::withMessages(['document' => 'The workspace has reached its original document storage limit.']);
             }

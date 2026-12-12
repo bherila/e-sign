@@ -80,7 +80,7 @@ class DocumentIntakeTest extends TestCase
     public function test_the_count_limit_is_per_workspace(): void
     {
         config(['esign.documents.workspace_original_count' => 1]);
-        $this->intake('single-page-letter');
+        $this->intake('single-page-letter')->delete();
         $other = Workspace::factory()->create();
         app(DocumentIntake::class)->intakeBytes($other, PdfFixtures::bytes('single-page-letter'), 'Other', AuditActor::system('test'));
         $this->expectException(ValidationException::class);
