@@ -9,6 +9,7 @@ use App\Domain\Preparation\Preflight\PreflightLimits;
 use App\Domain\Preparation\TcPdf\TcPdfPreflight;
 use PHPUnit\Framework\Attributes\DataProviderExternal;
 use PHPUnit\Framework\TestCase;
+use Tests\Support\MalformedPagePdfs;
 use Tests\Support\PdfBombFixtures;
 
 /**
@@ -33,6 +34,15 @@ final class PdfPreflightLimitsTest extends TestCase
     private const PER_STREAM_BYTES = 2 * 1_048_576;
 
     private const MAX_OBJECTS = 1_000;
+
+    public function test_incomplete_inspection_of_nested_metadata_is_refused(): void
+    {
+        $preflight = new TcPdfPreflight(self::limits());
+        self::assertTrue($preflight->inspect(MalformedPagePdfs::nestedMetadata(31))->isAccepted());
+        $report = $preflight->inspect(MalformedPagePdfs::nestedMetadata(32));
+        self::assertSame([PreflightCode::Unparseable->value], $report->rejectionCodes());
+        self::assertStringContainsString('nested too deeply', $report->rejectionMessage());
+    }
 
     private static function limits(): PreflightLimits
     {

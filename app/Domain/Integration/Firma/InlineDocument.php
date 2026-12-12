@@ -17,6 +17,15 @@ final class InlineDocument
      */
     public static function decode(string $base64, string $member = 'document'): string
     {
+        // Bound every copy, including whitespace and data URL parsing.
+        $encodedLimit = 4 * intdiv(FirmaProfile::MAX_INLINE_DOCUMENT_BYTES + 2, 3);
+        if (strlen($base64) > $encodedLimit + strlen('data:application/pdf;base64,')) {
+            throw FirmaException::of(
+                FirmaErrorCode::InvalidRequest,
+                'The inline `'.$member.'` exceeds the encoded size limit. Upload a larger file in two steps via `POST /documents`.',
+            );
+        }
+
         // Data URLs turn up in practice even where the contract says base64.
         $payload = preg_replace('#^data:application/pdf;base64,#i', '', trim($base64)) ?? $base64;
         $bytes = base64_decode(strtr($payload, '-_', '+/'), true);
