@@ -111,8 +111,7 @@ final readonly class TcPdfPreflight implements PdfPreflight
         }
 
         try {
-            // Objects reached through an /ObjStm are stored by the parser without passing
-            // through the seam the budget charges, so the total is re-checked here. The
+            // Recheck the materialized graph independently of the parser reservations. The
             // budget owns the message either way, so the same ceiling reads the same way
             // whichever path found it.
             if ($this->limits->maxObjects > 0 && $objectCount > $this->limits->maxObjects) {

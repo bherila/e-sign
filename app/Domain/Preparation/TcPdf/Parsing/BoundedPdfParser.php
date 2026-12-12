@@ -30,18 +30,16 @@ use Com\Tecnick\Pdf\Parser\Parser;
  *  - `getIndirectObject()` is called once per object as it is read, which is where the
  *    object ceiling is charged and where the wall-clock and memory backstops tick.
  *
- * Known gap, covered by the backstops rather than by this class: the library parses the
- * bodies it extracts from an `/ObjStm` in a nested `new self(...)` instance, which is a
- * plain `Parser` and therefore does not charge this budget. A stream object inside an
- * object stream is invalid per ISO 32000-1 §7.5.7, so nothing legitimate takes that path,
- * but a crafted document can. Its inflation is still bounded per stream by
- * `max_stream_size`, and the aggregate exposure is bounded by the time and memory
- * backstops. Recorded in docs/security/review-2026-09.md under U-1.
+ * The library parses compressed object bodies in isolated parser instances. Reserve
+ * those objects and rule out nested stream decoding before handing the container back.
  *
  * @phpstan-import-type RawObjectArray from \Com\Tecnick\Pdf\Parser\Process\RawObject
  */
 final class BoundedPdfParser extends Parser
 {
+    /** @var array<string, bool> Object stream references and whether their bodies have been charged. */
+    private array $containers = [];
+
     /**
      * @param  PreflightBudget  $budget  Shared with the caller, which reads the totals afterwards.
      * @param  bool  $ignoreFilterErrors  Mirrors the `ignore_filter_errors` config, which the
@@ -75,6 +73,12 @@ final class BoundedPdfParser extends Parser
         $entries = $data['xref'] ?? null;
         if (is_array($entries)) {
             $this->budget->assertDeclaredObjects(count($entries));
+            // Follow the parser's compressed-object locators even without /Type.
+            foreach ($entries as $locator) {
+                if (is_string($locator) && preg_match('/^(\d+_\d+)_\d+$/', $locator, $match) === 1) {
+                    $this->containers[$match[1]] ??= false;
+                }
+            }
         }
 
         return $data;
@@ -112,7 +116,59 @@ final class BoundedPdfParser extends Parser
         $this->budget->step();
         $this->budget->countObject($obj_ref);
 
-        return parent::getIndirectObject($obj_ref, $offset, $decoding);
+        $object = parent::getIndirectObject($obj_ref, $offset, $decoding);
+        if (isset($this->containers[$obj_ref])) {
+            $this->checkContainer($obj_ref, $object);
+        }
+
+        return $object;
+    }
+
+    /**
+     * Mirror the library's selection of the final dictionary and decoded stream.
+     * A container may be fetched first without decoding, then again for its contents.
+     *
+     * @param  array<int, RawObjectArray>  $object
+     */
+    private function checkContainer(string $reference, array $object): void
+    {
+        $dictionary = [];
+        $payload = null;
+        foreach ($object as $token) {
+            if ($token[0] === '<<' && is_array($token[1])) {
+                $dictionary = $token[1];
+            }
+            if ($token[0] === 'stream' && is_array($token[3] ?? null)) {
+                $payload = $token[3][0] ?? null;
+            }
+        }
+        if (! is_string($payload)) {
+            return;
+        }
+
+        // ISO 32000-1 §7.5.7 prohibits streams inside object streams. Reject a
+        // possible stream opener conservatively, including in ambiguous strings.
+        if (preg_match('/stream[ \t]*\r?\n/', $payload) !== 0) {
+            throw new ParserException('Possible nested stream in a compressed object.');
+        }
+
+        if ($this->containers[$reference]) {
+            return;
+        }
+        $count = 0;
+        for ($i = 0; $i < count($dictionary); $i += 2) {
+            $key = $dictionary[$i] ?? null;
+            $value = $dictionary[$i + 1] ?? null;
+            if (is_array($key) && $key[0] === '/' && $key[1] === 'N'
+                && is_array($value) && $value[0] === 'numeric' && is_scalar($value[1])) {
+                $count = (int) $value[1];
+            }
+        }
+        if ($count > 0) {
+            $this->budget->assertDeclaredObjects($count);
+            $this->budget->absorb(0, $count);
+            $this->containers[$reference] = true;
+        }
     }
 
     /**
