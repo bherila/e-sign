@@ -15,6 +15,16 @@ use PHPUnit\Framework\TestCase;
  */
 final class WebhookTransportOptionsTest extends TestCase
 {
+    public function test_response_transfer_stops_at_the_declared_or_received_byte_limit(): void
+    {
+        $options = WebhookTransport::transportOptions($this->destination());
+        $this->assertFalse($options['decode_content']);
+        $progress = $options['progress'];
+        $this->assertFalse($progress(65_536, 65_536));
+        $this->assertTrue($progress(65_537, 0));
+        $this->assertTrue($progress(0, 65_537));
+    }
+
     public function test_redirects_are_refused_at_every_layer(): void
     {
         $options = WebhookTransport::transportOptions($this->destination());

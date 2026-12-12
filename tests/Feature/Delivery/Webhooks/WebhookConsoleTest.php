@@ -11,6 +11,7 @@ use App\Domain\Delivery\Webhooks\Jobs\DeliverWebhook;
 use App\Domain\Delivery\Webhooks\Models\OutboxEvent;
 use App\Domain\Delivery\Webhooks\Models\WebhookDelivery;
 use App\Domain\Delivery\Webhooks\Models\WebhookEndpoint;
+use App\Domain\Delivery\Webhooks\WebhookEndpointManager;
 use App\Domain\Delivery\Webhooks\WebhookSecret;
 use App\Domain\Identity\Models\Workspace;
 use Carbon\CarbonImmutable;
@@ -34,6 +35,21 @@ class WebhookConsoleTest extends TestCase
         parent::setUp();
 
         Queue::fake();
+    }
+
+    public function test_endpoint_audits_keep_the_host_without_the_path_or_query(): void
+    {
+        $manager = app(WebhookEndpointManager::class);
+        [$endpoint] = $manager->create(Workspace::factory()->create(), 'https://203.0.113.10/private-path?ref=first-value');
+        $manager->update($endpoint, ['url' => 'https://203.0.113.10/private-path?ref=second-value']);
+        $rows = $this->getConnection()->table('esign_audit_events')->whereIn('action', ['webhook.endpoint.created', 'webhook.endpoint.updated'])->get();
+        $this->assertCount(2, $rows);
+        foreach ($rows as $row) {
+            $json = json_encode($row, JSON_THROW_ON_ERROR);
+            $this->assertStringContainsString('203.0.113.10', $json);
+            $this->assertStringNotContainsString('private-path', $json);
+            $this->assertStringNotContainsString('ref=', $json);
+        }
     }
 
     public function test_creating_an_endpoint_prints_the_secret_once_and_audits_the_change(): void

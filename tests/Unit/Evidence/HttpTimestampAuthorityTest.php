@@ -7,6 +7,7 @@ namespace Tests\Unit\Evidence;
 use App\Domain\Evidence\Sealing\Exceptions\TimestampAuthorityDestinationException;
 use App\Domain\Evidence\Sealing\Exceptions\TimestampAuthorityNotConfiguredException;
 use App\Domain\Evidence\Sealing\HttpTimestampAuthority;
+use App\Domain\Evidence\Sealing\TimestampResponseBuffer;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -19,6 +20,18 @@ use PHPUnit\Framework\TestCase;
  */
 final class HttpTimestampAuthorityTest extends TestCase
 {
+    public function test_the_timestamp_sink_stops_at_the_cumulative_limit(): void
+    {
+        $buffer = new TimestampResponseBuffer;
+        $handle = curl_init();
+        $this->assertNotFalse($handle);
+        $chunk = str_repeat('x', 524_288);
+        $this->assertSame(524_288, $buffer->write($handle, $chunk));
+        $this->assertSame(524_288, $buffer->write($handle, $chunk));
+        $this->assertSame(0, $buffer->write($handle, 'x'));
+        $this->assertSame($chunk.$chunk, $buffer->body());
+    }
+
     public function test_an_empty_url_means_the_deployment_cannot_produce_b_t(): void
     {
         $authority = new HttpTimestampAuthority('');
