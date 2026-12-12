@@ -87,6 +87,7 @@ class SendOutboundMailTest extends TestCase
         $mail->refresh();
 
         $this->assertSame(MailState::SentToProvider, $mail->state);
+        $this->assertNull($mail->context['action_url']);
         $this->assertSame('array', $mail->mailer);
         $this->assertSame(1, $mail->attempts);
         $this->assertNull($mail->last_error);
@@ -120,6 +121,14 @@ class SendOutboundMailTest extends TestCase
      * ten minutes it is worth anything". Every code ever mailed was in the database, and in
      * every backup, indefinitely.
      */
+    public function test_a_reminder_loses_its_action_url_at_provider_acceptance(): void
+    {
+        $mail = OutboundMail::factory()->create(['kind' => MailKind::Reminder]);
+        $this->assertNotNull($mail->context['action_url']);
+        $mail->markSentToProvider('array', 'synthetic');
+        $this->assertNull($mail->refresh()->context['action_url']);
+    }
+
     public function test_a_one_time_code_does_not_outlive_the_message_that_carried_it(): void
     {
         config()->set('mail.default', 'array');
@@ -253,6 +262,7 @@ class SendOutboundMailTest extends TestCase
 
         $mail->refresh();
 
+        $this->assertNotNull($mail->context['action_url']);
         // Still queued, because nothing has been handed over. Calling this anything else
         // would be a claim the application cannot support.
         $this->assertSame(MailState::Queued, $mail->state);

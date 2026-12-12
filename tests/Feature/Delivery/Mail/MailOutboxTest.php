@@ -230,7 +230,7 @@ class MailOutboxTest extends TestCase
 
         $original = OutboundMail::factory()
             ->inState(MailState::Bounced)
-            ->create(['message_id' => 'original@mail.example.test', 'attempts' => 3]);
+            ->create(['kind' => MailKind::Completed, 'message_id' => 'original@mail.example.test', 'attempts' => 3]);
 
         $copy = $this->outbox->resend($original);
 
