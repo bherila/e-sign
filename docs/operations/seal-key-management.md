@@ -30,7 +30,7 @@ Everything lives in `config/esign.php` under `seal` and `tsa`, read from the env
 | `ESIGN_SEAL_KEY_ID` | Versioned identifier for the material below. **Recorded on every artifact.** Required. |
 | `ESIGN_SEAL_CERTIFICATE_PATH` | PEM X.509 certificate of the seal. |
 | `ESIGN_SEAL_PRIVATE_KEY_PATH` | PEM private key matching it. |
-| `ESIGN_SEAL_PRIVATE_KEY_PASSPHRASE` | Passphrase for an encrypted key; empty for an unencrypted one. |
+| `ESIGN_SEAL_PRIVATE_KEY_PASSPHRASE` | Use the worker-only `/etc/esign/seal.env` for an encrypted key. Supply an empty file for an unencrypted key. |
 | `ESIGN_SEAL_CHAIN_PATH` | Optional PEM bundle above the seal certificate, leaf first. Embedded in the CMS so a relying party can build a path. |
 | `ESIGN_SEAL_DIGEST_ALGORITHM` | `sha256` (default), `sha384`, or `sha512`. SHA-1 is not offered. |
 | `ESIGN_SEAL_RETIRED_KEYS` | Certificates of key versions this deployment has retired, so their artifacts stay verifiable. Comma-separated `key-id\|certificate-path[\|chain-path]` entries. **Certificates only — never a retired private key.** |
@@ -390,7 +390,7 @@ services:
     # and `esign:seal:attest` at start. Do not replace it with a bare `php artisan queue:work`,
     # which serves `default` only and never sends mail.
     command: ["worker"]
-    env_file: /etc/esign/esign.env
+    env_file: [/etc/esign/esign.env, /etc/esign/seal.env]
     volumes:
       # Dated subdirectory from day one, so the first rotation adds a mount instead of
       # rearranging the ones that already exist.

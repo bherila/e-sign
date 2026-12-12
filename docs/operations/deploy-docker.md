@@ -197,21 +197,31 @@ and checks that the worker holds neither half.
 
 Nothing is issued or refused differently: the same pair signs and verifies in the same role.
 
-### Document sealing — **worker only in principle; every container gets these vars, but only `esign-worker` mounts the files they point at**
+### Document sealing
+
+Before deploying this Compose example, provision a restricted worker file at
+`/etc/esign/seal.env` (owner read/write only). Put only `ESIGN_SEAL_PRIVATE_KEY_PASSPHRASE`
+there. For an unencrypted key, supply an empty file. Keep the remaining settings below in
+`/etc/esign/esign.env`.
+
+For existing installations, provision the worker file first, remove the passphrase from
+the shared file and update the Compose definition together. Recreate all long-running
+containers, then confirm a fresh worker attestation before sending documents. Review any
+previous distribution of the shared file for rotation under the seal key management procedure.
+Avoid printing resolved production Compose configuration because it includes secret values.
 
 | Variable | Notes |
 |---|---|
 | `ESIGN_SEAL_KEY_ID` | Versioned identifier recorded on every artifact. |
 | `ESIGN_SEAL_CERTIFICATE_PATH` | `/keys/seal.crt` — see key directory contract below. |
 | `ESIGN_SEAL_PRIVATE_KEY_PATH` | `/keys/seal.key`. |
-| `ESIGN_SEAL_PRIVATE_KEY_PASSPHRASE` | **Secret.** Empty if the key is unencrypted (not recommended). |
 | `ESIGN_SEAL_CHAIN_PATH` | `/keys/seal-chain.pem`, optional. |
 | `ESIGN_SEAL_DIGEST_ALGORITHM` | `sha256`, `sha384`, or `sha512`. |
 | `ESIGN_SEAL_RETIRED_KEYS` | Certificates of key versions retired by an earlier rotation, so their artifacts stay verifiable. Blank until the first rotation. Comma-separated `key-id\|certificate-path[\|chain-path]`. **Certificates only.** |
 | `ESIGN_SEAL_READINESS` | **`attested` in this layout.** See "Seal readiness" below. |
 | `ESIGN_SEAL_READINESS_MAX_AGE_MINUTES` | Optional, default `15`: how old the worker's last check may be before the send gate stops trusting it. |
 
-`esign` and `esign-scheduler` receive these same variables (one shared env file) but never mount
+The web, scheduler and migration services override any leftover shared passphrase with an empty string and never mount
 `/keys`, so the paths simply do not resolve there: a non-worker container asked to seal fails,
 which cannot happen in the state machine but is a second line of defense. Because the key is not
 there, `signing_material` in the web role's `/health/ready` does not try to open it: with

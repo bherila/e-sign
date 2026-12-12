@@ -8,6 +8,8 @@
 #       docker buildx imagetools inspect ghcr.io/bherila/e-sign:<tag> --format '{{.Manifest.Digest}}'
 #   - /etc/esign/esign.env is the env file every service shares; see
 #     docs/operations/deploy-docker.md for its contract. It never holds a signing key.
+#   - /etc/esign/seal.env holds ESIGN_SEAL_PRIVATE_KEY_PASSPHRASE for esign-worker alone.
+#     Keep it out of esign.env. Supply an empty seal.env for an unencrypted key.
 #   - /etc/esign/keys is mounted read-only into esign-worker ONLY. Nothing else in this stack
 #     (including esign and esign-scheduler) ever sees the seal key; that is the whole
 #     point of running worker as a separate container. ESIGN_SEAL_CERTIFICATE_PATH,
@@ -66,6 +68,9 @@ services:
     <<: *esign-image
     container_name: esign
     command: ["web"]
+    # Mask any leftover entry during migration from the shared file.
+    environment:
+      ESIGN_SEAL_PRIVATE_KEY_PASSPHRASE: ""
     # The shared env file, then the OAuth signing pair, which only this role reads (see the
     # contract above). `required: false`: a deployment without agent OAuth has no such file, and
     # moving it aside (then recreating this service) is how OAuth is turned off.
@@ -87,6 +92,9 @@ services:
     <<: *esign-image
     container_name: esign-worker
     command: ["worker"]
+    env_file:
+      - /etc/esign/esign.env
+      - /etc/esign/seal.env
     # The only service that mounts signing key material, and only read-only. See
     # docs/operations/deploy-docker.md for file names/permissions inside /etc/esign/keys.
     volumes:
@@ -106,6 +114,9 @@ services:
     <<: *esign-image
     container_name: esign-scheduler
     command: ["scheduler"]
+    # Mask any leftover entry during migration from the shared file.
+    environment:
+      ESIGN_SEAL_PRIVATE_KEY_PASSPHRASE: ""
     # deploy:
     #   resources:
     #     limits:
@@ -121,4 +132,7 @@ services:
     profiles: [release]
     # Migrate, then `bherila-auth:provider-identity-cutover check` (.docker/scripts/entrypoint.sh).
     command: ["release"]
+    # Mask any leftover entry during migration from the shared file.
+    environment:
+      ESIGN_SEAL_PRIVATE_KEY_PASSPHRASE: ""
     restart: "no"
