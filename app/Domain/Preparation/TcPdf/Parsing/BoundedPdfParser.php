@@ -75,7 +75,7 @@ final class BoundedPdfParser extends Parser
             $this->budget->assertDeclaredObjects(count($entries));
             // Follow the parser's compressed-object locators even without /Type.
             foreach ($entries as $locator) {
-                if (is_string($locator) && preg_match('/^(\d+_\d+)_\d+$/', $locator, $match) === 1) {
+                if (is_string($locator) && preg_match('/\A(\d+_\d+)_\d+\n?\z/', $locator, $match) === 1) {
                     $this->containers[$match[1]] ??= false;
                 }
             }
