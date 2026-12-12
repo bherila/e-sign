@@ -72,11 +72,11 @@ final class IllegalTransition extends SigningException
      * still owns the transition and the event; this only refuses to add to an envelope the
      * sweep is going to close.
      */
-    public static function envelopeExpired(CarbonImmutable $expiresAt): self
+    public static function envelopeExpired(CarbonImmutable $expiresAt, string $transition = 'accept'): self
     {
         return new self(
             'This envelope expired at '.$expiresAt->toIso8601String().'.',
-            'accept',
+            $transition,
             'expired',
         );
     }
