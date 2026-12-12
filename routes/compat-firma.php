@@ -152,6 +152,7 @@ Route::prefix(FirmaProfile::BASE_PATH)
                     Route::patch('/{id}', [SigningRequestController::class, 'update'])->name('update');
                     Route::post('/{id}/send', [SigningRequestController::class, 'send'])->name('send');
                     Route::post('/{id}/cancel', [SigningRequestController::class, 'cancel'])->name('cancel');
+                    Route::post('/{id}/cancel-if-unsigned', [SigningRequestController::class, 'cancelIfUnsigned'])->name('cancel-if-unsigned');
                     Route::post('/{id}/resend', [SigningRequestController::class, 'resend'])->name('resend');
 
                     // A draft's document set (issue #182). `order` is declared before

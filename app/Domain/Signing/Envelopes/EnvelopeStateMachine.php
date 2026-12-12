@@ -937,15 +937,24 @@ final readonly class EnvelopeStateMachine
      *
      * @throws IllegalTransition|StaleEnvelope
      */
-    public function cancel(Envelope $envelope, ?string $reason = null, ?int $expectedVersion = null): TransitionResult
+    public function cancel(Envelope $envelope, ?string $reason = null, ?int $expectedVersion = null, bool $onlyIfUnsigned = false): TransitionResult
     {
         $reason = $this->reason($reason);
 
         return $this->withLockedEnvelope(
             $envelope,
             $expectedVersion,
-            function (Envelope $locked) use ($envelope, $reason): TransitionResult {
+            function (Envelope $locked) use ($envelope, $reason, $onlyIfUnsigned): TransitionResult {
                 $from = $this->assertLegal('cancel', $locked);
+                // Acceptance locks this same envelope first. Use a locking read for the
+                // current recipients too, even inside an older repeatable-read transaction.
+                if ($onlyIfUnsigned && ($from === EnvelopeState::Draft
+                    || ($locked->expires_at !== null && $locked->expires_at->isPast())
+                    || $locked->recipients()->lockForUpdate()->get()->contains(
+                        static fn (EnvelopeRecipient $recipient): bool => $recipient->signed_at !== null || $recipient->state === RecipientState::Signed,
+                    ))) {
+                    throw IllegalTransition::envelope('cancel_if_unsigned', $from);
+                }
                 $now = CarbonImmutable::now();
 
                 $this->commitEnvelope($locked, [

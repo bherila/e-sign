@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature\Integration\Firma;
 
 use App\Domain\Signing\Envelopes\EnvelopeState;
+use App\Domain\Signing\Exceptions\StaleEnvelope;
 use App\Domain\Signing\Models\Envelope;
 use App\Http\Middleware\Compat\FirmaRequestSizeLimit;
 use Illuminate\Contracts\Http\Kernel;
@@ -691,6 +692,38 @@ class FirmaLifecycleTest extends TestCase
         $this->assertGreaterThanOrEqual(400, $response->status());
         $this->assertNull($response->json('signing_request_id'));
         $this->assertSame(0, Envelope::query()->count());
+    }
+
+    public function test_cancel_if_unsigned_withdraws_a_live_unsigned_request_only_once(): void
+    {
+        $scenario = FirmaFacadeScenario::create();
+        $headers = FirmaFacadeScenario::headers($scenario->credential());
+        $envelope = $scenario->sent();
+        $url = self::BASE.'/'.$envelope->public_id.'/cancel-if-unsigned';
+        $this->postJson($url, ['reason' => 'Correcting terms'], $headers)
+            ->assertOk()->assertJsonPath('signing_request_id', $envelope->public_id)
+            ->assertJsonPath('cancelled_while_unsigned', true);
+        $this->assertSame(EnvelopeState::Cancelled, $envelope->refresh()->state);
+        $this->assertSame('Correcting terms', $envelope->cancel_reason);
+        $this->postJson($url, [], $headers)->assertConflict();
+    }
+
+    public function test_cancel_if_unsigned_preserves_a_signature_even_after_an_unsigned_read(): void
+    {
+        $scenario = FirmaFacadeScenario::create();
+        $headers = FirmaFacadeScenario::headers($scenario->credential());
+        $envelope = $scenario->sent();
+        $stale = clone $envelope;
+        $buyer = $scenario->signing->recipient($envelope, 'buyer');
+        $scenario->signing->signAs($envelope, $buyer, 'session-buyer');
+
+        $this->postJson(self::BASE.'/'.$envelope->public_id.'/cancel-if-unsigned', [], $headers)->assertConflict();
+        $this->assertSame(EnvelopeState::InProgress, $envelope->refresh()->state);
+        $this->assertNull($envelope->cancelled_at);
+        $this->assertNotNull($buyer->refresh()->signed_at);
+
+        $this->expectException(StaleEnvelope::class);
+        $scenario->signing->machine()->cancel($stale, onlyIfUnsigned: true);
     }
 
     /** `/cancel`, with the reason recorded on the envelope. */

@@ -149,6 +149,16 @@ those rows are one of four recurring decisions:
 | Guard required values | Not expressed in the schema. `SigningRequestUser` carries `required_fields[]`, `missing_fields[]`, `required_read_only_fields[]`, `ready_to_send` | supported | `FirmaLifecycleTest::test_send_refuses_when_a_required_prefill_is_missing` | Send refuses when any party is not ready, and reports **every** reason at once — `422` with `details.problems` — rather than making a caller discover the next one after fixing the previous. `/users` reports the same readiness per recipient. |
 | Snapshot immutability | Not expressed in the schema; implied by the PATCH lifecycle guard | supported | `FirmaLifecycleTest::test_a_sent_request_cannot_be_patched` | Enforced by the model regardless of upstream: `Envelope::SNAPSHOT_COLUMNS` refuses a dirty snapshot column, and an envelope copies its source at creation, so a template edited tomorrow cannot change an agreement already out for signature. |
 
+### `POST /signing-requests/{id}/cancel-if-unsigned` (eSign extension, v0.2.0)
+
+Use this path for corrections to a live request before anyone signs. It accepts the same
+scope, reason and notification settings as cancellation. The state machine checks every
+recipient under the envelope lock. A draft, expired request, terminal state or any recorded
+signature returns HTTP 409. Success returns the normal cancellation response with
+`cancelled_while_unsigned: true`. Check that flag and the request ID before sending a
+replacement. If the service lacks this endpoint or its response is uncertain, stop and
+reconcile. Never retry through ordinary cancellation.
+
 ### `POST /signing-requests/{id}/cancel`
 
 | Surface | Upstream shape | Status | Fixture / test | Notes |
