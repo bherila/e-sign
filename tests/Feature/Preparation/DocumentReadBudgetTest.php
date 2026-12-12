@@ -13,6 +13,7 @@ use App\Domain\Preparation\Preflight\PreflightBudgetException;
 use App\Domain\Preparation\Preflight\PreflightCode;
 use App\Domain\Preparation\Preflight\PreflightLimits;
 use App\Domain\Preparation\TcPdf\DocumentRead;
+use App\Domain\Preparation\TcPdf\Parsing\BoundedPdfParser;
 use App\Domain\Preparation\TcPdf\Parsing\ContentStreamTokenizer;
 use App\Domain\Preparation\TcPdf\Parsing\ToUnicodeCMapReader;
 use App\Domain\Preparation\TcPdf\TcPdfAssembler;
@@ -46,6 +47,15 @@ use Tests\TestCase;
  */
 final class DocumentReadBudgetTest extends TestCase
 {
+    public function test_compressed_objects_spend_the_same_budget_as_direct_objects(): void
+    {
+        $budget = new PreflightBudget(new PreflightLimits);
+        [, $objects] = (new BoundedPdfParser($budget))->parse(PdfFixtures::bytes('object-stream'));
+
+        $this->assertNotEmpty($objects);
+        $this->assertSame(count($objects), $budget->objectCount());
+    }
+
     /**
      * Every entry point that reads a document, with the ceiling it must honour.
      *
