@@ -1010,7 +1010,7 @@ jobs:
           ESIGN_DELEGATED_ACCESS_ENABLED: 'true'
           ESIGN_DELEGATED_ACCESS_WRITES_ENABLED: 'true'
           ESIGN_DELEGATED_ACCESS_ISSUER: https://identity.example.test
-          ESIGN_DELEGATED_ACCESS_ENDPOINT: https://esign.example.test/application-access
+          ESIGN_DELEGATED_ACCESS_ENDPOINT: https://esign.example.test:18443/application-access
           ESIGN_DELEGATED_ACCESS_APPLICATION: e-sign
           ESIGN_DELEGATED_ACCESS_PUBLIC_KEYS: integration-v1|/tmp/esign-integration/integration.pub
         run: |
@@ -1027,7 +1027,7 @@ jobs:
 
           # An unsigned request must be refused over trusted TLS before the transport is tried.
           for _ in $(seq 1 30); do
-            status=$(curl -s -o /dev/null -w '%{http_code}' -X POST https://esign.example.test/application-access || true)
+            status=$(curl -s -o /dev/null -w '%{http_code}' -X POST https://esign.example.test:18443/application-access || true)
             [ "$status" = 401 ] && exit 0
             sleep 1
           done

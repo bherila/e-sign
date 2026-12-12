@@ -61,10 +61,10 @@ if ($step === 'seed') {
         'name' => 'CI e-sign',
         'secret' => Str::random(40),
         'grant_types' => ['authorization_code'],
-        'redirect_uris' => ['https://esign.example.test/auth/callback'],
+        'redirect_uris' => ['https://esign.example.test:18443/auth/callback'],
         'revoked' => false,
     ]);
-    RegisteredApplication::create(['key' => $application, 'name' => 'CI e-sign', 'launch_url' => 'https://esign.example.test', 'enabled' => true])
+    RegisteredApplication::create(['key' => $application, 'name' => 'CI e-sign', 'launch_url' => 'https://esign.example.test:18443', 'enabled' => true])
         ->clients()->attach($client->id);
     DB::table('oauth_client_grants')->insert(['oauth_client_id' => $client->id, 'subject' => $ids['actor'], 'created_at' => now(), 'updated_at' => now()]);
 
@@ -84,7 +84,7 @@ if (! defined(DelegatedContract::class.'::VERSION_3')) {
 // The application map is deployment-owned PHP configuration with no environment variable, so
 // this run's entry is set here. Everything else the transport reads comes from the environment.
 config(['delegated-access.applications' => [$application => [
-    'endpoint' => 'https://esign.example.test/application-access',
+    'endpoint' => 'https://esign.example.test:18443/application-access',
     'contract_version' => DelegatedContract::VERSION_3,
 ]]]);
 
@@ -169,7 +169,7 @@ try {
         try {
             $probe = Http::connectTimeout(3)->timeout(10)->withoutRedirecting()
                 ->withOptions(['stream' => true, 'read_timeout' => 1])
-                ->withBody('{}', 'application/json')->post('https://esign.example.test/application-access');
+                ->withBody('{}', 'application/json')->post('https://esign.example.test:18443/application-access');
             fwrite(STDERR, "probe: HTTP {$probe->status()}\n");
         } catch (Throwable $cause) {
             for (; $cause !== null; $cause = $cause->getPrevious()) {
