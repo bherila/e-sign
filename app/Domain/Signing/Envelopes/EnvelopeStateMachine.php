@@ -776,15 +776,6 @@ final readonly class EnvelopeStateMachine
 
             $from = $this->assertLegal('accept', $locked);
 
-            // The state column is not the only thing that closes an envelope. `expire()` is
-            // applied by an hourly sweep, so `expires_at` passing and the state moving are up
-            // to an hour apart; reading only the state let somebody sign inside that gap
-            // (docs/security/review-2026-09.md finding S-4). Checked here, under the same
-            // lock as everything else, so a sweep committing concurrently cannot slip past.
-            if ($locked->expires_at !== null && $locked->expires_at->lessThanOrEqualTo(CarbonImmutable::now())) {
-                throw IllegalTransition::envelopeExpired($locked->expires_at);
-            }
-
             if ($request->consentPolicyVersion !== $locked->consent_policy_version) {
                 throw new ConsentMismatch($request->consentPolicyVersion, $locked->consent_policy_version);
             }
@@ -1410,6 +1401,14 @@ final readonly class EnvelopeStateMachine
     {
         if (! in_array($locked->state->value, self::TRANSITIONS[$transition], true)) {
             throw IllegalTransition::envelope($transition, $locked->state);
+        }
+
+        // A recipient cannot change an agreement once the deadline passes,
+        // even before the hourly sweep records expiry. Use the locked row.
+        if (in_array($transition, ['submit_values', 'decline', 'accept'], true)
+            && $locked->expires_at !== null
+            && $locked->expires_at->lessThanOrEqualTo(CarbonImmutable::now())) {
+            throw IllegalTransition::envelopeExpired($locked->expires_at, $transition);
         }
 
         return $locked->state;

@@ -434,6 +434,33 @@ class EnvelopeAcceptanceTest extends TestCase
         $this->assertSame(0, RecipientAttestation::query()->count());
     }
 
+    public function test_expiry_stops_recipient_edits_and_declines_before_the_sweep(): void
+    {
+        $this->freezeTime();
+        $scenario = SigningScenario::create();
+        $envelope = $scenario->sent();
+        $buyer = $scenario->recipient($envelope, 'buyer');
+        $envelope->forceFill(['expires_at' => CarbonImmutable::now()])->save();
+        $before = $envelope->refresh()->getAttributes();
+        $recipientBefore = $buyer->refresh()->getAttributes();
+
+        foreach (['submit_values', 'decline'] as $transition) {
+            try {
+                if ($transition === 'submit_values') {
+                    $scenario->machine()->submitValues($buyer, ['buyer_ack' => true]);
+                } else {
+                    $scenario->machine()->decline($buyer, 'No.');
+                }
+                $this->fail('The deadline must close recipient writes.');
+            } catch (IllegalTransition $e) {
+                $this->assertSame('expired', $e->from);
+                $this->assertSame($transition, $e->transition);
+            }
+            $this->assertSame($before, $envelope->refresh()->getAttributes());
+            $this->assertSame($recipientBefore, $buyer->refresh()->getAttributes());
+        }
+    }
+
     public function test_a_service_supplied_required_field_is_not_demanded_from_the_recipient(): void
     {
         $scenario = SigningScenario::create();
