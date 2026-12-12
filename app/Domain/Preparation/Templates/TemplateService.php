@@ -342,29 +342,35 @@ final readonly class TemplateService
 
         $settings = $renderSettings === null ? null : RenderSettings::fromArray($renderSettings);
 
-        $current = $version->termRoles();
-        $roles = null;
-        $dropped = [];
-
-        if ($termRoles !== null) {
-            $roles = TermRoles::fromInput($termRoles, $schema ?? $version->fieldSchemaDocument());
-        } elseif ($schema instanceof FieldSchemaDocument && ! $current->isEmpty()) {
-            [$roles, $dropped] = $current->keptFor($schema);
-        }
-
-        if ($roles instanceof TermRoles && $roles->equals($current)) {
-            $roles = null;
-        }
-
         return DB::transaction(function () use (
             $version,
             $actor,
             $template,
             $schema,
             $settings,
-            $roles,
-            $dropped,
+            $termRoles,
         ): TemplateVersion {
+            // Publish takes this same lock. Derive role changes from the current
+            // draft and refuse an edit that waited behind publication.
+            $version = TemplateVersion::query()->whereKey($version->getKey())->lockForUpdate()->firstOrFail();
+            if ($version->isPublished()) {
+                throw new PublishedVersionIsImmutableException($version->public_id);
+            }
+
+            $current = $version->termRoles();
+            $roles = null;
+            $dropped = [];
+
+            if ($termRoles !== null) {
+                $roles = TermRoles::fromInput($termRoles, $schema ?? $version->fieldSchemaDocument());
+            } elseif ($schema instanceof FieldSchemaDocument && ! $current->isEmpty()) {
+                [$roles, $dropped] = $current->keptFor($schema);
+            }
+
+            if ($roles instanceof TermRoles && $roles->equals($current)) {
+                $roles = null;
+            }
+
             $changed = [];
 
             if ($schema instanceof FieldSchemaDocument) {
