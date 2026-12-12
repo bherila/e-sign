@@ -56,8 +56,14 @@ At the identity provider, register this deployment as an application. Provide:
 | Application label | the name operators and signers will see, e.g. `Acme eSign` |
 | Homepage | the application's `APP_URL` |
 | Redirect URI | exactly `<APP_URL>/auth/callback`, or whatever `OAUTH_REDIRECT_URI` is set to — an exact string, no wildcards |
-| Role-management deep link | the application's workspace members page, so the provider can link an operator straight to it |
+| Allowed origin | the exact scheme, host and port of the public eSign origin, with no path or wildcard |
+| Role-management deep link | `<APP_URL>/workspaces/<workspace-public-id>/members` (fill this in after step 3) |
 | Post-logout redirect | `<APP_URL>/`, which is where the application asks the provider to return people after sign-out |
+
+Register staging and production separately. Keep passkeys at the provider and leave the
+eSign session cookie scoped to the eSign host. Keep the provider's role-management link
+separate from the callback. A directory entry can point to the homepage until the workspace
+exists.
 
 Registration returns a client id and client secret. Put them in `.env`:
 
@@ -236,6 +242,24 @@ on to a different host during sign-out needs that host there too (`app/Http/Csp/
 
 There is no `/login` POST, no registration route, and no way to become an administrator by
 signing in.
+
+#### Check the role-management link
+
+1. As an owner, open `<APP_URL>/dashboard?all=1` and copy **Manage members** for the
+   intended workspace. The link contains its public ULID. The bootstrap slug and the
+   database row number cannot be used here.
+2. Set the provider's role-management link to that URL. Leave the registered callback
+   from step 1 unchanged.
+3. Open the link in a fresh browser profile, sign in through the provider and confirm the
+   **Members** page names that workspace. Opening the same link while already signed in
+   should go there directly. Only owners and administrators may manage members.
+4. For each environment, record the date, release, grant checks, origin and callback match,
+   and landing-page result in the private rollout record. Keep actual addresses, subject
+   identifiers, credentials and callback parameters out of public reports.
+
+[OAuthLoginTest](../../tests/Feature/Auth/OAuthLoginTest.php) covers the return to the
+workspace with a synthetic provider. The live registration and browser check still need
+to be performed for each installation.
 
 ### Standalone mode
 

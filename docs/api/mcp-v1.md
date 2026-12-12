@@ -531,10 +531,11 @@ Whatever a credential's scopes, a person's role or a workspace's settings, no MC
 
 ## Staging walk-through
 
-Before a release that changes the MCP endpoint, on staging, with a real client. Steps 1 to 7
-and 9 also run automatically in CI's end-to-end jobs, against both deployment profiles
-(`scripts/e2e/drive.py oauth`, checked by `scripts/e2e/scenario.sh`); this checklist adds the
-real clients, the console and the switches by hand.
+Before a release that changes the MCP endpoint, run this on staging with synthetic data and
+controlled recipients. Record the commit, deployment profile, client and version, date and
+outcome for each step privately. The CI scenario on both profiles exercises the protocol,
+declines a request, enables sending, sends and disconnects (`scripts/e2e/drive.py oauth`).
+The actual clients and human approval checks below still need a staging run.
 
 1. **Discovery.** `curl -fsS https://<host>/.well-known/oauth-protected-resource/api/v1/mcp`
    names `https://<host>/api/v1/mcp`; an unauthenticated `POST /api/v1/mcp` is `401` with
@@ -546,15 +547,20 @@ real clients, the console and the switches by hand.
    then to list contracts and templates.
 4. **Prepare a draft** from a published template. It appears in Agreements as a draft, with
    `console_url` opening it.
-5. **Sending is off.** Asked to send, the agent asks instead: `send_envelope` answers
-   `approval: pending`. The sender and the owner are emailed; the agreement shows the request
-   with what would be sent. Decline it with a reason and see the agent read the reason; ask
-   again and approve it, and the invitation arrives.
-6. **Let the sender's agents send** (Members, as an owner: the sender's **Agents may send** box)
-   and have the agent send the draft to a synthetic recipient you control. The invitation
-   arrives.
-7. **Audit.** The workspace's audit log shows the draft and the send as the person, with
-   `oauth_client` and `via: "mcp"`, and the permission change as the owner.
+5. **Sending is off.** With the sender's send ceiling off, check that `send_envelope`
+   returns `approval: pending` and the agreement shows what the person would approve.
+   Check the sender, owners and administrators each get one notification.
+   Decline it with a reason and check `get_envelope` for the reason. Ask again, edit
+   the draft and check for `invalidated` with `draft_changed`. Request the revised send,
+   approve it and verify the invitation arrives. Use a fresh `idempotency_key` for each
+   new request and the same key only when retrying that request.
+6. **Allow agent sends.** As owner, enable the sender's **Agents may send** ceiling under
+   Members. Check the sender's own choice on Connected agents and verify `whoami`
+   reports `agents_may_send`. Prepare a **second draft** and send it directly through
+   the agent. Verify the invitation arrives. The first draft was already sent by its approver.
+7. **Audit.** Confirm the approved send is attributed to the human approver, draft creation
+   and the direct agent send to the sender with `oauth_client` and `via: "mcp"`, and the
+   ceiling change to the owner.
 8. **Connected agents.** As the sender, the page lists only their own connection with the scopes
    of each grant it holds and its last use; as an owner, everyone's and the credentials holding
    `mcp:use`.
@@ -567,6 +573,9 @@ real clients, the console and the switches by hand.
     `too_many_requests` and `Retry-After`. Restore the setting.
 12. **Logs.** The `MCP tool call` lines for the session carry tool names, outcomes and ids, and no
     titles, names or email addresses.
+
+Restore the original workspace settings and member choices, then remove the test connections.
+Keep invitation and download links, tokens and callback parameters out of the evidence record.
 
 ---
 
