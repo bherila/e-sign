@@ -114,15 +114,17 @@ final class MailOutbox
      * destroy the only account of the failure that prompted the resend. The copy points
      * back at it through `resent_from_id`.
      *
-     * The context is replayed verbatim, including its action URL. Whether that URL is still
-     * valid is not this method's judgement to make — the credential's own expiry decides,
-     * and an operator resending an expired link learns that from the recipient, not from a
-     * silently rewritten message.
+     * Invitations, reminders and one-time codes must go through their own
+     * issuance workflows, even for historical rows that still contain links.
      */
     public function resend(OutboundMail $original): OutboundMail
     {
         $this->guard->assertDeliverable();
         $this->restoreDrill->assertNotDrilling('to resend outbound mail');
+
+        if (in_array($original->kind, [MailKind::Invitation, MailKind::Reminder, MailKind::Otp], true)) {
+            throw new \DomainException('Request a fresh invitation or verification code through the signing workflow.');
+        }
 
         return DB::transaction(function () use ($original): OutboundMail {
             $mail = new OutboundMail([

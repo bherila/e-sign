@@ -657,11 +657,11 @@ php artisan esign:mail:resend 01JQZX9K7M4N2P5R8T3V6W1Y0B
 php artisan esign:delivery:relay
 ```
 
-`esign:mail:resend` never rewinds the original row. That row records that an attempt was
-made and how it ended, and an operator resending a bounced invitation should not thereby
-erase the bounce. The copy carries `resent_from_id`, so the pair reads as a sequence. The
-context — including its action URL — is replayed verbatim; whether that credential is still
-valid is decided by its own expiry, not silently rewritten here.
+Use `esign:mail:resend` for ordinary notices. The copy records `resent_from_id` and
+preserves the original delivery history. For invitations and reminders, use the agreement's
+resend action to issue a fresh invitation. Request a fresh verification code through the
+signing page. The outbox clears signing links and codes when the transport accepts the
+message. The command refuses to copy these message kinds even from older records.
 
 The `mail_backlog` readiness probe reports the same two numbers to a monitor: the age of the
 oldest `queued` message and the count that reached `failed` in the last 24 hours. It also

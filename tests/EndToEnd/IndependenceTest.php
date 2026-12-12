@@ -185,10 +185,10 @@ class IndependenceTest extends TestCase
         $this->assertNotNull($sent);
 
         $body = $sent->toString();
-        $url = (string) $invitation->context['action_url'];
+        $this->assertNull($invitation->context['action_url']);
+        $url = $consumer->invitationUrlFor(self::SIGNER);
 
-        // The link in the message is the link the recipient uses, and it works: the harness
-        // reads it out of exactly this row to drive the guest flow.
+        $this->assertStringContainsString($url, quoted_printable_decode($body));
         $this->assertStringContainsString('sign/'.$id, $url);
         $this->assertStringContainsString(self::SIGNER, $body);
 

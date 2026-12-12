@@ -43,7 +43,7 @@ class ResendOutboundMailCommand extends Command
 
         try {
             $copy = $outbox->resend($original);
-        } catch (NonDeliveringMailerException $exception) {
+        } catch (NonDeliveringMailerException|\DomainException $exception) {
             // The guard's message names the mailer and the accepted set, which is the whole
             // of what an operator needs to fix it.
             $this->error($exception->getMessage());

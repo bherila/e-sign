@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature\Delivery\Mail;
 
 use App\Domain\Delivery\Mail\Jobs\SendOutboundMail;
+use App\Domain\Delivery\Mail\MailKind;
 use App\Domain\Delivery\Mail\MailState;
 use App\Domain\Delivery\Mail\Models\OutboundMail;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -28,7 +29,7 @@ class MailConsoleCommandTest extends TestCase
     {
         Queue::fake();
 
-        $original = OutboundMail::factory()->inState(MailState::Bounced)->create();
+        $original = OutboundMail::factory()->inState(MailState::Bounced)->create(['kind' => MailKind::Completed]);
 
         $this->artisan('esign:mail:resend', ['ulid' => $original->public_id])
             ->expectsOutputToContain('as a resend of '.$original->public_id)
@@ -45,6 +46,18 @@ class MailConsoleCommandTest extends TestCase
             SendOutboundMail::class,
             fn (SendOutboundMail $job): bool => $job->mailPublicId === $copy->public_id,
         );
+    }
+
+    public function test_resend_requires_fresh_issuance_for_signing_messages(): void
+    {
+        Queue::fake();
+        foreach ([MailKind::Invitation, MailKind::Reminder, MailKind::Otp] as $kind) {
+            $original = OutboundMail::factory()->inState(MailState::Bounced)->create(['kind' => $kind]);
+            $this->artisan('esign:mail:resend', ['ulid' => $original->public_id])
+                ->expectsOutputToContain('Request a fresh invitation')->assertFailed();
+        }
+        Queue::assertNothingPushed();
+        $this->assertSame(3, OutboundMail::query()->count());
     }
 
     public function test_resend_fails_cleanly_on_an_unknown_ulid(): void
