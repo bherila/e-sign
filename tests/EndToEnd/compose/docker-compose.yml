@@ -39,6 +39,7 @@ services:
   # SMTP capture: the production mail guard refuses a mailer that cannot deliver, so mail is
   # delivered here, inside the stack, and goes nowhere else.
   mailpit:
+    ports: ["127.0.0.1:18025:8025"]
     image: axllent/mailpit:v1.33.1@sha256:aef2aacc11f075ec0fb6874275ee4a421e688e11a96ebb296134d1735c7761ce
 
   # TLS in front of the web role, as a production reverse proxy is: invitation URLs must be

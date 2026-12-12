@@ -129,6 +129,9 @@ final class SyntheticConsumer
     /** @var list<string> One transport behaviour per attempt, consumed in order. */
     private array $transportBehaviours = [];
 
+    /** @var array<string, string> Invitations observed in this synthetic application only. */
+    private array $invitations = [];
+
     private function __construct(private readonly TestCase $test) {}
 
     /**
@@ -141,6 +144,12 @@ final class SyntheticConsumer
         $consumer->freezeTheClockOnAWholeSecond();
         $consumer->bootApplicationUnderTest();
         $consumer->bootConsumer();
+        OutboundMail::created(static function (OutboundMail $mail) use ($consumer): void {
+            $url = $mail->context['action_url'] ?? null;
+            if ($mail->kind === MailKind::Invitation && is_string($url)) {
+                $consumer->invitations[$mail->to_email] = $url;
+            }
+        });
 
         return $consumer;
     }
@@ -284,34 +293,10 @@ final class SyntheticConsumer
 
     /* ================================================================== the guest flow */
 
-    /**
-     * The invitation URL for one address, read out of the queued message.
-     *
-     * This is the only place a token can be obtained, and deliberately so: the plaintext
-     * exists once, in the URL `InvitationIssuer` returns, and is never stored. Reading it out
-     * of the mail the application actually queued is exactly what the recipient's mail client
-     * does, and it means the link under test is the link that was sent — not one the test
-     * minted for itself.
-     */
+    /** The synthetic recipient keeps its copy when provider acceptance clears the outbox. */
     public function invitationUrlFor(string $email): string
     {
-        $mail = OutboundMail::query()
-            ->where('kind', MailKind::Invitation)
-            ->where('to_email', $email)
-            ->orderByDesc('id')
-            ->first();
-
-        if ($mail === null) {
-            throw new RuntimeException('No invitation was queued for '.$email.'.');
-        }
-
-        $url = $mail->context['action_url'] ?? null;
-
-        if (! is_string($url) || $url === '') {
-            throw new RuntimeException('The invitation queued for '.$email.' carried no signing URL.');
-        }
-
-        return $url;
+        return $this->invitations[$email] ?? throw new RuntimeException('No invitation was queued for '.$email.'.');
     }
 
     /** True when a live invitation has been mailed to this address. */

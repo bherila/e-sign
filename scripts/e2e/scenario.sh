@@ -74,19 +74,16 @@ e2e_send() {
     ENVELOPE=$(drive send --key "$API_KEY" --pdf "$E2E_PDF" --email "$E2E_SIGNER")
     echo "envelope ${ENVELOPE}"
 
-    # The worker schedules the invitation and sends it. Its URL is read from the queued message,
-    # as a mail client reads it from the message it receives.
+    # Wait for acceptance, then use only the disposable test recipient's SMTP copy.
     local i state
-    INVITATION=""
     for i in $(seq 1 90); do
-        INVITATION=$(sql "SELECT JSON_UNQUOTE(JSON_EXTRACT(context, '\$.action_url')) FROM outbound_mails WHERE kind='invitation' AND to_email='${E2E_SIGNER}' ORDER BY id DESC LIMIT 1")
         state=$(sql "SELECT state FROM outbound_mails WHERE kind='invitation' AND to_email='${E2E_SIGNER}' ORDER BY id DESC LIMIT 1")
-        [ -n "$INVITATION" ] && [ "$INVITATION" != NULL ] && [ "$state" = sent_to_provider ] && break
+        [ "$state" = sent_to_provider ] && break
         sleep 1
     done
-    [ -n "$INVITATION" ] && [ "$INVITATION" != NULL ] || die "No invitation was queued"
-    # Sent, not just queued: an SMTP server inside the profile accepted it.
-    [ "$state" = sent_to_provider ] || die "The invitation was queued but never sent (state '${state}')"
+    [ "$state" = sent_to_provider ] || die "The invitation was never sent (state '${state}')"
+    [ "$(sql "SELECT COUNT(*) FROM outbound_mails WHERE kind='invitation' AND state='sent_to_provider' AND JSON_TYPE(JSON_EXTRACT(context, '\$.action_url'))='STRING'")" = 0 ] || die "Accepted invitation retained its URL"
+    INVITATION=$(python3 "$E2E_DIR/test-invitation.py" "$ENVELOPE")
     echo "invitation sent after ${i}s"
 }
 
