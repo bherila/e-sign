@@ -265,7 +265,10 @@ final readonly class TcPdfPreflight implements PdfPreflight
     private function scanEntry(PdfObjectGraph $graph, array $entry, array &$codes, int $depth): void
     {
         if ($depth > 32) {
-            return;
+            throw new PreflightBudgetException(
+                PreflightCode::Unparseable,
+                'This PDF is nested too deeply to inspect safely. Re-export the PDF and upload it again.',
+            );
         }
 
         $type = $entry[0] ?? null;

@@ -65,6 +65,11 @@ final class MalformedPagePdfs
         return self::build('/Contents 5 0 R');
     }
 
+    public static function nestedMetadata(int $levels): string
+    {
+        return self::build('/Contents 6 0 R /Extra '.str_repeat('[', $levels).'1'.str_repeat(']', $levels));
+    }
+
     private static function build(string $pageTwoContents): string
     {
         $stream = "BT /F1 12 Tf 72 720 Td (Synthetic page) Tj ET\n";
