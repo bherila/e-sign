@@ -11,16 +11,12 @@ minimal one.
 
 ## `/health/ready`
 
-Every response, from every caller, has an HTTP status:
+Configure operator access before switching a monitor to this endpoint. Unrecognized
+callers now receive HTTP 403 before the server initializes any probes. Use `/up`
+for public liveness checks.
 
-- **200** — overall status `ok` or `degraded` (some probe warned).
-- **503** — overall status `fail` (some probe failed).
+Authorized requests return HTTP 200 for `ok` and `degraded`, or HTTP 503 for `fail`.
 
-The **body** depends on who is asking:
-
-- An **unauthenticated or unrecognized caller** gets exactly `{"status": "ok"}`,
-  `{"status": "degraded"}`, or `{"status": "fail"}` — enough for a load balancer or uptime
-  monitor to act on, nothing else.
 - An **authorized caller** gets the full body: overall status plus a `status` and short
   `message` per probe. The message is always a plain human sentence — never a secret, a
   hostname, a filesystem path, a DSN, or a document name. `tests/Feature/Delivery/HealthReadyEndpointTest.php`
