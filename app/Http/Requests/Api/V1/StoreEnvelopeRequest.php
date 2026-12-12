@@ -10,6 +10,7 @@ use App\Domain\Preparation\Documents\DocumentSet;
 use App\Domain\Signing\Capture\ConsentPolicy;
 use App\Domain\Signing\Envelopes\SigningMode;
 use App\Http\Requests\Api\V1\Concerns\SendsAgainstContract;
+use App\Http\Requests\BoundsSigningCollections;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Validator;
 
@@ -32,6 +33,7 @@ use Illuminate\Validation\Validator;
  */
 class StoreEnvelopeRequest extends ApiRequest
 {
+    use BoundsSigningCollections;
     use SendsAgainstContract;
 
     /**

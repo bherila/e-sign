@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Templates;
 
+use App\Http\Requests\BoundsSigningCollections;
+
 /**
  * PATCH /workspaces/{workspace}/templates/{template}/versions/{version}.
  *
@@ -18,6 +20,8 @@ namespace App\Http\Requests\Templates;
  */
 class UpdateTemplateVersionRequest extends TemplateVersionContentRequest
 {
+    use BoundsSigningCollections;
+
     /**
      * @return array<string, mixed>
      */

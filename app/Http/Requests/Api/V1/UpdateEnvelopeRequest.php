@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Requests\Api\V1;
 
 use App\Http\Requests\Api\V1\Concerns\SendsAgainstContract;
+use App\Http\Requests\BoundsSigningCollections;
 
 /**
  * `PATCH /api/v1/envelopes/{envelope}` — drafts only.
@@ -21,6 +22,7 @@ use App\Http\Requests\Api\V1\Concerns\SendsAgainstContract;
  */
 class UpdateEnvelopeRequest extends EnvelopeRequest
 {
+    use BoundsSigningCollections;
     use SendsAgainstContract;
 
     /**

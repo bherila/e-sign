@@ -355,6 +355,7 @@ final class FieldSchemaValidator
             return [];
         }
 
+        $seen = [];
         $ids = [];
 
         foreach ($recipients as $index => $recipient) {
@@ -372,13 +373,14 @@ final class FieldSchemaValidator
                 $id = $this->checkIdentifier($path.'/id', 'recipient id', $recipient['id'], $errors);
 
                 if ($id !== null) {
-                    if (in_array($id, $ids, true)) {
+                    if (isset($seen[$id])) {
                         $errors[] = new ValidationError(
                             $path.'/id',
                             ValidationCode::DuplicateId,
                             'Duplicate recipient id "'.$id.'". Recipient ids are the handles fields and the signing order refer to, so they must be unique.',
                         );
                     } else {
+                        $seen[$id] = true;
                         $ids[] = $id;
                     }
                 }
@@ -433,7 +435,7 @@ final class FieldSchemaValidator
             return;
         }
 
-        /** @var list<string> $placed */
+        $known = array_fill_keys($recipientIds ?? [], true);
         $placed = [];
         $usable = true;
 
@@ -472,7 +474,7 @@ final class FieldSchemaValidator
                     continue;
                 }
 
-                if (in_array($id, $placed, true)) {
+                if (isset($placed[$id])) {
                     $errors[] = new ValidationError(
                         $path,
                         ValidationCode::RecipientDuplicatedInSigningOrder,
@@ -482,7 +484,7 @@ final class FieldSchemaValidator
                     continue;
                 }
 
-                $placed[] = $id;
+                $placed[$id] = true;
 
                 if (($designations[$id] ?? null) === RecipientDesignation::Cc) {
                     $errors[] = new ValidationError(
@@ -495,7 +497,7 @@ final class FieldSchemaValidator
                     continue;
                 }
 
-                if ($recipientIds !== null && ! in_array($id, $recipientIds, true)) {
+                if ($recipientIds !== null && ! isset($known[$id])) {
                     $errors[] = new ValidationError(
                         $path,
                         ValidationCode::UnknownRecipient,
@@ -514,7 +516,7 @@ final class FieldSchemaValidator
                 continue;
             }
 
-            if (! in_array($id, $placed, true)) {
+            if (! isset($placed[$id])) {
                 $errors[] = new ValidationError(
                     '/recipients/'.$index.'/id',
                     ValidationCode::RecipientNotInSigningOrder,
@@ -553,6 +555,8 @@ final class FieldSchemaValidator
 
         $ids = [];
         $aliases = [];
+        $known = array_fill_keys($recipientIds ?? [], true);
+        $variableSet = $variables === null ? null : array_fill_keys($variables, true);
 
         foreach ($fields as $index => $field) {
             $path = '/fields/'.$index;
@@ -569,14 +573,14 @@ final class FieldSchemaValidator
                 $id = $this->checkIdentifier($path.'/id', 'field id', $field['id'], $errors);
 
                 if ($id !== null) {
-                    if (in_array($id, $ids, true)) {
+                    if (isset($ids[$id])) {
                         $errors[] = new ValidationError(
                             $path.'/id',
                             ValidationCode::DuplicateId,
                             'Duplicate field id "'.$id.'". Field ids are stable across import and export, so they must be unique.',
                         );
                     } else {
-                        $ids[] = $id;
+                        $ids[$id] = true;
                     }
                 }
             }
@@ -585,14 +589,14 @@ final class FieldSchemaValidator
                 $alias = $this->checkIdentifier($path.'/alias', 'field alias', $field['alias'], $errors);
 
                 if ($alias !== null) {
-                    if (in_array($alias, $aliases, true)) {
+                    if (isset($aliases[$alias])) {
                         $errors[] = new ValidationError(
                             $path.'/alias',
                             ValidationCode::DuplicateAlias,
                             'Duplicate field alias "'.$alias.'". Templates address fields by alias, so an alias resolves to exactly one field.',
                         );
                     } else {
-                        $aliases[] = $alias;
+                        $aliases[$alias] = true;
                     }
                 }
             }
@@ -600,7 +604,7 @@ final class FieldSchemaValidator
             if (array_key_exists('recipient_id', $field)) {
                 $recipientId = $this->checkIdentifier($path.'/recipient_id', 'recipient_id', $field['recipient_id'], $errors);
 
-                if ($recipientId !== null && $recipientIds !== null && ! in_array($recipientId, $recipientIds, true)) {
+                if ($recipientId !== null && $recipientIds !== null && ! isset($known[$recipientId])) {
                     $errors[] = new ValidationError(
                         $path.'/recipient_id',
                         ValidationCode::UnknownRecipient,
@@ -644,7 +648,7 @@ final class FieldSchemaValidator
             }
 
             if (array_key_exists('prefill', $field)) {
-                $this->checkPrefill($path.'/prefill', $field['prefill'], $variables, $errors);
+                $this->checkPrefill($path.'/prefill', $field['prefill'], $variableSet, $errors);
             }
 
             if (array_key_exists('anchor', $field)) {
@@ -874,7 +878,7 @@ final class FieldSchemaValidator
     }
 
     /**
-     * @param  list<string>|null  $variables
+     * @param  array<array-key, true>|null  $variables
      * @param  list<ValidationError>  $errors
      */
     private function checkPrefill(string $path, mixed $prefill, ?array $variables, array &$errors): void
@@ -909,7 +913,7 @@ final class FieldSchemaValidator
             return;
         }
 
-        if ($variables !== null && ! in_array($variable, $variables, true)) {
+        if ($variables !== null && ! isset($variables[$variable])) {
             $errors[] = new ValidationError(
                 $path.'/variable',
                 ValidationCode::UnresolvedPrefillVariable,

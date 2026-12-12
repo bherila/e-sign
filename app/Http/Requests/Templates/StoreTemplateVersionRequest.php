@@ -6,6 +6,7 @@ namespace App\Http\Requests\Templates;
 
 use App\Domain\Preparation\Documents\DocumentSet;
 use App\Domain\Preparation\Documents\Models\Document;
+use App\Http\Requests\BoundsSigningCollections;
 
 /**
  * POST /workspaces/{workspace}/templates/{template}/versions.
@@ -23,6 +24,8 @@ use App\Domain\Preparation\Documents\Models\Document;
  */
 class StoreTemplateVersionRequest extends TemplateVersionContentRequest
 {
+    use BoundsSigningCollections;
+
     private ?Document $document = null;
 
     /**
