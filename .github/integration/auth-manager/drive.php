@@ -19,12 +19,12 @@ declare(strict_types=1);
  * Every account is synthetic and lives only in the job's disposable database.
  */
 
-use App\Http\Middleware\EnsureCredentialVersion;
-use App\Http\Middleware\RequireRecentPasskeyAuthentication;
-use App\Models\PassportClient;
-use App\Models\RegisteredApplication;
-use App\Models\User;
-use App\Services\DelegatedAccess\DelegatedAccessTransport;
+use BWH\AuthManager\Http\Middleware\EnsureCredentialVersion;
+use BWH\AuthManager\Http\Middleware\RequireRecentPasskeyAuthentication;
+use BWH\AuthManager\Models\PassportClient;
+use BWH\AuthManager\Models\RegisteredApplication;
+use BWH\AuthManager\Models\User;
+use BWH\AuthManager\Services\DelegatedAccess\DelegatedAccessTransport;
 use BWH\Auth\OAuth\DelegatedAccess\DelegatedAccessException;
 use BWH\Auth\OAuth\DelegatedAccess\DelegatedContract;
 use Illuminate\Contracts\Console\Kernel;
