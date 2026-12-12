@@ -8,6 +8,7 @@ use App\Domain\Identity\Enums\WorkspacePermission;
 use App\Domain\Integration\Native\NewEnvelope;
 use App\Domain\Preparation\Documents\DocumentSet;
 use App\Domain\Signing\Envelopes\SigningMode;
+use App\Http\Requests\BoundsSigningCollections;
 use App\Http\Requests\Workspaces\WorkspaceScopedRequest;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Validator;
@@ -23,6 +24,8 @@ use Illuminate\Validation\Validator;
  */
 class StoreAgreementRequest extends WorkspaceScopedRequest
 {
+    use BoundsSigningCollections;
+
     protected function permission(): WorkspacePermission
     {
         return WorkspacePermission::CreateEnvelopes;

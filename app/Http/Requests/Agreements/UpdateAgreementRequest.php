@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Agreements;
 
+use App\Http\Requests\BoundsSigningCollections;
+
 /**
  * PATCH /workspaces/{workspace}/agreements/{envelope} — correcting a draft.
  *
@@ -13,6 +15,8 @@ namespace App\Http\Requests\Agreements;
  */
 class UpdateAgreementRequest extends ManageAgreementRequest
 {
+    use BoundsSigningCollections;
+
     /**
      * @return array<string, mixed>
      */
