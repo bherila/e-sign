@@ -284,6 +284,26 @@ class OAuthLoginTest extends TestCase
             ->assertSee($workspace->name);
     }
 
+    public function test_an_owner_opening_the_members_link_returns_to_that_workspace_after_sso(): void
+    {
+        $owner = User::factory()->create();
+        IdentityBinding::create(['user_id' => $owner->getKey(), 'issuer' => self::ISSUER, 'subject' => self::SUBJECT]);
+        $workspace = Workspace::factory()->create(['name' => 'Synthetic Workspace']);
+        $workspace->memberships()->create(['user_id' => $owner->getKey(), 'role' => 'owner']);
+        $this->fakeProvider();
+
+        $members = url("/workspaces/{$workspace->public_id}/members");
+        $this->get($members)->assertRedirect(route('login'));
+        $this->get('/login')->assertOk()->assertSee(route('auth.redirect'));
+        $start = $this->get('/auth/redirect')->assertRedirectContains(self::BASE_URL.'/oauth/authorize?');
+        parse_str((string) parse_url((string) $start->headers->get('Location'), PHP_URL_QUERY), $query);
+
+        $this->get('/auth/callback?'.http_build_query(['state' => $query['state'], 'code' => 'synthetic-code']))
+            ->assertRedirect($members);
+        $this->assertAuthenticatedAs($owner);
+        $this->get($members)->assertOk()->assertSee('Members of Synthetic Workspace');
+    }
+
     public function test_the_application_list_is_remembered_server_side(): void
     {
         $apps = [['key' => 'other', 'name' => 'Other Application', 'url' => 'https://other.example.test']];

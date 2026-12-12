@@ -83,7 +83,7 @@ Two gates, and a caller passes both.
 |---|---|
 | `compat:firma-v1` | **Admission to this surface.** Required on every route here. Grants no resource authority of its own. |
 | `envelopes:read` | `GET /signing-requests/{id}`, `/users`, `/fields`, `/download`, `/documents/{document_id}/download` |
-| `envelopes:write` | `POST /signing-requests`, `/create-and-send`, `PATCH`, `/send`, `/cancel`, both document uploads, and a draft's `/documents` changes |
+| `envelopes:write` | `POST /signing-requests`, `/create-and-send`, `PATCH`, `/send`, `/cancel`, `/cancel-if-unsigned`, both document uploads, and a draft's `/documents` changes |
 | `templates:read` | additionally required by **any create that supplies `template_id`**, on either create route |
 
 **Nothing is implied.** A credential issued for `/api/v1` does not gain a second HTTP surface
@@ -339,6 +339,7 @@ Here there is one unit — the profile's own, percentages of the page.
 | `PATCH` | `/signing-requests/{id}` | `envelopes:write` | One `field` or one `recipient`, drafts only |
 | `POST` | `/signing-requests/{id}/send` | `envelopes:write` | Issues the invitations |
 | `POST` | `/signing-requests/{id}/cancel` | `envelopes:write` | Withdraws it, with a reason |
+| `POST` | `/signing-requests/{id}/cancel-if-unsigned` | `envelopes:write` | Withdraws a live request only if nobody has signed (eSign extension) |
 | `GET` | `/signing-requests/{id}/users` | `envelopes:read` | `{results: […]}` |
 | `GET` | `/signing-requests/{id}/fields` | `envelopes:read` | `{results: […]}`, `?include=images` |
 | `GET` | `/signing-requests/{id}/download` | `envelopes:read` | JSON with a short-lived `download_url` |
@@ -724,6 +725,17 @@ to reproduce a limitation of somebody else's implementation would leave you hold
 you asked us to withdraw. A request already cancelled, finished, declined or expired is still
 `409` — that one is a genuine conflict.
 
+### `/cancel-if-unsigned`
+
+For a correction before anyone signs, use this separate action (eSign v0.2.0 onwards).
+It takes the same body as `/cancel` and checks the recipients during withdrawal. An earlier
+read of the signing request cannot establish who has signed by the time the action runs.
+Drafts, expired or terminal requests and any request with a recorded signature return `409`.
+
+Send a replacement only after a successful response with the expected `signing_request_id`
+and `cancelled_while_unsigned: true`. If the endpoint is unavailable, the response is
+uncertain or the precondition fails, stop and reconcile. Never fall back to `/cancel`.
+
 ### `/resend`
 
 ```json
@@ -874,3 +886,32 @@ Six changes, in the order they bite:
 Then run your own integration suite against a staging workspace. If something in the matrix
 says `intentionally different` and your client cannot live with it, that is an issue worth
 opening: the resolution may be wrong, but it will not be undocumented.
+
+
+### Four-workflow staging pilot
+
+Run these cases with synthetic agreements and controlled recipients on the exact release to
+be promoted. Record the release tag and image digest, consumer revision, workflow, provider,
+outcome and evidence reference privately. Leave production activation to a separate decision.
+The [synthetic consumer tests](../../tests/EndToEnd/README.md) cover the service in CI.
+This pilot also checks the consuming application's persistence, reconciliation and audit views.
+
+| Workflow | Specific observation |
+|---|---|
+| Platform NDA | Verify the template snapshot, field aliases and prefilled values. Record each signature time and the countersignature in order. |
+| Practice NDA | Verify the buyer's fields and invitation first, then the seller's. Check both times and the executed copy. |
+| Order form | Check [anchor placement](#anchors) on the rendered PDF and use provider-issued links. On separate requests, confirm a correction succeeds before anyone signs and is refused after the first signature. Complete a normal order too. |
+| Data destruction | Verify delivery, the recipient's signature time, completion and retention of the certification. |
+
+For each workflow, verify the following in the consuming application.
+
+- Enable the new provider for **creation** only. Save the provider and remote ID on each
+  record. Switch creation back while a request is in flight and verify that both old and
+  new records still finish with their issuing provider.
+- Check that a verified delivery is durably recorded before acknowledgement, including
+  the raw evidence. Duplicate and late events must neither repeat work nor undo completion.
+  Exercise polling after a missed event and verify the admin audit view and retention gaps.
+- On completion, compare retained bytes with the published digest. For a single document,
+  read `documents[].document_only_hash` from the finished request. Keep matched, mismatched
+  and unverifiable results distinct. A [partial download](#downloads) cannot count as an
+  executed copy. Verify a cancellation separately and keep historical originals unchanged.
