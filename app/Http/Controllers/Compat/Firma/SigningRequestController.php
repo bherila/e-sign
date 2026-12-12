@@ -161,6 +161,17 @@ class SigningRequestController extends Controller
         return response()->json((new CancelSigningRequestResource($envelope))->resolve($request));
     }
 
+    /** Separate path so an older service cannot ignore the precondition. */
+    public function cancelIfUnsigned(CancelSigningRequestRequest $request): JsonResponse
+    {
+        UnsupportedOptions::guardCancelNotification($request->notifySigners());
+        $envelope = $this->envelopes->cancel($request->signingRequest(), $request->reason(), onlyIfUnsigned: true);
+
+        return response()->json((new CancelSigningRequestResource($envelope))->resolve($request) + [
+            'cancelled_while_unsigned' => true,
+        ]);
+    }
+
     /**
      * `POST /signing-requests/{id}/resend`: a fresh invitation to each recipient named, all or
      * nothing. See SigningRequestResend for the refusals and their order.

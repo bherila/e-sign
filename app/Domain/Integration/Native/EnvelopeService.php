@@ -331,9 +331,9 @@ final readonly class EnvelopeService
      *
      * @throws IllegalTransition
      */
-    public function cancel(Envelope $envelope, ?string $reason, ?ServiceCredential $credential = null, ?User $person = null): Envelope
+    public function cancel(Envelope $envelope, ?string $reason, ?ServiceCredential $credential = null, ?User $person = null, bool $onlyIfUnsigned = false): Envelope
     {
-        $this->machine->cancel($envelope, $reason);
+        $this->machine->cancel($envelope, $reason, onlyIfUnsigned: $onlyIfUnsigned);
 
         if ($credential !== null || $person !== null) {
             $this->audit->record($this->actor($credential, $person), 'integration.native.envelope_cancelled', $envelope, [
