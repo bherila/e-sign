@@ -15,17 +15,17 @@ use Illuminate\Http\Request;
  * signing material, and TSA configuration. The detailed body — which never
  * contains a secret, hostname, DSN, path, or document name — is only
  * returned to a caller with a valid operator bearer token or an allowlisted
- * source IP; everyone else gets the HTTP status code and nothing else.
+ * source IP; other callers receive 403 before probes are resolved.
  */
 class HealthController extends Controller
 {
-    public function ready(Request $request, ReadinessChecker $checker): JsonResponse
+    public function ready(Request $request): JsonResponse
     {
-        $report = $checker->run();
-
         if (! $this->isAuthorized($request)) {
-            return response()->json(['status' => $report->overallStatus()], $report->httpStatus());
+            return response()->json(['status' => 'forbidden'], 403);
         }
+
+        $report = app(ReadinessChecker::class)->run();
 
         return response()->json($report->toArray(), $report->httpStatus());
     }

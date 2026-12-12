@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Delivery;
 
+use App\Domain\Delivery\Health\ReadinessChecker;
 use App\Domain\Delivery\Health\SchedulerHeartbeat;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -31,28 +32,19 @@ class HealthReadyEndpointTest extends TestCase
         $response->assertJsonStructure(['status', 'probes']);
     }
 
-    public function test_a_request_from_outside_the_allowlist_without_a_token_gets_status_only(): void
-    {
-        $response = $this->call('GET', '/health/ready', server: ['REMOTE_ADDR' => '203.0.113.5']);
-
-        $response->assertOk();
-        $body = $response->json();
-
-        $this->assertSame(['status'], array_keys($body));
-        $this->assertArrayNotHasKey('probes', $body);
-    }
-
-    public function test_an_invalid_token_from_outside_the_allowlist_gets_status_only(): void
+    public function test_unrecognized_callers_are_refused_before_resolving_any_probes(): void
     {
         config()->set('esign.health_token', 'the-real-token');
+        $this->app->bind(ReadinessChecker::class, function (): never {
+            self::fail('A denied readiness request must never resolve the checker.');
+        });
 
-        $response = $this->call('GET', '/health/ready', server: [
-            'REMOTE_ADDR' => '203.0.113.5',
-            'HTTP_AUTHORIZATION' => 'Bearer wrong-token',
-        ]);
-
-        $response->assertOk();
-        $this->assertSame(['status'], array_keys($response->json()));
+        foreach (['', 'Bearer wrong-token'] as $header) {
+            $this->call('GET', '/health/ready', server: [
+                'REMOTE_ADDR' => '203.0.113.5',
+                'HTTP_AUTHORIZATION' => $header,
+            ])->assertForbidden()->assertExactJson(['status' => 'forbidden']);
+        }
     }
 
     public function test_a_valid_token_from_outside_the_allowlist_gets_the_detailed_body(): void

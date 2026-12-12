@@ -123,7 +123,7 @@ hard bound silently.
 - A host in `auto` that falls back to in-process has the cooperative bound only.
   `docs/assurance.md` states that difference, and the `document_isolation` probe makes it
   visible in each SAPI.
-- Every `/health/ready` request starts one trial child, the same cost a web request pays on its
+- Every authorized `/health/ready` request starts one trial child, the same cost a web request pays on its
   first document read.
 - The first deployed shared-hosting instance was checked on 2026-09-13, read-only, with no
   changes made: its CLI has no disabled functions, `proc_open` is available, and a child started
