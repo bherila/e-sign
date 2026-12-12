@@ -1,5 +1,12 @@
 # Outbound mail
 
+Mail feedback requests to `/webhooks/mail/brevo` and `/webhooks/mail/ses`
+are limited to 512 KiB before JSON decoding. Larger bodies receive HTTP 413.
+The image disables access logging for these endpoints. Apply the same body
+limit and omit request URLs from logs on any upstream proxy or separate host
+because Brevo URLs can carry a token.
+
+
 Every transactional message BWH eSign sends — invitation, reminder, decline, cancellation,
 completion, guest sign-in code, operator failure notice — goes through the outbox in
 `app/Domain/Delivery/Mail`. Nothing calls `Mail::send()` directly.
