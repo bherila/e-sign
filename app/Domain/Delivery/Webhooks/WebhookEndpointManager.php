@@ -66,7 +66,7 @@ final class WebhookEndpointManager
             [
                 'endpoint' => $endpoint->public_id,
                 'workspace' => $workspace->public_id,
-                'url' => $url,
+                'destination_host' => parse_url($url, PHP_URL_HOST),
                 'event_filter' => $eventFilter,
             ],
         );
@@ -127,7 +127,7 @@ final class WebhookEndpointManager
             [
                 'endpoint' => $endpoint->public_id,
                 'changed' => $applied,
-                'url' => $endpoint->url,
+                'destination_host' => parse_url($endpoint->url, PHP_URL_HOST),
                 'event_filter' => $endpoint->event_filter,
             ],
         );

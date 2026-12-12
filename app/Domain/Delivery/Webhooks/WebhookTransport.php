@@ -7,6 +7,7 @@ namespace App\Domain\Delivery\Webhooks;
 use App\Domain\Delivery\Outbound\DestinationPolicy;
 use App\Domain\Delivery\Outbound\Exceptions\DestinationRefusedException;
 use App\Domain\Delivery\Outbound\ValidatedDestination;
+use GuzzleHttp\Exception\TransferException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
@@ -52,12 +53,18 @@ final class WebhookTransport
     ): Response {
         self::assertPinningIsAvailable();
 
-        return Http::withHeaders($headers)
-            ->withBody($body, 'application/json')
-            ->timeout($timeout)
-            ->connectTimeout($connectTimeout)
-            ->withOptions(self::transportOptions($destination))
-            ->post($destination->url);
+        try {
+            return Http::withHeaders($headers)
+                ->withBody($body, 'application/json')
+                ->timeout($timeout)
+                ->connectTimeout($connectTimeout)
+                ->withOptions(self::transportOptions($destination))
+                ->post($destination->url);
+        } catch (TransferException $exception) {
+            // Treat a transfer aborted by the limit like a lost response. No
+            // request URL or partial response belongs in the delivery log.
+            throw new ConnectionException('Webhook response transfer failed.', 0, $exception);
+        }
     }
 
     /**
@@ -76,6 +83,10 @@ final class WebhookTransport
 
         return [
             'allow_redirects' => false,
+            // Count actual transfer bytes even without Content-Length. Do not
+            // let compressed response bytes expand behind the progress counter.
+            'decode_content' => false,
+            'progress' => static fn (int|float $expected, int|float $received): bool => max($expected, $received) > 65_536,
             'verify' => true,
             'curl' => [
                 CURLOPT_FOLLOWLOCATION => false,

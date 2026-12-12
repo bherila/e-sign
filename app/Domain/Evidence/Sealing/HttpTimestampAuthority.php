@@ -109,6 +109,7 @@ final class HttpTimestampAuthority implements TimestampAuthority
             throw new TimestampAuthorityUnreachableException('Unable to initialize the timestamp request.');
         }
 
+        $buffer = new TimestampResponseBuffer;
         curl_setopt_array($handle, [
             CURLOPT_POST => true,
             CURLOPT_POSTFIELDS => $derRequest,
@@ -117,7 +118,7 @@ final class HttpTimestampAuthority implements TimestampAuthority
                 'Accept: '.self::REPLY_CONTENT_TYPE,
                 'Expect:',
             ],
-            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_WRITEFUNCTION => $buffer->write(...),
             CURLOPT_TIMEOUT => $this->timeout,
             CURLOPT_CONNECTTIMEOUT => $this->timeout,
             // Only the first hop was validated, so a redirect must not be taken.
@@ -131,12 +132,12 @@ final class HttpTimestampAuthority implements TimestampAuthority
             CURLOPT_RESOLVE => [$destination->curlResolveEntry()],
         ]);
 
-        $body = curl_exec($handle);
+        $sent = curl_exec($handle);
         $error = curl_error($handle);
         $status = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
         curl_close($handle);
 
-        if ($body === false || $body === true) {
+        if ($sent !== true) {
             throw new TimestampAuthorityUnreachableException(
                 'The timestamp authority could not be reached'.($error === '' ? '.' : ': '.$error)
             );
@@ -148,6 +149,7 @@ final class HttpTimestampAuthority implements TimestampAuthority
             );
         }
 
+        $body = $buffer->body();
         if ($body === '') {
             throw new TimestampAuthorityUnreachableException('The timestamp authority returned an empty body.');
         }
