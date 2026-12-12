@@ -54,6 +54,7 @@ final class SigningSessionManager
         private readonly KeyedDigest $digest,
         private readonly SigningCookie $cookies,
         private readonly AuditRecorder $audit,
+        private readonly SigningSessionCloser $closer,
         private readonly EnvelopeEventSink $events,
     ) {}
 
@@ -298,29 +299,9 @@ final class SigningSessionManager
         $session->forceFill(['last_seen_at' => $now, 'expires_at' => $expiresAt]);
     }
 
-    /**
-     * Close a session for a stated reason: the person signed, declined, or asked to stop.
-     *
-     * Returns the cookie that clears the browser's copy, so the caller cannot end the row
-     * and leave the credential in place.
-     */
     public function end(SigningSession $session, string $reason): void
     {
-        $now = CarbonImmutable::now();
-
-        SigningSession::query()
-            ->whereKey($session->getKey())
-            ->whereNull('ended_at')
-            ->update(['ended_at' => $now, 'ended_reason' => mb_substr($reason, 0, 32), 'updated_at' => $now]);
-
-        $session->forceFill(['ended_at' => $now, 'ended_reason' => $reason]);
-
-        $this->audit->record(
-            AuditActor::system('signing.sessions'),
-            'signing.session.ended',
-            $session,
-            ['reason' => $reason],
-        );
+        $this->closer->end($session, $reason);
     }
 
     /**

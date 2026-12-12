@@ -15,6 +15,7 @@ use App\Domain\Signing\Sessions\SigningSessionManager;
 use App\Domain\Signing\Sessions\SigningToken;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
 use Tests\Support\GuestSigningScenario;
 use Tests\Support\InteractsWithSigningSession;
@@ -116,6 +117,28 @@ class GuestLinkResumeTest extends TestCase
             $scenario,
             $this->asSigner($bobCookie)->get(GuestSigningScenario::landingUrl($aliceIssued)),
         );
+    }
+
+    public function test_rotation_ends_only_the_recipients_active_session_and_rolls_back_with_the_invitation(): void
+    {
+        $scenario = GuestSigningScenario::sent(['field_schema' => SigningFixtures::parallelTwoSigners()]);
+        $alice = $scenario->recipient('alice');
+        $this->startSigningSession($scenario, $scenario->invite($alice));
+        $this->inAnotherBrowser();
+        $this->startSigningSession($scenario, $scenario->invite($scenario->recipient('bob')));
+        $first = SigningSession::query()->where('recipient_id', $alice->id)->sole();
+        DB::beginTransaction();
+        try {
+            app(InvitationIssuer::class)->issue($alice);
+            $this->assertSame('superseded', $first->refresh()->ended_reason);
+        } finally {
+            DB::rollBack();
+        }
+        $this->assertNull($first->refresh()->ended_at);
+        app(InvitationIssuer::class)->reissue($alice);
+        $this->assertSame('reissued', $first->refresh()->ended_reason);
+        $this->assertNotNull($first->ended_at);
+        $this->assertNull(SigningSession::query()->whereKeyNot($first->id)->sole()->ended_at);
     }
 
     public function test_a_spent_link_with_a_session_started_from_a_newer_link_is_refused(): void

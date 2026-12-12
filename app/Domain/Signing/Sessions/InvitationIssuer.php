@@ -10,6 +10,7 @@ use App\Domain\Signing\Models\Envelope;
 use App\Domain\Signing\Models\EnvelopeRecipient;
 use App\Domain\Signing\Sessions\Exceptions\GuestAccessDenied;
 use App\Domain\Signing\Sessions\Models\RecipientInvitation;
+use App\Domain\Signing\Sessions\Models\SigningSession;
 use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Config\Repository;
@@ -52,6 +53,7 @@ final class InvitationIssuer
         private readonly Repository $config,
         private readonly UrlGenerator $url,
         private readonly AuditRecorder $audit,
+        private readonly SigningSessionCloser $closer,
     ) {}
 
     /**
@@ -361,7 +363,17 @@ final class InvitationIssuer
         $expiresAt = CarbonImmutable::now()->addHours($hours);
 
         $invitation = DB::transaction(function () use ($recipient, $envelope, $token, $expiresAt, $issuedBy, $supersedeReason): RecipientInvitation {
+            EnvelopeRecipient::query()->whereKey($recipient->getKey())->lockForUpdate()->firstOrFail();
             $this->revokeAllFor($recipient, $supersedeReason);
+
+            // Consumption already retired the link, but its signing session can still be open.
+            SigningSession::query()
+                ->where('recipient_id', $recipient->getKey())
+                ->whereNull('ended_at')
+                ->where('expires_at', '>', CarbonImmutable::now())
+                ->lockForUpdate()
+                ->get()
+                ->each(fn (SigningSession $session) => $this->closer->end($session, $supersedeReason));
 
             return RecipientInvitation::query()->create([
                 'recipient_id' => $recipient->getKey(),
