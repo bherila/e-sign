@@ -208,6 +208,23 @@ class TemplateLifecycleTest extends TestCase
         }
     }
 
+    public function test_a_draft_loaded_before_publication_cannot_change_the_published_version(): void
+    {
+        $draft = $this->templates->createDraftVersion($this->newTemplate(), $this->sender, $this->readyDocument(), FieldSchemaFixture::asArray());
+        $stale = $draft->fresh();
+        $this->assertNotNull($stale);
+        $published = $this->templates->publish($draft, $this->sender);
+        $before = $published->field_schema_sha256;
+
+        $this->expectException(PublishedVersionIsImmutableException::class);
+
+        try {
+            $this->templates->updateDraftVersion($stale, $this->sender, $this->schemaWithout('counterparty_notes'));
+        } finally {
+            $this->assertSame($before, $published->fresh()?->field_schema_sha256);
+        }
+    }
+
     public function test_a_draft_can_be_edited_in_place_and_a_published_version_cannot(): void
     {
         $document = $this->readyDocument();
