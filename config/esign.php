@@ -79,6 +79,8 @@ return [
         'disk' => env('ESIGN_DOCUMENTS_DISK', 'documents'),
 
         'max_bytes' => (int) env('ESIGN_DOCUMENTS_MAX_BYTES', 33_554_432),
+        'workspace_original_bytes' => (int) env('ESIGN_WORKSPACE_ORIGINAL_BYTES', 10_737_418_240),
+        'workspace_original_count' => (int) env('ESIGN_WORKSPACE_ORIGINAL_COUNT', 10_000),
         'max_pages' => (int) env('ESIGN_DOCUMENTS_MAX_PAGES', 500),
         // Pages in a whole document set, every member added up (issue #298).
         // Checked when an envelope is created, when a draft's set changes and

@@ -378,3 +378,13 @@ no-cascade rule in the memberships migration: executed agreements outlive the me
 that created them and the workspace that held them. Documents are soft-deleted, which is why
 the orphan pruner must read this table through the query builder rather than Eloquent —
 `SoftDeletes` would hide trashed rows and condemn their bytes.
+
+### Workspace admission limits
+
+Each workspace can retain up to 10 GiB of original uploads and 10,000 original documents by default.
+Set `ESIGN_WORKSPACE_ORIGINAL_BYTES` and `ESIGN_WORKSPACE_ORIGINAL_COUNT` to positive integers
+to change those limits. Multipart and API uploads share the same allowance. Rejected PDFs and soft-deleted documents count too.
+A workspace already at its limit keeps its existing evidence and must have capacity before another upload.
+Review revisions, executed artifacts and unreferenced staged blobs are outside this original-document quota.
+Admission holds a workspace database lock through blob verification and publication, so concurrent uploads
+to the same workspace can wait for storage operations.

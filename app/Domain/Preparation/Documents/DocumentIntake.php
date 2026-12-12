@@ -14,6 +14,7 @@ use App\Models\User;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Takes an uploaded PDF and turns it into a document with an original and a review revision.
@@ -43,8 +44,7 @@ use Illuminate\Support\Str;
  * destroy the only evidence of what was uploaded, which is exactly what an operator needs
  * when a sender reports "the system rejected our contract" or when a malicious upload has
  * to be examined. The cost is that rejected files consume storage and are subject to
- * retention like anything else; the mitigation is that the Form Request refuses an
- * oversized body before intake ever runs. A rejected document has no review revision and
+ * retention like anything else; workspace admission counts rejected and ready originals alike. A rejected document has no review revision and
  * can never gain one: nothing may be shown for assent that preflight did not accept.
  */
 final readonly class DocumentIntake
@@ -148,21 +148,31 @@ final readonly class DocumentIntake
         $publicId = (string) Str::ulid();
 
         $originalKey = DocumentStorageKey::for($workspace->public_id, $publicId, RevisionKind::Original, $staged->sha256);
-        $this->blobs->putVerified($this->disk, $originalKey, $bytes, $staged->sha256);
-
         $review = $report->isAccepted()
             ? $this->normalizer->normalize($bytes, $staged->sha256, $report)
             : null;
 
-        $reviewKey = null;
-        if ($review !== null) {
-            $reviewKey = DocumentStorageKey::for($workspace->public_id, $publicId, RevisionKind::Review, $review->sha256);
-            $this->blobs->putVerified($this->disk, $reviewKey, $review->bytes, $review->sha256);
-        }
-
         return DB::transaction(function () use (
-            $workspace, $uploader, $actor, $mimeType, $staged, $title, $report, $publicId, $originalKey, $review, $reviewKey,
+            $workspace, $uploader, $actor, $mimeType, $staged, $title, $report, $publicId, $originalKey, $review, $bytes,
         ): Document {
+            // Serialize admission through publication, including calls inside an outer
+            // transaction. Locking reads see current usage even under repeatable read.
+            Workspace::query()->whereKey($workspace->getKey())->lockForUpdate()->firstOrFail();
+            $maxCount = (int) config('esign.documents.workspace_original_count');
+            $maxBytes = (int) config('esign.documents.workspace_original_bytes');
+            $sizes = Document::query()->withTrashed()->inWorkspace($workspace)->limit(max(1, $maxCount))->lockForUpdate()->pluck('original_bytes');
+            if ($sizes->count() >= $maxCount || $staged->bytes > $maxBytes - $sizes->sum()) {
+                throw ValidationException::withMessages(['document' => 'The workspace has reached its original document storage limit.']);
+            }
+
+            $this->blobs->putVerified($this->disk, $originalKey, $bytes, $staged->sha256);
+
+            $reviewKey = null;
+            if ($review !== null) {
+                $reviewKey = DocumentStorageKey::for($workspace->public_id, $publicId, RevisionKind::Review, $review->sha256);
+                $this->blobs->putVerified($this->disk, $reviewKey, $review->bytes, $review->sha256);
+            }
+
             $document = new Document([
                 'workspace_id' => $workspace->getKey(),
                 'title' => $title,

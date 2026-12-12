@@ -18,6 +18,7 @@ use App\Models\User;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Tests\Support\DocumentWorkspace;
@@ -55,6 +56,35 @@ class DocumentIntakeTest extends TestCase
         DocumentWorkspace::cleanUp();
 
         parent::tearDown();
+    }
+
+    public function test_rejected_originals_share_the_exact_byte_limit_with_api_uploads(): void
+    {
+        $bytes = PdfFixtures::bytes('single-page-letter');
+        config(['esign.documents.workspace_original_bytes' => strlen(PdfFixtures::bytes('javascript-action')) + strlen($bytes)]);
+        $this->intake('javascript-action');
+        $intake = app(DocumentIntake::class);
+        $intake->intakeBytes($this->workspace, $bytes, 'Fits', AuditActor::user($this->sender));
+        $files = Storage::disk('documents')->allFiles();
+
+        try {
+            $intake->intakeBytes($this->workspace, $bytes, 'Full', AuditActor::user($this->sender));
+            $this->fail('An over-budget original was accepted.');
+        } catch (ValidationException $error) {
+            $this->assertArrayHasKey('document', $error->errors());
+        }
+        $this->assertSame($files, Storage::disk('documents')->allFiles());
+        $this->assertSame(2, Document::query()->count());
+    }
+
+    public function test_the_count_limit_is_per_workspace(): void
+    {
+        config(['esign.documents.workspace_original_count' => 1]);
+        $this->intake('single-page-letter')->delete();
+        $other = Workspace::factory()->create();
+        app(DocumentIntake::class)->intakeBytes($other, PdfFixtures::bytes('single-page-letter'), 'Other', AuditActor::system('test'));
+        $this->expectException(ValidationException::class);
+        $this->intake('single-page-letter');
     }
 
     public function test_an_accepted_upload_is_stored_with_an_original_and_a_review_revision(): void
