@@ -212,6 +212,7 @@ overrides:
   minimatch: ^11.0.10
   '@tailwindcss/typography>postcss-selector-parser': ^6.1.5
   glob: '>=10.5.0'
+  '@napi-rs/canvas:optional': '-'
 
 patchedDependencies:
   deepmerge@4.3.1: 88b0436747f9b7041c39bdf27baadee2fc9632348fa0615b0f69b78ecc7210a8
@@ -3537,9 +3538,6 @@ packages:
 
   zod@4.6.7:
     resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
-
-ignoredOptionalDependencies:
-  - '@napi-rs/canvas'
 
 snapshots:
 

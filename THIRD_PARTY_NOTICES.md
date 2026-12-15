@@ -121,7 +121,7 @@ OpenJPEG and QCMS, and `standard_fonts/` carries `LICENSE_FOXIT` and `LICENSE_LI
 the substituted fonts; all are copied verbatim.
 
 `pdfjs-dist` declares one optional dependency, `@napi-rs/canvas`, which lets PDF.js rasterise a
-page in Node. It is listed in `ignoredOptionalDependencies` in `pnpm-workspace.yaml` and is
+page in Node. It is excluded by the `@napi-rs/canvas:optional` override in `pnpm-workspace.yaml` and is
 therefore **not** installed or distributed: rendering happens in the browser, the production
 runtime is PHP-only, and the image ships `public/build` rather than `node_modules`. Installing
 it would add a platform-specific native binary, and its per-architecture siblings to the lock
