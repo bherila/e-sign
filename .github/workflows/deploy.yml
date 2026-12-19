@@ -85,7 +85,7 @@ jobs:
       # quiesce.sh drains this app's in-flight Artisan processes.
       - name: Deploy to the Linux host
         id: deploy
-        uses: bherila/shared-cpanel-deployment@2093f492aa232b61a305f7fd188192d1c5c6117b # v2.8.0
+        uses: bherila/shared-cpanel-deployment@2c24b93b3056dca98dd78953a487c70b5cbd8971 # v2.9.0
         with:
           host-profile: linux
           # Must match composer.json's config.platform.php pin. php-binary defaults to
