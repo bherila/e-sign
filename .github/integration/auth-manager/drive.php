@@ -24,6 +24,7 @@ use BWH\AuthManager\Http\Middleware\RequireRecentPasskeyAuthentication;
 use BWH\AuthManager\Models\PassportClient;
 use BWH\AuthManager\Models\RegisteredApplication;
 use BWH\AuthManager\Models\User;
+use BWH\AuthManager\Services\AccessLists\DelegatedRolesUpgrade;
 use BWH\AuthManager\Services\DelegatedAccess\DelegatedAccessTransport;
 use BWH\Auth\OAuth\DelegatedAccess\DelegatedAccessException;
 use BWH\Auth\OAuth\DelegatedAccess\DelegatedContract;
@@ -67,6 +68,10 @@ if ($step === 'seed') {
     RegisteredApplication::create(['key' => $application, 'name' => 'CI e-sign', 'launch_url' => 'https://esign.example.test:18443', 'enabled' => true])
         ->clients()->attach($client->id);
     DB::table('oauth_client_grants')->insert(['oauth_client_id' => $client->id, 'subject' => $ids['actor'], 'created_at' => now(), 'updated_at' => now()]);
+
+    // The fixture is inserted after migrations. Move its two legacy roles onto the
+    // application list just as the provider migration does for existing accounts.
+    app(DelegatedRolesUpgrade::class)->run();
 
     file_put_contents($statePath, json_encode($ids, JSON_THROW_ON_ERROR));
     echo "seeded auth-manager\n";
