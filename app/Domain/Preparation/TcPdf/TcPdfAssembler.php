@@ -14,7 +14,6 @@ use App\Domain\Preparation\Assembly\UnsupportedSourceException;
 use App\Domain\Preparation\Contracts\PdfAssembler;
 use App\Domain\Preparation\Contracts\PdfPreflight;
 use App\Domain\Preparation\Geometry\PageGeometry;
-use App\Domain\Preparation\Geometry\PageRotation;
 use App\Domain\Preparation\Preflight\PreflightBudget;
 use App\Domain\Preparation\Preflight\PreflightBudgetException;
 use App\Domain\Preparation\Preflight\PreflightLimits;
@@ -30,15 +29,12 @@ use Throwable;
  * Imports every page of a source PDF as a form XObject and writes a new document with
  * overlays placed in native coordinates.
  *
- * Two engine behaviours are compensated for here, both documented in
- * docs/stage0/pdf-import.md rather than hidden:
+ * Two engine behaviours are relied on here, both documented in docs/stage0/pdf-import.md:
  *
- *  1. **Page-box origin.** tc-lib-pdf 8.73 builds the form XObject /Matrix from the box
- *     width and height only. When the chosen box has a nonzero origin the imported
- *     content lands displaced by that origin and is clipped by the destination page.
- *     `boxOriginCompensation()` applies the missing translation through the placement
- *     matrix, which is a documented, tested adjustment in this adapter, not a change to
- *     the library.
+ *  1. **Page-box origin.** The engine's form XObject /Matrix maps the chosen box, as
+ *     displayed, onto a page starting at (0, 0), so no further translation is applied here.
+ *     Releases before tc-lib-pdf 8.93.3 left that translation out, which is
+ *     why composer.json does not accept them: content would land displaced by the origin.
  *
  *  2. **Rotation is baked in.** `respectRotation` folds /Rotate into the form matrix and
  *     swaps the page dimensions, so the output page carries no /Rotate. That is what we
@@ -144,14 +140,15 @@ final readonly class TcPdfAssembler implements PdfAssembler
         $pdf = new Tcpdf('pt', true, false, true);
 
         try {
-            $written = $this->writePages($pdf, $pdfBytes, $sourcePages, $byPage, 0, $sourceBudget);
+            $written = $this->writePages($pdf, $pdfBytes, $byPage, 0, $sourceBudget);
 
             foreach ($appendedDocuments as $appended) {
                 // Read and imported in one turn, on a budget that starts here, and on a generated
                 // artifact's ceilings: the report's length is the envelope's, not the uploader's.
                 $budget = $this->generatedBudget();
-                $geometry = $this->readGeometry($appended, $budget);
-                $written = $this->writePages($pdf, $appended, $geometry, $byPage, $written, $budget);
+                // The read is what charges the document to that budget before the import parses it.
+                $this->readGeometry($appended, $budget);
+                $written = $this->writePages($pdf, $appended, $byPage, $written, $budget);
             }
 
             $result = $pdf->getOutPDFString();
@@ -236,7 +233,6 @@ final readonly class TcPdfAssembler implements PdfAssembler
      * Import one document's pages onto the end of the output, drawing the overlays that
      * address them.
      *
-     * @param  array<int, PageGeometry>  $geometry
      * @param  array<int, array<int, PageOverlay>>  $byPage
      * @param  int  $written  Output pages already written.
      * @param  PreflightBudget  $budget  The document's, already charged for reading its geometry.
@@ -244,7 +240,7 @@ final readonly class TcPdfAssembler implements PdfAssembler
      *
      * @throws PreflightBudgetException
      */
-    private function writePages(Tcpdf $pdf, string $bytes, array $geometry, array $byPage, int $written, PreflightBudget $budget): int
+    private function writePages(Tcpdf $pdf, string $bytes, array $byPage, int $written, PreflightBudget $budget): int
     {
         // Pinned rather than left to the engine's default: the import's own parse must not decode
         // page content, because nothing can charge it for that. What the importer does decode —
@@ -272,8 +268,7 @@ final readonly class TcPdfAssembler implements PdfAssembler
                 'orientation' => $width > $height ? 'L' : 'P',
             ]);
 
-            [$dx, $dy] = $this->boxOriginCompensation($geometry[$pageNumber - 1] ?? null);
-            $pdf->useImportedPage($template, $dx, -$dy, $width, $height, ['keepAspectRatio' => false]);
+            $pdf->useImportedPage($template, 0.0, 0.0, $width, $height, ['keepAspectRatio' => false]);
 
             $written++;
 
@@ -290,36 +285,6 @@ final readonly class TcPdfAssembler implements PdfAssembler
         }
 
         return $written;
-    }
-
-    /**
-     * The translation, in destination user space, that the engine's form /Matrix is
-     * missing when the imported box origin is not (0, 0).
-     *
-     * Derived from the four correct matrices:
-     *   rot   0: [ 1  0  0  1 -x0 -y0]   engine emits [ 1  0  0  1   0   0]
-     *   rot  90: [ 0 -1  1  0 -y0  x1]   engine emits [ 0 -1  1  0   0   w]
-     *   rot 180: [-1  0  0 -1  x1  y1]   engine emits [-1  0  0 -1   w   h]
-     *   rot 270: [ 0  1 -1  0  y1 -x0]   engine emits [ 0  1 -1  0   h   0]
-     * where w = x1 - x0 and h = y1 - y0.
-     *
-     * @return array{float, float}
-     */
-    private function boxOriginCompensation(?PageGeometry $page): array
-    {
-        if (! $page instanceof PageGeometry) {
-            return [0.0, 0.0];
-        }
-
-        $x0 = $page->cropBox->x0;
-        $y0 = $page->cropBox->y0;
-
-        return match ($page->rotation) {
-            PageRotation::None => [-$x0, -$y0],
-            PageRotation::Clockwise90 => [-$y0, $x0],
-            PageRotation::Clockwise180 => [$x0, $y0],
-            PageRotation::Clockwise270 => [$y0, -$x0],
-        };
     }
 
     /**

@@ -29,7 +29,7 @@
         "spatie/laravel-csp": "^3.23",
         "symfony/brevo-mailer": "^8.0",
         "symfony/http-client": "^8.0",
-        "tecnickcom/tc-lib-pdf": "^8.73"
+        "tecnickcom/tc-lib-pdf": "^8.93.3"
     },
     "require-dev": {
         "brianium/paratest": "^7.30",
