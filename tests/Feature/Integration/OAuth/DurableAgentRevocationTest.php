@@ -246,13 +246,21 @@ final class DurableAgentRevocationTest extends TestCase
         $this->refresh($fresh)->assertOk();
     }
 
-    public function test_a_refresh_token_whose_access_token_was_purged_keeps_its_own_generation(): void
+    public function test_a_refresh_token_keeps_its_generation_through_a_purge_and_is_refused_without_its_access_token(): void
     {
         $tokens = $this->connectAgent($this->sender, $this->workspace, self::SCOPE);
-        Passport::token()->newQuery()->delete();
+        Passport::token()->newQuery()->update(['expires_at' => CarbonImmutable::now()->subDays(30)]);
+
+        // The purge keeps an expired access token while its refresh token is live.
+        $this->artisan('passport:purge')->assertSuccessful();
+        $this->assertTrue(Passport::token()->newQuery()->whereKey($this->tokenId($tokens['access_token']))->exists());
 
         $renewed = $this->refresh($tokens)->assertOk()->json();
         $this->callMcp((string) $renewed['access_token'])->assertOk();
+
+        // Passport refuses a refresh token whose access token row is gone.
+        Passport::token()->newQuery()->delete();
+        $this->refresh($renewed + ['client_id' => $tokens['client_id']])->assertStatus(400);
 
         // Once the connection is ended, an orphaned refresh token stays dead after reconnecting.
         $orphan = $this->connectAgent($this->sender, $this->workspace, self::SCOPE, clientId: $tokens['client_id']);
