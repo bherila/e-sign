@@ -198,15 +198,11 @@ final class PdfImportFidelityTest extends TestCase
     }
 
     /**
-     * Documents the engine defect that TcPdfAssembler compensates for.
-     *
-     * tc-lib-pdf 8.73.6 derives the imported form XObject /Matrix from the page box
-     * width and height and ignores its origin, so an unassisted import of a page whose
-     * CropBox starts at (36, 48) emits an identity matrix and displaces the content by
-     * the box origin. If a future release fixes this, this test fails and the
-     * compensation in TcPdfAssembler::boxOriginCompensation() must be removed.
+     * TcPdfAssembler places every imported page at (0, 0) and leaves the box origin to the
+     * engine, which has mapped it since tc-lib-pdf 8.93.3. If a release stops doing so, or
+     * the adapter starts translating as well, content moves off the coordinates it was given.
      */
-    public function test_the_engine_still_ignores_a_nonzero_page_box_origin(): void
+    public function test_the_engine_maps_a_nonzero_page_box_origin(): void
     {
         $pdf = new Tcpdf('pt', true, false, false);
         $sourceId = $pdf->setImportSourceData(PdfFixtures::bytes('cropbox-offset'));
@@ -214,20 +210,42 @@ final class PdfImportFidelityTest extends TestCase
 
         $probe = new AssembledGeometryProbe($pdf->getOutPDFString());
 
-        $this->assertSame(
-            [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-            $probe->firstFormMatrix(1),
-            'The engine now emits a translation for the CropBox origin; drop the compensation.',
-        );
-
         // The probe was drawn at native (40, 40) on a CropBox with origin (36, 48).
-        // Uncompensated, the content keeps its source user-space coordinates, so it moves
-        // 36 pt right and 48 pt up: native x becomes 76 and native y becomes -8, i.e. the
-        // top of the page is clipped away.
+        $this->assertSame([1.0, 0.0, 0.0, 1.0, -36.0, -48.0], $probe->firstFormMatrix(1));
         $found = $probe->importedFillRects(1);
         $this->assertNotEmpty($found);
-        $this->assertEqualsWithDelta(76.0, $found[0]->x, self::TOLERANCE);
-        $this->assertEqualsWithDelta(-8.0, $found[0]->y, self::TOLERANCE);
+        $this->assertEqualsWithDelta(40.0, $found[0]->x, self::TOLERANCE);
+        $this->assertEqualsWithDelta(40.0, $found[0]->y, self::TOLERANCE);
+    }
+
+    /**
+     * An offset box and each rotation together, since the translation differs per rotation and
+     * the fixtures only pair an offset with 0 and 90. The boxes are rewritten in place, at the
+     * same length, so the cross-reference table still holds.
+     */
+    public function test_an_offset_box_keeps_its_content_in_place_under_every_rotation(): void
+    {
+        $source = str_replace(
+            '/CropBox [0.0000 0.0000 612.0000 792.0000]',
+            '/CropBox [9.0000 7.0000 600.0000 780.0000]',
+            PdfFixtures::bytes('rotated-pages'),
+            $replaced,
+        );
+        $this->assertSame(3, $replaced);
+
+        $assembled = (new TcPdfAssembler)->assemble($source);
+        $probe = new AssembledGeometryProbe($assembled->bytes);
+
+        $this->assertSame([90, 180, 270], array_map(static fn ($p): int => $p->rotation->value, $assembled->sourcePages));
+        $this->assertSame([0.0, -1.0, 1.0, 0.0, -7.0, 600.0], $probe->firstFormMatrix(1));
+        $this->assertSame([-1.0, 0.0, 0.0, -1.0, 600.0, 780.0], $probe->firstFormMatrix(2));
+        $this->assertSame([0.0, 1.0, -1.0, 0.0, 780.0, -9.0], $probe->firstFormMatrix(3));
+
+        // Where a signer sees the text, read from the source's own geometry and from the output's.
+        $locator = new TcPdfTextLocator;
+        $before = array_map(self::roundRun(...), $locator->extract($source));
+        $this->assertNotEmpty($before);
+        $this->assertSame($before, array_map(self::roundRun(...), $locator->extract($assembled->bytes)));
     }
 
     public function test_assembly_reports_source_and_output_geometry_separately(): void

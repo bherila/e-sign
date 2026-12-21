@@ -5,7 +5,8 @@ extraction for anchors). Read together with
 [docs/preparation/coordinate-space.md](../preparation/coordinate-space.md) and
 [ADR 0004](../adr/0004-pdf-engine-candidate.md).
 
-**Recommendation: go, with three named gaps and one compensated engine defect.**
+**Recommendation: go, with three named gaps.** One engine defect found here has since been
+fixed upstream (finding 1).
 tc-lib-pdf can import, re-assemble and position content faithfully enough to build the
 editor and the assembly pipeline on, and its parser is a sufficient basis for
 deterministic anchor placement. Nothing found here needs a second engine. The gaps below
@@ -77,7 +78,7 @@ text runs came back at the right native coordinates.
 | `single-page-letter` | accept | pass | pass | pass | pass | Baseline. |
 | `multi-page-mixed-size` | accept | pass | pass | pass | pass | Letter, A4 and 400x600 in one document; each output page keeps its own size. |
 | `rotated-pages` | accept | pass | pass | pass | pass | `/Rotate` 90, 180, 270. Rotation is baked into the form matrix; output pages carry `/Rotate 0`. |
-| `cropbox-offset` | accept + warning | pass | pass | pass | pass | CropBox `[36 48 576 744]`, page 2 also `/Rotate 90`. **Requires the compensation in finding 1.** |
+| `cropbox-offset` | accept + warning | pass | pass | pass | pass | CropBox `[36 48 576 744]`, page 2 also `/Rotate 90`. Needs tc-lib-pdf 8.93.3 or later. Finding 1. |
 | `user-unit` | accept + warning | pass | pass | pass | pass | `/UserUnit 2.0` is dropped by the engine. Finding 2. |
 | `multi-occurrence` | accept | pass | pass | pass | pass | Anchor string three times on one page. |
 | `xref-stream` | accept | pass | pass | pass | pass | PDF 1.5 cross-reference stream. |
@@ -154,38 +155,34 @@ and they are configuration rather than an invariant.
 
 ## Findings
 
-### 1. The importer ignores a nonzero page-box origin (defect, compensated)
+### 1. The importer ignored a nonzero page-box origin (fixed in tc-lib-pdf 8.93.3)
 
-`Com\Tecnick\Pdf\Import\Importer::importPage()` builds the form XObject `/Matrix` from
+Before 8.93.3, `Com\Tecnick\Pdf\Import\Importer::importPage()` built the form XObject `/Matrix` from
 the selected box's **width and height only**. For a page whose CropBox is
-`[36 48 576 744]` it emits `/BBox [36 48 576 744] /Matrix [1 0 0 1 0 0]`, so the imported
-content keeps its source user-space coordinates while the destination page is sized to
-540x696. The result is content displaced by the box origin and clipped at the page edge.
-Measured on `cropbox-offset` page 1, a probe drawn at native (40, 40) lands at native
-(76, -8) — 36 pt right, 48 pt up, with the top of the page cut off. The same error occurs
-under rotation, where the matrix is built from the width alone.
+`[36 48 576 744]` it emitted `/BBox [36 48 576 744] /Matrix [1 0 0 1 0 0]`, so the imported
+content kept its source user-space coordinates while the destination page was sized to
+540x696. The result was content displaced by the box origin and clipped at the page edge.
+Measured on `cropbox-offset` page 1, a probe drawn at native (40, 40) landed at native
+(76, -8) — 36 pt right, 48 pt up, with the top of the page cut off. The same error occurred
+under rotation, where the matrix was built from the width alone.
 
 The correct matrices, with `w = x1 - x0` and `h = y1 - y0`:
 
-| `/Rotate` | correct | engine emits |
+| `/Rotate` | correct, and emitted since 8.93.3 | emitted before |
 |---|---|---|
 | 0 | `[ 1 0 0 1 -x0 -y0]` | `[ 1 0 0 1 0 0]` |
 | 90 | `[ 0 -1 1 0 -y0 x1]` | `[ 0 -1 1 0 0 w]` |
 | 180 | `[-1 0 0 -1 x1 y1]` | `[-1 0 0 -1 w h]` |
 | 270 | `[ 0 1 -1 0 y1 -x0]` | `[ 0 1 -1 0 h 0]` |
 
-They agree exactly when the origin is (0, 0), which is why the defect is invisible on
+They agree exactly when the origin is (0, 0), which is why the defect was invisible on
 most documents.
 
-`TcPdfAssembler::boxOriginCompensation()` applies the missing translation through the
-placement matrix, which is a supported public API — the library is not modified or
-vendored. The compensation is four lines, derived in a comment, and pinned by
-`PdfImportFidelityTest::test_the_engine_still_ignores_a_nonzero_page_box_origin()`, which
-asserts the *current, wrong* engine behaviour. If a future release fixes the matrix, that
-test fails and the compensation must be removed. Preflight also emits a
+`TcPdfAssembler` used to add the missing translation itself. That is gone: applied on top of
+a fixed engine it would displace content by the same amount the other way. `composer.json`
+therefore requires at least 8.93.3, and `PdfImportFidelityTest` asserts the engine's matrix
+for an offset box under all four rotations. Preflight still emits a
 `non_zero_crop_box_origin` warning so the condition is visible in the report.
-
-This should be reported upstream.
 
 ### 2. `/UserUnit` is not carried into the output
 
@@ -359,7 +356,8 @@ No alternative engine was evaluated, per ADR 0004, and none needs to be.
    substring's rectangle is exact for proportional fonts.
 3. **Adobe Glyph List.** Needed to decode `/Differences` glyph names when a font has no
    `/ToUnicode`.
-4. **Upstream the page-box origin defect** and remove the compensation once it is fixed.
+4. ~~Upstream the page-box origin defect.~~ Done: fixed in tc-lib-pdf 8.93.3 and the
+   compensation removed.
 5. **Reproducible output.** Pin creation date, modification date, document ID and XMP
    before the bytes are hashed for sealing.
 6. **Annotation triage.** Distinguish annotations that carry visible content from ones

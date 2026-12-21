@@ -164,9 +164,8 @@ final readonly class TcPdfPreflight implements PdfPreflight
                     $findings[] = PreflightFinding::warn(
                         PreflightCode::NonZeroCropBoxOrigin,
                         sprintf(
-                            'Page %d has a CropBox whose origin is (%.4F, %.4F). The import engine positions '
-                            .'imported content from the box origin rather than the page corner, so assembly '
-                            .'compensates for the offset explicitly.',
+                            'Page %d has a CropBox whose origin is (%.4F, %.4F). Assembly moves the page '
+                            .'content so the box starts at (0, 0) in the output.',
                             $page->geometry->pageNumber,
                             $page->geometry->cropBox->x0,
                             $page->geometry->cropBox->y0,
