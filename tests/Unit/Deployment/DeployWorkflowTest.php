@@ -15,7 +15,7 @@ use Symfony\Component\Process\Process;
  */
 final class DeployWorkflowTest extends TestCase
 {
-    private const ACTION = 'bherila/shared-cpanel-deployment@2093f492aa232b61a305f7fd188192d1c5c6117b';
+    private const ACTION = 'bherila/shared-cpanel-deployment@2c24b93b3056dca98dd78953a487c70b5cbd8971';
 
     private string $workflow;
 
@@ -30,7 +30,7 @@ final class DeployWorkflowTest extends TestCase
 
     public function test_the_shared_action_is_pinned_to_a_full_commit(): void
     {
-        self::assertStringContainsString('uses: '.self::ACTION.' # v2.8.0', $this->workflow);
+        self::assertStringContainsString('uses: '.self::ACTION.' # v2.9.0', $this->workflow);
     }
 
     public function test_it_deploys_atomically_with_workers_quiesced(): void
