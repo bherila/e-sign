@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "0372d5a9da7442602daf23b1a94bf2fb",
+    "content-hash": "c883d326616469e7d5909ef45db2e773",
     "packages": [
         {
             "name": "aws/aws-crt-php",
@@ -287,16 +287,16 @@
         },
         {
             "name": "bherila/mcp-laravel-bridge",
-            "version": "v0.7.1",
+            "version": "v0.8.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/bherila/mcp-laravel-bridge.git",
-                "reference": "d5193f682adb0dc887687b1a1e22747caba65e28"
+                "reference": "8f04b70d3fe84c5e66f2cb41143c66dd60879fd5"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/bherila/mcp-laravel-bridge/zipball/d5193f682adb0dc887687b1a1e22747caba65e28",
-                "reference": "d5193f682adb0dc887687b1a1e22747caba65e28",
+                "url": "https://api.github.com/repos/bherila/mcp-laravel-bridge/zipball/8f04b70d3fe84c5e66f2cb41143c66dd60879fd5",
+                "reference": "8f04b70d3fe84c5e66f2cb41143c66dd60879fd5",
                 "shasum": ""
             },
             "require": {
@@ -327,10 +327,10 @@
             "description": "Shared MCP-over-REST infrastructure for Laravel applications.",
             "support": {
                 "issues": "https://github.com/bherila/mcp-laravel-bridge/issues",
-                "source": "https://github.com/bherila/mcp-laravel-bridge/tree/v0.7.1"
+                "source": "https://github.com/bherila/mcp-laravel-bridge/tree/v0.8.0"
             },
-            "time": "2026-12-21T03:02:38+00:00",
-            "published-time": "2026-12-21T03:03:18+00:00"
+            "time": "2026-12-21T07:57:55+00:00",
+            "published-time": "2026-12-21T07:58:42+00:00"
         },
         {
             "name": "brick/math",
