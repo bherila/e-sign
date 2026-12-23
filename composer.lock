@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "bb343b2e20b14055f2512f0b4cdb9117",
+    "content-hash": "c5dc46d7eadbb56b598e469d57fa816a",
     "packages": [
         {
             "name": "aws/aws-crt-php",
@@ -221,16 +221,16 @@
         },
         {
             "name": "bherila/auth-laravel",
-            "version": "v0.34.10",
+            "version": "v0.35.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/bherila/auth-laravel.git",
-                "reference": "fa9e58ed3558ebf2184b8f5dbacab37bed0c189a"
+                "reference": "22d317cedf9ef5e0db0520f72c633d4200cdd0aa"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/bherila/auth-laravel/zipball/fa9e58ed3558ebf2184b8f5dbacab37bed0c189a",
-                "reference": "fa9e58ed3558ebf2184b8f5dbacab37bed0c189a",
+                "url": "https://api.github.com/repos/bherila/auth-laravel/zipball/22d317cedf9ef5e0db0520f72c633d4200cdd0aa",
+                "reference": "22d317cedf9ef5e0db0520f72c633d4200cdd0aa",
                 "shasum": ""
             },
             "require": {
@@ -282,8 +282,8 @@
                 "issues": "https://github.com/bherila/auth-laravel/issues",
                 "source": "https://github.com/bherila/auth-laravel"
             },
-            "time": "2026-12-20T05:54:53+00:00",
-            "published-time": "2026-12-20T11:02:53+00:00"
+            "time": "2026-12-23T02:19:48+00:00",
+            "published-time": "2026-12-23T04:58:19+00:00"
         },
         {
             "name": "bherila/mcp-laravel-bridge",
@@ -2171,16 +2171,16 @@
         },
         {
             "name": "league/commonmark",
-            "version": "2.10.15",
+            "version": "2.11.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/thephpleague/commonmark.git",
-                "reference": "6834fd5fd833f721fdfe2786b91a06516a47acd9"
+                "reference": "8e4f42619bc20a38add5d6b901420d5fea19b98d"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/thephpleague/commonmark/zipball/6834fd5fd833f721fdfe2786b91a06516a47acd9",
-                "reference": "6834fd5fd833f721fdfe2786b91a06516a47acd9",
+                "url": "https://api.github.com/repos/thephpleague/commonmark/zipball/8e4f42619bc20a38add5d6b901420d5fea19b98d",
+                "reference": "8e4f42619bc20a38add5d6b901420d5fea19b98d",
                 "shasum": ""
             },
             "require": {
@@ -2217,7 +2217,7 @@
             "type": "library",
             "extra": {
                 "branch-alias": {
-                    "dev-main": "2.11-dev"
+                    "dev-main": "2.12-dev"
                 }
             },
             "autoload": {
@@ -2270,8 +2270,8 @@
                     "type": "github"
                 }
             ],
-            "time": "2026-12-18T04:09:16+00:00",
-            "published-time": "2026-12-18T04:16:28+00:00"
+            "time": "2026-12-22T01:44:06+00:00",
+            "published-time": "2026-12-22T01:50:10+00:00"
         },
         {
             "name": "league/config",
