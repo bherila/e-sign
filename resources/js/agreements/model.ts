@@ -188,7 +188,8 @@ export type MailDeliveryState =
   | 'delivered'
   | 'bounced'
   | 'complained'
-  | 'failed';
+  | 'failed'
+  | 'withdrawn';
 
 /**
  * What happened to the last signing message (invitation or reminder) a recipient was sent, as
@@ -227,6 +228,8 @@ export function deliveryLabel(delivery: Pick<RecipientDeliveryInfo, 'kind' | 'st
       return `${what} marked as spam by the recipient`;
     case 'failed':
       return `${what} could not be sent`;
+    case 'withdrawn':
+      return `${what} not sent: no longer needed`;
     default:
       return null;
   }

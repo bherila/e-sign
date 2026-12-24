@@ -4436,9 +4436,10 @@
               "delivered",
               "bounced",
               "complained",
-              "failed"
+              "failed",
+              "withdrawn"
             ],
-            "description": "The furthest the provider has reported. `bounced`, `complained` (marked as spam) and `failed` (given up on) mean it did not reach them."
+            "description": "The furthest the provider has reported. `bounced`, `complained` (marked as spam) and `failed` (given up on) mean it did not reach them. `withdrawn` means it was not sent, because by then it was no longer for them: the address had been corrected, or nobody was waiting for them."
           },
           "at": {
             "type": [

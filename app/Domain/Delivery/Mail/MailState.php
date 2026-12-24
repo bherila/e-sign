@@ -37,6 +37,13 @@ enum MailState: string
     case Failed = 'failed';
 
     /**
+     * Taken back before it was handed to a transport, because by then it was no longer for the
+     * person it was addressed to ({@see QueuedMailCheck}). Not a failure: nothing went wrong,
+     * and nothing needs doing.
+     */
+    case Withdrawn = 'withdrawn';
+
+    /**
      * Nothing this application does will move the message on from here. Provider feedback
      * still can: a delivered message can later be complained about.
      */
@@ -69,7 +76,7 @@ enum MailState: string
             self::SentToProvider => 1,
             self::Accepted => 2,
             self::Delivered => 3,
-            self::Failed => 4,
+            self::Failed, self::Withdrawn => 4,
             self::Bounced => 5,
             self::Complained => 6,
         };
