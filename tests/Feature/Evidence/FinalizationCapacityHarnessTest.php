@@ -112,6 +112,24 @@ class FinalizationCapacityHarnessTest extends TestCase
         $this->assertArrayNotHasKey('export', $result);
     }
 
+    public function test_the_phase_file_is_replaced_whole_so_the_runner_never_reads_it_half_written(): void
+    {
+        $file = sys_get_temp_dir().'/esign-capacity-phase-'.bin2hex(random_bytes(6));
+        file_put_contents($file, 'before');
+        $reader = fopen($file, 'r');
+
+        try {
+            (new FinalizationCapacityHarness(CapacityWorkload::parse('1x1x0.05-image'), phaseFile: $file))->run(export: false);
+
+            // Written in place, the file already open here would have been emptied and refilled.
+            $this->assertSame('before', stream_get_contents($reader));
+            $this->assertStringStartsWith("done\n", (string) file_get_contents($file));
+        } finally {
+            fclose($reader);
+            File::delete([$file, $file.'.next']);
+        }
+    }
+
     public function test_a_document_admission_refuses_is_reported_as_a_refusal(): void
     {
         config(['esign.documents.max_bytes' => 100_000]);

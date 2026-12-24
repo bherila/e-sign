@@ -521,11 +521,15 @@ final class FinalizationCapacityHarness
     /**
      * Tell the runner where the run is: the phase, the working directory, and which envelope's
      * job is running, so the runner gives each job of a repeated run its own deadline.
+     *
+     * The runner reads the file at any moment, so it is replaced in one step: written in place, it
+     * would be empty for an instant.
      */
     private function phase(string $phase, ?int $job = null): void
     {
         if ($this->phaseFile !== null) {
-            file_put_contents($this->phaseFile, $phase."\n".$this->workDirectory."\n".($job ?? '')."\n");
+            file_put_contents($this->phaseFile.'.next', $phase."\n".$this->workDirectory."\n".($job ?? '')."\n");
+            rename($this->phaseFile.'.next', $this->phaseFile);
         }
     }
 }
