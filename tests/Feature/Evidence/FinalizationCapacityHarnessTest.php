@@ -33,13 +33,6 @@ class FinalizationCapacityHarnessTest extends TestCase
 {
     use RefreshDatabase;
 
-    /**
-     * How far a job's duration, as the runner measures it from outside the worker, can fall short
-     * of its real duration: the runner samples the phase file every 100 ms, and its loop can lag
-     * on a loaded machine.
-     */
-    private const RUNNER_SAMPLING_TOLERANCE_SECONDS = 0.3;
-
     public function test_the_generator_is_deterministic_and_lands_just_under_its_target(): void
     {
         $preflight = new TcPdfPreflight;
@@ -188,13 +181,14 @@ class FinalizationCapacityHarnessTest extends TestCase
 
     public function test_the_job_timeout_applies_to_each_job_of_a_repeated_run_not_to_the_batch(): void
     {
-        // Three jobs of about 1.2 seconds against a 2-second job timeout: each fits, the batch
-        // does not. A deadline measured from the first job would kill the third as a timeout.
+        // Six jobs of about 1.2 seconds against a 5-second job timeout: each fits, the batch does
+        // not. A deadline measured from the first job would kill the fifth as a timeout. The gaps
+        // are wide on purpose: on a busy CI runner a job has taken over a second more than its pause.
         $out = sys_get_temp_dir().'/esign-capacity-smoke-'.bin2hex(random_bytes(6));
 
         try {
             $process = new Process(
-                [PHP_BINARY, base_path('scripts/finalization-capacity.php'), '--workload=1x1x0.05-image', '--profile=cpanel-in-process', '--repeat=3', '--no-export', '--job-timeout=2', '--out='.$out],
+                [PHP_BINARY, base_path('scripts/finalization-capacity.php'), '--workload=1x1x0.05-image', '--profile=cpanel-in-process', '--repeat=6', '--no-export', '--job-timeout=5', '--out='.$out],
                 base_path(),
                 ['ESIGN_CAPACITY_JOB_PAUSE_SECONDS' => '1.2'],
             );
@@ -205,19 +199,18 @@ class FinalizationCapacityHarnessTest extends TestCase
             $report = json_decode((string) file_get_contents($out.'/results.json'), true, 512, JSON_THROW_ON_ERROR);
             [$run] = $report['runs'];
             $this->assertSame('completed', $run['outcome']);
-            $this->assertCount(3, $run['repeat']);
-            $this->assertSame(2, $run['limits']['job_timeout_seconds']);
+            $this->assertCount(6, $run['repeat']);
+            $this->assertSame(5, $run['limits']['job_timeout_seconds']);
 
-            // The batch is still measured as a whole, and each job on its own. The runner times a
-            // job from outside, by reading the phase file every 100 ms, so a job's start and end
-            // are each seen up to one sampling interval late (more on a busy runner): a job can
-            // measure a little under its 1.2-second pause. Allow for that, and still tell one job
-            // (about 1.2 s) from the batch (over 3.6 s) and from the 2-second timeout.
-            $this->assertGreaterThan(3.0, $run['phases']['finalize']['seconds']);
-            $this->assertCount(3, $run['jobs']);
+            // The batch is still measured as a whole, over the timeout, and each job on its own,
+            // under it. The runner times a job from outside, by reading the phase file every 100 ms
+            // or later on a busy machine, so a job can measure less than its pause: half of it is
+            // enough to show that the job was timed.
+            $this->assertGreaterThan(5.0, $run['phases']['finalize']['seconds']);
+            $this->assertCount(6, $run['jobs']);
             foreach ($run['jobs'] as $job) {
-                $this->assertGreaterThanOrEqual(1.2 - self::RUNNER_SAMPLING_TOLERANCE_SECONDS, $job['seconds']);
-                $this->assertLessThan(2.0, $job['seconds']);
+                $this->assertGreaterThan(0.6, $job['seconds']);
+                $this->assertLessThan(5.0, $job['seconds']);
             }
         } finally {
             File::deleteDirectory($out);
