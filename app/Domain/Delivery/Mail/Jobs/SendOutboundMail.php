@@ -9,6 +9,7 @@ use App\Domain\Delivery\Mail\MailEventSource;
 use App\Domain\Delivery\Mail\MailState;
 use App\Domain\Delivery\Mail\Models\OutboundMail;
 use App\Domain\Delivery\Mail\OutboundMailSender;
+use App\Domain\Delivery\Mail\QueuedMailCheck;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -98,7 +99,7 @@ class SendOutboundMail implements ShouldBeUnique, ShouldQueue
         return $backoff === [] ? [60] : $backoff;
     }
 
-    public function handle(OutboundMailSender $sender): void
+    public function handle(OutboundMailSender $sender, QueuedMailCheck $check): void
     {
         $mail = $this->mail();
 
@@ -120,6 +121,16 @@ class SendOutboundMail implements ShouldBeUnique, ShouldQueue
         }
 
         try {
+            $reason = $check->reasonToWithdraw($mail);
+
+            if ($reason !== null) {
+                if ($mail->markWithdrawn()) {
+                    $mail->recordEvent(MailEventSource::App, 'withdrawn', ['reason' => $reason]);
+                }
+
+                return;
+            }
+
             $sender->send($mail);
         } catch (Throwable $exception) {
             // The queue retries after its backoff; the claim goes back so that retry can

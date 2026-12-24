@@ -98,6 +98,7 @@ describe('deliveryLabel', () => {
   it('reports the honest state of a message nobody has confirmed', () => {
     expect(deliveryLabel({ kind: 'invitation', state: 'sent_to_provider', bounce: null })).toBe('Invitation sent');
     expect(deliveryLabel({ kind: 'invitation', state: 'delivered', bounce: null })).toBe('Invitation delivered');
+    expect(deliveryLabel({ kind: 'reminder', state: 'withdrawn', bounce: null })).toBe('Reminder not sent: no longer needed');
     expect(deliveryLabel({ kind: 'invitation', state: 'complained', bounce: null })).toBe(
       'Invitation marked as spam by the recipient',
     );

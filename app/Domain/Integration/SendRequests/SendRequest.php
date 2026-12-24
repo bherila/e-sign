@@ -4,11 +4,16 @@ declare(strict_types=1);
 
 namespace App\Domain\Integration\SendRequests;
 
+use App\Domain\Delivery\Mail\ChecksQueuedMail;
+use App\Domain\Delivery\Mail\QueuedMailCheck;
 use App\Domain\Identity\Credentials\ServiceCredential;
+use App\Domain\Identity\Enums\WorkspaceRole;
 use App\Domain\Identity\Models\Workspace;
+use App\Domain\Identity\Models\WorkspaceMembership;
 use App\Domain\Signing\Models\Envelope;
 use App\Models\User;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Str;
@@ -51,7 +56,7 @@ use Illuminate\Support\Str;
  * @property-read User|null $settledBy
  * @property-read ServiceCredential|null $serviceCredential
  */
-class SendRequest extends Model
+class SendRequest extends Model implements ChecksQueuedMail
 {
     /** Asked over the MCP endpoint (send_envelope). */
     public const VIA_MCP = 'mcp';
@@ -178,5 +183,27 @@ class SendRequest extends Model
         $label = trim((string) ($this->service_credential_label ?? ''));
 
         return $label === '' ? 'A service credential' : "Service credential \"{$label}\"";
+    }
+
+    /**
+     * Told while it can still be decided, and to those who are in the workspace now: its owners
+     * and administrators, and the member the agent acts for ({@see SendRequestNotifier}).
+     */
+    public function reasonToWithdrawMailTo(string $address): ?string
+    {
+        if (! $this->state->isPending() || $this->expires_at->lte(CarbonImmutable::now())) {
+            return QueuedMailCheck::REQUEST_CLOSED;
+        }
+
+        return WorkspaceMembership::query()
+            ->where('workspace_id', $this->workspace_id)
+            ->where(fn (Builder $query) => $query
+                ->whereIn('role', [WorkspaceRole::Owner->value, WorkspaceRole::Admin->value])
+                ->orWhere('user_id', $this->requested_by_user_id))
+            ->with('user')
+            ->get()
+            ->contains(fn (WorkspaceMembership $member): bool => QueuedMailCheck::sameAddress($member->user?->email, $address))
+                ? null
+                : QueuedMailCheck::NOT_IN_AUDIENCE;
     }
 }

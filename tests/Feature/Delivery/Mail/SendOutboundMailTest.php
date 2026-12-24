@@ -14,6 +14,7 @@ use App\Domain\Delivery\Mail\Models\OutboundMail;
 use App\Domain\Delivery\Mail\NonDeliveringMailerException;
 use App\Domain\Delivery\Mail\OutboundMailSender;
 use App\Domain\Delivery\Mail\ProductionMailerGuard;
+use App\Domain\Delivery\Mail\QueuedMailCheck;
 use App\Domain\Evidence\Retention\RestoreDrill;
 use App\Domain\Identity\Branding\BrandResolver;
 use App\Domain\Identity\Branding\LogoStore;
@@ -239,7 +240,7 @@ class SendOutboundMailTest extends TestCase
     {
         Mail::fake();
 
-        (new SendOutboundMail('01JQZX9K7M4N2P5R8T3V6W1Y0B'))->handle($this->app->make(OutboundMailSender::class));
+        (new SendOutboundMail('01JQZX9K7M4N2P5R8T3V6W1Y0B'))->handle($this->app->make(OutboundMailSender::class), $this->app->make(QueuedMailCheck::class));
 
         Mail::assertNothingSent();
         $this->assertSame(0, OutboundMail::query()->count());
@@ -379,7 +380,7 @@ class SendOutboundMailTest extends TestCase
 
     private function runJobFor(OutboundMail $mail): void
     {
-        (new SendOutboundMail($mail->public_id))->handle($this->app->make(OutboundMailSender::class));
+        (new SendOutboundMail($mail->public_id))->handle($this->app->make(OutboundMailSender::class), $this->app->make(QueuedMailCheck::class));
     }
 
     /**

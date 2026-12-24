@@ -28,6 +28,7 @@ The states are deliberately distinct. Collapsing them would be the whole failure
 | `bounced` | It did not arrive — rejected by the receiving server, or failed inside the provider after it took the message. | Provider feedback |
 | `complained` | It arrived and the recipient reported it as spam. | Provider feedback |
 | `failed` | The application gave up: every attempt raised a transport error. | The application, at final failure |
+| `withdrawn` | Never handed to a transport: by the time it could be sent it was no longer for that address. Not a failure. | The application, before a send |
 
 Three consequences worth stating plainly:
 
@@ -73,7 +74,8 @@ the change is exactly how a `log` mailer would otherwise get to claim a send.
    dispatched *after commit*. This is the transactional-outbox pattern: a worker can never
    pick up a message whose row is not visible yet, and a rolled-back caller cannot leave a
    job pointing at a row that does not exist.
-4. The job claims the row (`claimed_at`, a compare-and-swap), renders the Mailable from
+4. The job claims the row (`claimed_at`, a compare-and-swap) and asks whether the message is
+   still for that address (`QueuedMailCheck`, [below](#a-message-that-waited-too-long)). It renders the Mailable from
    `outbound_mails.context`, and sends it through `mail.default`. It is `ShouldBeUnique` on
    the message ULID, and the claim stops a second copy of the job that got past the lock, so
    a retried enqueue, a worker restart mid-dispatch, or the relay cannot put two copies of the
@@ -95,6 +97,23 @@ worker on it**, or nothing is sent:
 ```bash
 php artisan queue:work --queue=mail
 ```
+
+## A message that waited too long
+
+The address is on the row from the moment it is queued, and the row may be sent much later:
+after a worker was down, or at the end of the retry schedule. `QueuedMailCheck` is asked before
+every attempt, and a message it refuses becomes `withdrawn`, with a `withdrawn` event naming the
+reason, instead of going out:
+
+| Kind | Still sent only if |
+|---|---|
+| `invitation`, `reminder` | the recipient has the same address, is still being waited on, and the agreement is open |
+| `otp` | the recipient has the same address |
+| `send_request` | the request is still pending, and the person is still an owner or administrator, or a member who asked for it |
+| `admin_failure` | the person is still an owner of the workspace |
+
+The other kinds tell the parties how an agreement ended, and are always sent. So is a row that
+names nothing it is related to. `withdrawn` is not counted by the `mail_backlog` probe.
 
 ## Durability
 
@@ -360,7 +379,8 @@ losing the signatures already given. It is the usual answer to a hard bounce.
   docs/signing/state-machine.md). An **address** cannot change once the recipient has submitted
   field values: those came from whoever held the old link. Refusals are `409` with
   `reason` `already_acted`, `copy_recipient` or `values_submitted`, or `illegal_transition`.
-- **What a changed address withdraws.** Every live signing link is revoked, every open signing
+- **What a changed address withdraws.** Every message still queued for the old address is
+  `withdrawn` rather than sent, every live signing link is revoked, every open signing
   session is ended (`contact_corrected`), and every one-time code sent to the old address is
   burned, including one already verified. Whoever holds the old mailbox can do nothing more.
 - **What it sends.** A recipient being waited on gets a fresh invitation at the new address at

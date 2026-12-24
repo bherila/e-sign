@@ -170,6 +170,20 @@ class OutboundMail extends Model
     }
 
     /**
+     * Record that the message is not to be sent any more, under the same rule as
+     * {@see markSentToProvider()}. It keeps no working link or code either.
+     */
+    public function markWithdrawn(): bool
+    {
+        $this->last_error = null;
+        $this->forgetDeliveryCredentials();
+        $this->state = MailState::Withdrawn;
+        $this->state_changed_at = Carbon::now();
+
+        return $this->saveUnderClaim();
+    }
+
+    /**
      * Save an attempt's outcome only while the row is still `queued` under the claim this
      * model took.
      *
@@ -216,7 +230,7 @@ class OutboundMail extends Model
 
     /**
      * A queued retry still needs its render inputs. Drop delivery credentials
-     * in the same claimed update that records provider acceptance.
+     * in the same claimed update that records provider acceptance or withdrawal.
      */
     private function forgetDeliveryCredentials(): void
     {
