@@ -220,7 +220,13 @@ function runCase(string $root, string $out, string $workload, string $profileNam
             $current = $phase;
         }
 
-        $running = $current === 'finalize' ? ($job ?? 1) : null;
+        // A read that found nothing says nothing: taking it for the first job would measure the
+        // deadline from that job's start, and stop a run whose jobs all fit.
+        $running = match (true) {
+            $phase === null => $currentJob,
+            $current === 'finalize' => $job ?? 1,
+            default => null,
+        };
 
         if ($running !== $currentJob) {
             if ($currentJob !== null) {
