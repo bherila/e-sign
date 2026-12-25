@@ -12,9 +12,9 @@ file and fails the build on a license that is not allowed.
 - **Generated from:** `composer licenses --format=json` after `composer install --no-dev`,
   and `pnpm licenses list --json --prod`.
 - **Checked by:** `scripts/check-licenses.php` (allowlist + per-package exceptions).
-- **Inventory date:** 2026-12-07.
-- **Counts:** 129 Composer production packages, 70 pnpm production packages. The pnpm table
-  below lists 72 rows because `immer` and `react-is` are each installed at two versions; the
+- **Inventory date:** 2026-12-25.
+- **Counts:** 137 Composer production packages, 66 pnpm production packages. The pnpm table
+  below lists 68 rows because `react-is` and `reselect` are each installed at two versions; the
   count is of distinct packages, the table is of installed versions.
 
 Development-only dependencies (test runners, linters, build tooling) are excluded: they are
@@ -44,13 +44,13 @@ ever needed, revisit the plugin.
 
 | License | Composer | pnpm | Notes |
 |---|---|---|---|
-| MIT | 99 | 54 | |
+| MIT | 106 | 50 | |
 | LGPL-3.0-or-later | 14 | 0 | The `tecnickcom/tc-lib-*` PDF engine family — see below. |
 | ISC | 0 | 12 | |
-| BSD-3-Clause | 6 | 1 | |
+| BSD-3-Clause | 7 | 1 | |
 | Apache-2.0 | 8 | 2 | The three AWS packages, `phpoption/phpoption`, and the MCP SDK with its JSON Schema validator (`mcp/sdk`, `opis/json-schema`, `opis/string`, `opis/uri`), plus `pdfjs-dist` alongside `class-variance-authority` — see below. |
 | BSD-3-Clause OR GPL-2.0-only OR GPL-3.0-only | 2 | 0 | `nette/schema`, `nette/utils`. Disjunctive: **we take BSD-3-Clause** and no GPL obligation attaches. |
-| MIT AND ISC | 0 | 1 | `victory-vendor`. Conjunctive: both apply, both permissive. |
+| MIT AND ISC AND BSD-3-Clause | 0 | 1 | `victory-vendor`. All three permissive licenses apply. |
 
 ## No AGPL, and no GPL obligation
 
@@ -138,7 +138,7 @@ file, for a code path nothing here reaches.
 | `mcp/sdk`, `opis/json-schema`, `opis/string`, `opis/uri` | Apache-2.0 | The Model Context Protocol SDK for the MCP endpoint (issue #240, [docs/api/mcp-v1.md](docs/api/mcp-v1.md)) and the JSON Schema validator it checks tool input and output with. Same NOTICE obligation as the AWS packages, satisfied the same way: each package's license files ship inside `vendor/`. |
 | `bherila/mcp-laravel-bridge` | MIT | Shared BWH package that adapts the MCP SDK to Laravel: the operation registry, schemas from the OpenAPI document, the HTTP edge, and the in-process transport. |
 | `nette/schema`, `nette/utils` | BSD-3-Clause OR GPL-2.0-only OR GPL-3.0-only | We take BSD-3-Clause. |
-| `victory-vendor` | MIT AND ISC | Transitive dependency of `recharts`. |
+| `victory-vendor` | MIT AND ISC AND BSD-3-Clause | Transitive dependency of `recharts`. |
 | `pdfjs-dist` | Apache-2.0 | The PDF renderer for the preparation and signing pages (issue #22). Served entirely from this origin — see [Serving PDF.js locally](#serving-pdfjs-locally). Apache-2.0 requires its `LICENSE` and any `NOTICE` to travel with the distribution; they ship inside the copied `public/vendor/pdfjs/` directories and in `node_modules/pdfjs-dist/LICENSE` in the source distribution. |
 
 Fonts used in signature rendering are not yet chosen. When they are, each font's license and
@@ -219,46 +219,51 @@ Installed into a throwaway virtualenv by the job and never committed. Its transi
 (`asn1crypto`, `cryptography`, `pyhanko-certvalidator`, and the rest) is resolved at install
 time and is not pinned here; nothing from it is distributed either.
 
-## Composer production dependencies (129)
+## Composer production dependencies (137)
 
 | Package | Version | License |
 |---|---|---|
 | `aws/aws-crt-php` | 1.2.7 | Apache-2.0 |
 | `aws/aws-php-sns-message-validator` | 1.10.3 | Apache-2.0 |
-| `aws/aws-sdk-php` | 3.409.1 | Apache-2.0 |
-| `bherila/auth-laravel` | 0.32.9 | MIT |
-| `bherila/mcp-laravel-bridge` | 0.7.0 | MIT |
+| `aws/aws-sdk-php` | 3.415.6 | Apache-2.0 |
+| `bherila/auth-laravel` | 0.35.2 | MIT |
+| `bherila/mcp-laravel-bridge` | 0.8.0 | MIT |
 | `brick/math` | 1.0.0 | MIT |
 | `carbonphp/carbon-doctrine-types` | 3.2.1 | MIT |
+| `defuse/php-encryption` | 2.4.0 | MIT |
 | `dflydev/dot-access-data` | 3.0.3 | MIT |
 | `doctrine/deprecations` | 1.2.0 | MIT |
 | `doctrine/inflector` | 2.1.1 | MIT |
 | `doctrine/lexer` | 3.0.3 | MIT |
 | `dragonmantank/cron-expression` | 3.6.1 | MIT |
 | `egulias/email-validator` | 4.0.5 | MIT |
+| `firebase/php-jwt` | 7.3.1 | BSD-3-Clause |
 | `fruitcake/php-cors` | 1.4.0 | MIT |
 | `graham-campbell/result-type` | 1.2.0 | MIT |
-| `guzzlehttp/guzzle` | 8.6.0 | MIT |
-| `guzzlehttp/promises` | 3.2.0 | MIT |
-| `guzzlehttp/psr7` | 3.6.0 | MIT |
+| `guzzlehttp/guzzle` | 8.8.1 | MIT |
+| `guzzlehttp/promises` | 3.2.1 | MIT |
+| `guzzlehttp/psr7` | 3.8.0 | MIT |
 | `guzzlehttp/uri-template` | 2.0.1 | MIT |
-| `laravel/framework` | 13.44.1 | MIT |
-| `laravel/prompts` | 0.3.28 | MIT |
+| `laravel/framework` | 13.49.0 | MIT |
+| `laravel/passport` | 13.14.0 | MIT |
+| `laravel/prompts` | 0.3.29 | MIT |
 | `laravel/serializable-closure` | 2.2.0 | MIT |
 | `laravel/tinker` | 3.2.0 | MIT |
 | `lcobucci/jwt` | 5.7.0 | BSD-3-Clause |
-| `league/commonmark` | 2.10.10 | BSD-3-Clause |
+| `league/commonmark` | 2.11.5 | BSD-3-Clause |
 | `league/config` | 1.2.0 | BSD-3-Clause |
+| `league/event` | 3.0.3 | MIT |
 | `league/flysystem` | 3.36.0 | MIT |
 | `league/flysystem-aws-s3-v3` | 3.35.3 | MIT |
 | `league/flysystem-local` | 3.35.3 | MIT |
 | `league/mime-type-detection` | 1.17.0 | MIT |
+| `league/oauth2-server` | 9.5.0 | MIT |
 | `league/uri` | 7.10.1 | MIT |
 | `league/uri-interfaces` | 7.10.1 | MIT |
 | `mcp/sdk` | 0.10.0 | Apache-2.0 |
-| `monolog/monolog` | 3.13.0 | MIT |
+| `monolog/monolog` | 3.14.0 | MIT |
 | `mtdowling/jmespath.php` | 2.11.0 | MIT |
-| `nesbot/carbon` | 3.15.1 | MIT |
+| `nesbot/carbon` | 3.16.1 | MIT |
 | `nette/schema` | 1.4.0 | BSD-3-Clause OR GPL-2.0-only OR GPL-3.0-only |
 | `nette/utils` | 4.1.6 | BSD-3-Clause OR GPL-2.0-only OR GPL-3.0-only |
 | `nikic/php-parser` | 5.10.0 | BSD-3-Clause |
@@ -267,12 +272,14 @@ time and is not pinned here; nothing from it is distributed either.
 | `opis/string` | 2.2.0 | Apache-2.0 |
 | `opis/uri` | 1.2.0 | Apache-2.0 |
 | `paragonie/constant_time_encoding` | 3.1.5 | MIT |
-| `php-http/discovery` | 1.21.0 | MIT |
+| `paragonie/random_compat` | 9.99.100 | MIT |
+| `php-http/discovery` | 1.22.0 | MIT |
 | `phpdocumentor/reflection-common` | 2.2.1 | MIT |
 | `phpdocumentor/reflection-docblock` | 6.0.3 | MIT |
 | `phpdocumentor/type-resolver` | 2.1.0 | MIT |
 | `phpoption/phpoption` | 1.10.0 | Apache-2.0 |
-| `phpstan/phpdoc-parser` | 2.5.1 | MIT |
+| `phpseclib/phpseclib` | 4.0.5 | MIT |
+| `phpstan/phpdoc-parser` | 2.6.1 | MIT |
 | `psr/clock` | 1.0.0 | MIT |
 | `psr/container` | 2.0.2 | MIT |
 | `psr/event-dispatcher` | 1.0.0 | MIT |
@@ -286,146 +293,143 @@ time and is not pinned here; nothing from it is distributed either.
 | `psy/psysh` | 0.12.24 | MIT |
 | `ramsey/collection` | 2.1.1 | MIT |
 | `ramsey/uuid` | 4.10.0 | MIT |
-| `spatie/laravel-csp` | 3.32.0 | MIT |
+| `spatie/laravel-csp` | 3.33.0 | MIT |
 | `spatie/laravel-package-tools` | 1.93.3 | MIT |
-| `spomky-labs/cbor-php` | 3.4.2 | MIT |
-| `spomky-labs/pki-framework` | 1.6.3 | MIT |
+| `spomky-labs/aes-key-wrap` | 7.0.2 | MIT |
+| `spomky-labs/cbor-php` | 3.5.1 | MIT |
+| `spomky-labs/pki-framework` | 1.7.0 | MIT |
 | `symfony/brevo-mailer` | 8.2.0 | MIT |
 | `symfony/clock` | 8.2.0 | MIT |
-| `symfony/console` | 8.2.0 | MIT |
-| `symfony/css-selector` | 8.2.0 | MIT |
+| `symfony/console` | 8.2.2 | MIT |
+| `symfony/css-selector` | 8.2.1 | MIT |
 | `symfony/deprecation-contracts` | 3.8.1 | MIT |
-| `symfony/error-handler` | 8.2.0 | MIT |
-| `symfony/event-dispatcher` | 8.2.0 | MIT |
+| `symfony/error-handler` | 8.2.2 | MIT |
+| `symfony/event-dispatcher` | 8.2.1 | MIT |
 | `symfony/event-dispatcher-contracts` | 3.8.1 | MIT |
-| `symfony/filesystem` | 8.2.0 | MIT |
-| `symfony/finder` | 8.2.0 | MIT |
-| `symfony/http-client` | 8.2.0 | MIT |
+| `symfony/filesystem` | 8.2.2 | MIT |
+| `symfony/finder` | 8.2.2 | MIT |
+| `symfony/http-client` | 8.2.2 | MIT |
 | `symfony/http-client-contracts` | 3.8.1 | MIT |
-| `symfony/http-foundation` | 8.2.0 | MIT |
-| `symfony/http-kernel` | 8.2.0 | MIT |
-| `symfony/mailer` | 8.2.0 | MIT |
-| `symfony/mime` | 8.2.0 | MIT |
+| `symfony/http-foundation` | 8.2.2 | MIT |
+| `symfony/http-kernel` | 8.2.2 | MIT |
+| `symfony/mailer` | 8.2.2 | MIT |
+| `symfony/mime` | 8.2.2 | MIT |
 | `symfony/polyfill-ctype` | 1.37.0 | MIT |
-| `symfony/polyfill-deepclone` | 1.43.2 | MIT |
-| `symfony/polyfill-intl-grapheme` | 1.43.3 | MIT |
+| `symfony/polyfill-deepclone` | 1.44.1 | MIT |
+| `symfony/polyfill-intl-grapheme` | 1.44.1 | MIT |
 | `symfony/polyfill-intl-idn` | 1.43.0 | MIT |
 | `symfony/polyfill-intl-normalizer` | 1.43.0 | MIT |
-| `symfony/polyfill-mbstring` | 1.43.3 | MIT |
+| `symfony/polyfill-mbstring` | 1.44.1 | MIT |
 | `symfony/polyfill-php80` | 1.43.0 | MIT |
 | `symfony/polyfill-php81` | 1.38.1 | MIT |
 | `symfony/polyfill-php82` | 1.43.0 | MIT |
 | `symfony/polyfill-php84` | 1.43.0 | MIT |
 | `symfony/polyfill-php85` | 1.44.0 | MIT |
-| `symfony/polyfill-php86` | 1.43.0 | MIT |
+| `symfony/polyfill-php86` | 1.44.1 | MIT |
 | `symfony/polyfill-time` | 1.42.0 | MIT |
-| `symfony/process` | 8.2.0 | MIT |
-| `symfony/property-access` | 8.2.0 | MIT |
-| `symfony/property-info` | 8.2.0 | MIT |
-| `symfony/psr-http-message-bridge` | 8.2.0 | MIT |
-| `symfony/routing` | 8.2.0 | MIT |
-| `symfony/serializer` | 8.2.0 | MIT |
+| `symfony/process` | 8.2.2 | MIT |
+| `symfony/property-access` | 8.2.2 | MIT |
+| `symfony/property-info` | 8.2.2 | MIT |
+| `symfony/psr-http-message-bridge` | 8.2.2 | MIT |
+| `symfony/routing` | 8.2.2 | MIT |
+| `symfony/serializer` | 8.2.2 | MIT |
 | `symfony/service-contracts` | 3.8.1 | MIT |
-| `symfony/string` | 8.2.0 | MIT |
-| `symfony/translation` | 8.2.0 | MIT |
+| `symfony/string` | 8.2.2 | MIT |
+| `symfony/translation` | 8.2.2 | MIT |
 | `symfony/translation-contracts` | 3.8.1 | MIT |
-| `symfony/type-info` | 8.2.0 | MIT |
-| `symfony/uid` | 8.2.0 | MIT |
-| `symfony/var-dumper` | 8.2.0 | MIT |
-| `tecnickcom/tc-lib-barcode` | 2.17.7 | LGPL-3.0-or-later |
-| `tecnickcom/tc-lib-color` | 3.2.1 | LGPL-3.0-or-later |
-| `tecnickcom/tc-lib-file` | 3.9.14 | LGPL-3.0-or-later |
-| `tecnickcom/tc-lib-pdf` | 8.89.1 | LGPL-3.0-or-later |
-| `tecnickcom/tc-lib-pdf-encrypt` | 2.12.5 | LGPL-3.0-or-later |
-| `tecnickcom/tc-lib-pdf-filter` | 2.11.13 | LGPL-3.0-or-later |
-| `tecnickcom/tc-lib-pdf-font` | 4.10.1 | LGPL-3.0-or-later |
-| `tecnickcom/tc-lib-pdf-graph` | 2.18.10 | LGPL-3.0-or-later |
-| `tecnickcom/tc-lib-pdf-image` | 3.15.6 | LGPL-3.0-or-later |
-| `tecnickcom/tc-lib-pdf-page` | 4.19.1 | LGPL-3.0-or-later |
-| `tecnickcom/tc-lib-pdf-parser` | 3.16.11 | LGPL-3.0-or-later |
-| `tecnickcom/tc-lib-pdf-sign` | 2.0.14 | LGPL-3.0-or-later |
-| `tecnickcom/tc-lib-unicode` | 3.3.2 | LGPL-3.0-or-later |
-| `tecnickcom/tc-lib-unicode-data` | 3.1.6 | LGPL-3.0-or-later |
+| `symfony/type-info` | 8.2.1 | MIT |
+| `symfony/uid` | 8.2.1 | MIT |
+| `symfony/var-dumper` | 8.2.1 | MIT |
+| `tecnickcom/tc-lib-barcode` | 2.18.1 | LGPL-3.0-or-later |
+| `tecnickcom/tc-lib-color` | 3.3.1 | LGPL-3.0-or-later |
+| `tecnickcom/tc-lib-file` | 3.10.2 | LGPL-3.0-or-later |
+| `tecnickcom/tc-lib-pdf` | 8.95.3 | LGPL-3.0-or-later |
+| `tecnickcom/tc-lib-pdf-encrypt` | 2.13.1 | LGPL-3.0-or-later |
+| `tecnickcom/tc-lib-pdf-filter` | 2.12.2 | LGPL-3.0-or-later |
+| `tecnickcom/tc-lib-pdf-font` | 4.15.1 | LGPL-3.0-or-later |
+| `tecnickcom/tc-lib-pdf-graph` | 2.21.1 | LGPL-3.0-or-later |
+| `tecnickcom/tc-lib-pdf-image` | 3.17.1 | LGPL-3.0-or-later |
+| `tecnickcom/tc-lib-pdf-page` | 4.21.1 | LGPL-3.0-or-later |
+| `tecnickcom/tc-lib-pdf-parser` | 3.18.1 | LGPL-3.0-or-later |
+| `tecnickcom/tc-lib-pdf-sign` | 2.1.1 | LGPL-3.0-or-later |
+| `tecnickcom/tc-lib-unicode` | 3.5.1 | LGPL-3.0-or-later |
+| `tecnickcom/tc-lib-unicode-data` | 3.2.1 | LGPL-3.0-or-later |
 | `tijsverkoyen/css-to-inline-styles` | 2.4.0 | BSD-3-Clause |
 | `vlucas/phpdotenv` | 5.8.1 | BSD-3-Clause |
 | `voku/portable-ascii` | 2.1.1 | MIT |
-| `web-auth/cose-lib` | 4.8.2 | MIT |
-| `web-auth/webauthn-lib` | 5.3.17 | MIT |
-| `webmozart/assert` | 2.5.1 | MIT |
+| `web-auth/cose-lib` | 4.9.1 | MIT |
+| `web-auth/webauthn-lib` | 5.4.1 | MIT |
+| `webmozart/assert` | 2.6.0 | MIT |
 
-## pnpm production dependencies (70 packages, 72 installed versions)
+## pnpm production dependencies (66 packages, 68 installed versions)
 
 | Package | Version | License |
 |---|---|---|
-| `@babel/runtime` | 7.29.2 | MIT |
-| `@base-ui/react` | 1.4.1 | MIT |
-| `@base-ui/utils` | 0.2.8 | MIT |
-| `@date-fns/tz` | 1.4.1 | MIT |
-| `@floating-ui/core` | 1.7.5 | MIT |
-| `@floating-ui/dom` | 1.7.6 | MIT |
-| `@floating-ui/react-dom` | 2.1.8 | MIT |
-| `@floating-ui/utils` | 0.2.11 | MIT |
-| `@hookform/resolvers` | 5.2.2 | MIT |
-| `@reduxjs/toolkit` | 2.11.2 | MIT |
+| `@babel/runtime` | 8.1.8 | MIT |
+| `@base-ui/react` | 1.10.0 | MIT |
+| `@base-ui/utils` | 0.6.0 | MIT |
+| `@date-fns/tz` | 1.5.0 | MIT |
+| `@floating-ui/core` | 1.8.1 | MIT |
+| `@floating-ui/dom` | 1.8.1 | MIT |
+| `@floating-ui/react-dom` | 2.1.10 | MIT |
+| `@floating-ui/utils` | 0.2.13 | MIT |
+| `@hookform/resolvers` | 7.0.27 | MIT |
+| `@reduxjs/toolkit` | 2.17.0 | MIT |
 | `@standard-schema/spec` | 1.1.0 | MIT |
 | `@standard-schema/utils` | 0.3.0 | MIT |
-| `@tabby_ai/hijri-converter` | 1.0.5 | MIT |
 | `@types/d3-array` | 3.2.2 | MIT |
 | `@types/d3-color` | 3.1.3 | MIT |
 | `@types/d3-ease` | 3.0.2 | MIT |
 | `@types/d3-interpolate` | 3.0.4 | MIT |
 | `@types/d3-path` | 3.1.1 | MIT |
 | `@types/d3-scale` | 4.0.9 | MIT |
-| `@types/d3-shape` | 3.1.8 | MIT |
+| `@types/d3-shape` | 3.2.0 | MIT |
 | `@types/d3-time` | 3.0.4 | MIT |
 | `@types/d3-timer` | 3.0.2 | MIT |
-| `@types/react` | 19.2.14 | MIT |
-| `@types/use-sync-external-store` | 0.0.6 | MIT |
 | `class-variance-authority` | 0.7.1 | Apache-2.0 |
 | `classnames` | 2.5.1 | MIT |
 | `clsx` | 2.1.1 | MIT |
-| `csstype` | 3.2.3 | MIT |
 | `currency.js` | 2.0.4 | MIT |
-| `d3-array` | 3.2.4 | ISC |
-| `d3-color` | 3.1.0 | ISC |
-| `d3-ease` | 3.0.1 | BSD-3-Clause |
-| `d3-format` | 3.1.2 | ISC |
-| `d3-interpolate` | 3.0.1 | ISC |
-| `d3-path` | 3.1.0 | ISC |
-| `d3-scale` | 4.0.2 | ISC |
-| `d3-shape` | 3.2.0 | ISC |
-| `d3-time` | 3.1.0 | ISC |
-| `d3-time-format` | 4.1.0 | ISC |
-| `d3-timer` | 3.0.1 | ISC |
-| `date-fns` | 4.1.0 | MIT |
-| `date-fns-jalali` | 4.1.0-0 | MIT |
+| `d3-array` | 3.2.5 | ISC |
+| `d3-color` | 3.1.1 | ISC |
+| `d3-ease` | 3.0.2 | BSD-3-Clause |
+| `d3-format` | 3.1.3 | ISC |
+| `d3-interpolate` | 3.0.2 | ISC |
+| `d3-path` | 3.1.1 | ISC |
+| `d3-scale` | 4.0.3 | ISC |
+| `d3-shape` | 3.2.1 | ISC |
+| `d3-time` | 3.1.1 | ISC |
+| `d3-time-format` | 4.1.1 | ISC |
+| `d3-timer` | 3.0.2 | ISC |
+| `date-fns` | 4.4.0 | MIT |
 | `decimal.js-light` | 2.5.1 | MIT |
-| `es-toolkit` | 1.46.1 | MIT |
+| `es-toolkit` | 1.54.0 | MIT |
 | `eventemitter3` | 5.0.4 | MIT |
-| `immer` | 10.2.0 | MIT |
-| `immer` | 11.1.8 | MIT |
+| `immer` | 11.2.26 | MIT |
 | `internmap` | 2.0.3 | ISC |
 | `js-tokens` | 4.0.0 | MIT |
 | `lodash` | 4.18.1 | MIT |
 | `loose-envify` | 1.4.0 | MIT |
-| `lucide-react` | 0.577.0 | ISC |
+| `lucide-react` | 1.96.0 | ISC |
 | `object-assign` | 4.1.1 | MIT |
-| `pdfjs-dist` | 6.3.289 | Apache-2.0 |
+| `pdfjs-dist` | 6.5.438 | Apache-2.0 |
 | `prop-types` | 15.8.1 | MIT |
-| `react` | 19.2.6 | MIT |
-| `react-day-picker` | 9.14.0 | MIT |
-| `react-dom` | 19.2.6 | MIT |
-| `react-hook-form` | 7.75.0 | MIT |
+| `react` | 19.3.1 | MIT |
+| `react-day-picker` | 10.0.3 | MIT |
+| `react-dom` | 19.3.1 | MIT |
+| `react-hook-form` | 7.94.0 | MIT |
 | `react-is` | 16.13.1 | MIT |
-| `react-is` | 19.2.6 | MIT |
-| `react-redux` | 9.2.0 | MIT |
-| `recharts` | 3.8.1 | MIT |
+| `react-is` | 19.3.1 | MIT |
+| `react-redux` | 9.3.2 | MIT |
+| `recharts` | 3.11.3 | MIT |
 | `redux` | 5.0.1 | MIT |
 | `redux-thunk` | 3.1.0 | MIT |
-| `reselect` | 5.1.1 | MIT |
-| `scheduler` | 0.27.0 | MIT |
-| `sonner` | 2.0.7 | MIT |
-| `tailwind-merge` | 3.6.0 | MIT |
+| `reselect` | 5.2.0 | MIT |
+| `reselect` | 5.4.0 | MIT |
+| `scheduler` | 0.28.0 | MIT |
+| `sonner` | 2.0.8 | MIT |
+| `tailwind-merge` | 3.7.3 | MIT |
 | `tiny-invariant` | 1.3.3 | MIT |
-| `use-sync-external-store` | 1.6.0 | MIT |
-| `victory-vendor` | 37.3.6 | MIT AND ISC |
+| `use-sync-external-store` | 1.7.0 | MIT |
+| `victory-vendor` | 38.2.1 | MIT AND ISC AND BSD-3-Clause |
+| `zod` | 4.6.7 | MIT |

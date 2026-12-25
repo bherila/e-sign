@@ -40,6 +40,9 @@ final class BoundedPdfParser extends Parser
     /** @var array<string, bool> Object stream references and whether their bodies have been charged. */
     private array $containers = [];
 
+    // The parent resets its own $budget on each parse. Preflight spans the entire read.
+    private readonly PreflightBudget $preflightBudget;
+
     /**
      * @param  PreflightBudget  $budget  Shared with the caller, which reads the totals afterwards.
      * @param  bool  $ignoreFilterErrors  Mirrors the `ignore_filter_errors` config, which the
@@ -47,9 +50,10 @@ final class BoundedPdfParser extends Parser
      *                                    that cannot be decoded is a rejection, not a shrug.
      */
     public function __construct(
-        private readonly PreflightBudget $budget,
+        PreflightBudget $budget,
         private readonly bool $ignoreFilterErrors = false,
     ) {
+        $this->preflightBudget = $budget;
         parent::__construct([
             'decode_streams' => true,
             'ignore_filter_errors' => $ignoreFilterErrors,
@@ -66,13 +70,13 @@ final class BoundedPdfParser extends Parser
      */
     protected function getXrefData(int $offset = 0, array $xref = []): array
     {
-        $this->budget->step();
+        $this->preflightBudget->step();
 
         $data = parent::getXrefData($offset, $xref);
 
         $entries = $data['xref'] ?? null;
         if (is_array($entries)) {
-            $this->budget->assertDeclaredObjects(count($entries));
+            $this->preflightBudget->assertDeclaredObjects(count($entries));
             // Follow the parser's compressed-object locators even without /Type.
             foreach ($entries as $locator) {
                 if (is_string($locator) && preg_match('/\A(\d+_\d+)_\d+\n?\z/', $locator, $match) === 1) {
@@ -100,7 +104,7 @@ final class BoundedPdfParser extends Parser
             $declared += $section[1];
         }
 
-        $this->budget->assertDeclaredObjects($declared);
+        $this->preflightBudget->assertDeclaredObjects($declared);
 
         return $sections;
     }
@@ -113,8 +117,8 @@ final class BoundedPdfParser extends Parser
      */
     protected function getIndirectObject(string $obj_ref, int $offset = 0, bool $decoding = true): array
     {
-        $this->budget->step();
-        $this->budget->countObject($obj_ref);
+        $this->preflightBudget->step();
+        $this->preflightBudget->countObject($obj_ref);
 
         $object = parent::getIndirectObject($obj_ref, $offset, $decoding);
         if (isset($this->containers[$obj_ref])) {
@@ -165,8 +169,8 @@ final class BoundedPdfParser extends Parser
             }
         }
         if ($count > 0) {
-            $this->budget->assertDeclaredObjects($count);
-            $this->budget->absorb(0, $count);
+            $this->preflightBudget->assertDeclaredObjects($count);
+            $this->preflightBudget->absorb(0, $count);
             $this->containers[$reference] = true;
         }
     }
@@ -181,23 +185,23 @@ final class BoundedPdfParser extends Parser
      */
     protected function getDecodedStream(array $filters, string $stream, array $params = []): array
     {
-        $this->budget->step();
+        $this->preflightBudget->step();
 
         if ($filters === []) {
             // Nothing can expand: the payload is already in the file, and the file is
             // bounded by max_bytes. Charged anyway so the aggregate reflects everything
             // preflight retains, not only the compressed part of it.
-            $this->budget->chargeDecodedBytes(strlen($stream));
+            $this->preflightBudget->chargeDecodedBytes(strlen($stream));
 
             return [$stream, []];
         }
 
-        $remaining = $this->budget->remainingDecodedBytes();
+        $remaining = $this->preflightBudget->remainingDecodedBytes();
         if ($remaining <= 0) {
-            $this->budget->exhaustDecodedBytes();
+            $this->preflightBudget->exhaustDecodedBytes();
         }
 
-        $perStream = $this->budget->limits->maxDecodedStreamBytes;
+        $perStream = $this->preflightBudget->limits->maxDecodedStreamBytes;
         $cap = $perStream > 0 ? min($perStream, $remaining) : $remaining;
         // Whichever ceiling is lower is the one the filter layer will report, so remember
         // which one it was before the exception has to be attributed to it.
@@ -209,7 +213,7 @@ final class BoundedPdfParser extends Parser
             if (str_contains($exception->getMessage(), 'MaxOutputSize')) {
                 // The cap this budget set is what stopped the decode. Which of the two
                 // ceilings that cap came from decides which number the message names.
-                $this->budget->refuseUndecodableStream($capIsAggregate);
+                $this->preflightBudget->refuseUndecodableStream($capIsAggregate);
             }
 
             if (! $this->ignoreFilterErrors) {
@@ -219,7 +223,7 @@ final class BoundedPdfParser extends Parser
             return [$stream, $filters];
         }
 
-        $this->budget->chargeDecodedBytes(strlen($decoded));
+        $this->preflightBudget->chargeDecodedBytes(strlen($decoded));
 
         return [$decoded, []];
     }
