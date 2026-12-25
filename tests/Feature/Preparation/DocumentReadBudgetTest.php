@@ -47,6 +47,20 @@ use Tests\TestCase;
  */
 final class DocumentReadBudgetTest extends TestCase
 {
+    public function test_starting_a_parse_preserves_decoded_bytes_already_charged_to_preflight(): void
+    {
+        $budget = new PreflightBudget;
+        $budget->chargeDecodedBytes($budget->remainingDecodedBytes() - 1);
+
+        try {
+            (new BoundedPdfParser($budget))->parse(PdfFixtures::bytes('object-stream'));
+            $this->fail('The parser replenished the caller’s decompression allowance.');
+        } catch (PreflightBudgetException $exception) {
+            $this->assertSame(PreflightCode::DecompressionLimitExceeded, $exception->preflightCode);
+            $this->assertFalse($exception->perStream);
+        }
+    }
+
     public function test_compressed_objects_spend_the_same_budget_as_direct_objects(): void
     {
         $budget = new PreflightBudget(new PreflightLimits);
