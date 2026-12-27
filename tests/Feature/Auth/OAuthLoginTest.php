@@ -475,12 +475,14 @@ class OAuthLoginTest extends TestCase
 
         // Ending only the local session leaves the provider still recognising this person,
         // so the next protected page hands them straight back with no prompt.
-        $this->actingAs($user)
-            ->post('/auth/logout')
-            ->assertRedirect(
-                self::BASE_URL.'/oauth/end-session?client_id=esign-client'
-                    .'&post_logout_redirect_uri='.urlencode(url('/')),
-            );
+        $destination = self::BASE_URL.'/oauth/end-session?client_id=esign-client'
+            .'&post_logout_redirect_uri='.urlencode(url('/'));
+        $response = $this->actingAs($user)->post('/auth/logout');
+
+        $response->assertOk()
+            ->assertSee('<meta http-equiv="refresh" content="0;url='.e($destination).'">', false)
+            ->assertSee('href="'.e($destination).'"', false);
+        $this->assertTrue($response->headers->hasCacheControlDirective('no-store'));
 
         $this->assertGuest();
         $this->assertDatabaseHas('auth_audit_log', [
@@ -491,41 +493,34 @@ class OAuthLoginTest extends TestCase
 
     public function test_an_expired_local_session_still_hands_sign_out_to_the_provider(): void
     {
-        $this->post('/auth/logout')->assertRedirect(self::BASE_URL.'/oauth/end-session?client_id=esign-client'
+        $this->post('/auth/logout')->assertOk()->assertSee('0;url='.self::BASE_URL.'/oauth/end-session?client_id=esign-client'
             .'&post_logout_redirect_uri='.urlencode(url('/')));
 
         $this->assertGuest();
     }
 
-    public function test_the_page_with_the_sign_out_button_lets_the_browser_follow_the_provider_hand_off(): void
+    public function test_json_sign_out_keeps_the_provider_redirect(): void
     {
-        $user = User::factory()->create();
+        $this->actingAs(User::factory()->create())->postJson('/auth/logout')
+            ->assertRedirect(self::BASE_URL.'/oauth/end-session?client_id=esign-client'
+                .'&post_logout_redirect_uri='.urlencode(url('/')));
 
-        // Staging acceptance B1: "Sign out" ended the session but the page never moved. The
-        // button is a plain form post, and a browser checks every redirect a form submission
-        // follows against the *submitting page's* `form-action`. With `'self'` alone the hop
-        // to the provider's end-session endpoint was refused silently, after the server had
-        // already signed the person out. So the property is about the pair: the page that
-        // carries the button must admit the origin its sign-out redirect goes to.
-        $page = $this->actingAs($user)->get('/dashboard');
+        $this->assertGuest();
+    }
+
+    public function test_sign_out_works_with_same_origin_form_targets_only(): void
+    {
+        $page = $this->actingAs(User::factory()->create())->get('/dashboard');
         $page->assertOk()->assertSee('action="'.route('logout').'"', false);
 
         $policy = (string) $page->headers->get('Content-Security-Policy');
-        $formAction = $this->cspDirective($policy, 'form-action');
+        $this->assertSame(["'self'"], $this->cspDirective($policy, 'form-action'));
+        $this->assertStringNotContainsString(self::BASE_URL, $policy);
 
-        $location = (string) $this->post('/auth/logout')->headers->get('Location');
-        $this->assertStringStartsWith(self::BASE_URL.'/oauth/end-session?', $location);
+        // A form redirect would still be subject to the submitting page's form-action.
+        $this->post('/auth/logout')->assertOk()->assertHeaderMissing('Location')
+            ->assertSee('0;url='.self::BASE_URL.'/oauth/end-session?');
         $this->assertGuest();
-
-        $parts = parse_url($location);
-        $this->assertIsArray($parts);
-        $this->assertContains(($parts['scheme'] ?? '').'://'.($parts['host'] ?? ''), $formAction);
-        $this->assertSame(["'self'", self::BASE_URL], $formAction);
-
-        // Admitted as a form target only: nothing else on the page may load from or talk to it.
-        foreach (['default-src', 'script-src', 'connect-src', 'img-src', 'frame-ancestors'] as $directive) {
-            $this->assertNotContains(self::BASE_URL, $this->cspDirective($policy, $directive), $directive);
-        }
     }
 
     public function test_a_provider_url_that_is_not_a_plain_origin_is_never_spliced_into_the_policy(): void

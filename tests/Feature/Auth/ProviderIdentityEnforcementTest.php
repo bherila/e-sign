@@ -227,7 +227,7 @@ class ProviderIdentityEnforcementTest extends TestCase
         $this->takeProviderOffline();
         $this->travel(6)->minutes();
 
-        $this->post('/auth/logout')->assertRedirectContains(self::PROVIDER_URL.'/oauth/end-session?');
+        $this->post('/auth/logout')->assertOk()->assertSee('0;url='.self::PROVIDER_URL.'/oauth/end-session?');
         $this->assertGuest();
     }
 

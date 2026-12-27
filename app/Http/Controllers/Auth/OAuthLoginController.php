@@ -16,6 +16,7 @@ use BWH\Auth\OAuth\Session\AuthenticationContext;
 use BWH\Auth\OAuth\Session\ProviderBinding;
 use BWH\Auth\OAuth\Session\ProviderSession;
 use BWH\Auth\OAuth\Session\ProviderStatusUnavailable;
+use BWH\Auth\Support\ExternalRedirect;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -131,12 +132,14 @@ class OAuthLoginController extends Controller
         return redirect()->intended(route('dashboard'));
     }
 
-    public function logout(Request $request, OAuthClient $oauth): RedirectResponse
+    public function logout(Request $request, OAuthClient $oauth): Response
     {
         // Ending only the local session would leave the provider still recognising this
         // person, so the next protected page would hand them straight back without a
         // prompt — a sign-out button that visibly does nothing.
-        return $this->signOutThroughProvider($request, $oauth);
+        $redirect = $this->signOutThroughProvider($request, $oauth);
+
+        return ExternalRedirect::finishSignOut($request, $redirect, $redirect);
     }
 
     protected function afterLocalSignOut(Request $request, ?Authenticatable $user): void
