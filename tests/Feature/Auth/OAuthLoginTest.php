@@ -469,7 +469,22 @@ class OAuthLoginTest extends TestCase
 
     // ------------------------------------------------------------------ signing out
 
-    public function test_signing_out_ends_the_session_at_the_provider_too(): void
+    /** @return array<string, array{array<string, string>}> */
+    public static function browserSignOutRequests(): array
+    {
+        return [
+            'HTML form' => [[]],
+            'XHTML preferred with HTML accepted' => [[
+                'Accept' => 'application/xhtml+xml,text/html;q=0.9',
+                'Sec-Fetch-Mode' => 'navigate',
+                'Sec-Fetch-Dest' => 'document',
+            ]],
+        ];
+    }
+
+    /** @param array<string, string> $headers */
+    #[DataProvider('browserSignOutRequests')]
+    public function test_signing_out_ends_the_session_at_the_provider_too(array $headers): void
     {
         $user = User::factory()->create();
 
@@ -477,9 +492,11 @@ class OAuthLoginTest extends TestCase
         // so the next protected page hands them straight back with no prompt.
         $destination = self::BASE_URL.'/oauth/end-session?client_id=esign-client'
             .'&post_logout_redirect_uri='.urlencode(url('/'));
-        $response = $this->actingAs($user)->post('/auth/logout');
+        $response = $this->actingAs($user)->post('/auth/logout', [], $headers);
 
         $response->assertOk()
+            ->assertHeaderMissing('Location')
+            ->assertHeader('Referrer-Policy', 'no-referrer')
             ->assertSee('<meta http-equiv="refresh" content="0;url='.e($destination).'">', false)
             ->assertSee('href="'.e($destination).'"', false);
         $this->assertTrue($response->headers->hasCacheControlDirective('no-store'));
