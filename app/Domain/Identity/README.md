@@ -17,6 +17,7 @@ See docs/ARCHITECTURE.md for what this module owns. Keep cross-module calls behi
 | `Services/MembershipChangeRefused.php` | The stable refusal codes both the members page and delegated access answer with. |
 | `Models/WorkspaceInvitation.php` | A single-use, expiring invitation to a role. Stores a digest of its token, never the token. |
 | `Services/IdentityResolver.php` | Turns a validated provider identity into the local user it belongs to, provisioning a user and a binding — and no membership — for an unknown subject. |
+| `Console/ConsumeIdentityMergesCommand.php` | `esign:identity:consume-merges`: moves bindings when the provider merges two accounts of one person. See `docs/operations/provider-identity.md`. |
 | `Enums/AuthMode.php` | Whether this deployment exposes single sign-on or a local password form. Chooses which routes exist at all (`routes/web.php`). |
 | `Auth/EsignUserPolicy.php` | The single `canLogin()` gate, bound over the package default so every entry point shares one answer. Reads `users.disabled_at`. |
 | `Console/BootstrapOwnerCommand.php` | `esign:bootstrap-owner`. See `docs/operations/bootstrap.md`. |

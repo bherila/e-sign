@@ -3,6 +3,7 @@
 namespace App\Providers;
 
 use App\Domain\Identity\Audit\AuditChannel;
+use App\Domain\Identity\Audit\RecordIdentityRebound;
 use App\Domain\Identity\Auth\EsignLocalCredentialPolicy;
 use App\Domain\Identity\Auth\EsignUserPolicy;
 use App\Domain\Identity\Auth\IdentityBindingResolver;
@@ -16,6 +17,7 @@ use App\Listeners\UpdateLastLoginDate;
 use BWH\Auth\Contracts\AuthUserPolicy;
 use BWH\Auth\Contracts\LocalCredentialPolicy;
 use BWH\Auth\OAuth\DelegatedAccess\ApplicationAccessAdapter as AccessAdapter;
+use BWH\Auth\OAuth\Lifecycle\IdentityRebound;
 use BWH\Auth\OAuth\Session\ProviderBindingResolver;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Cache\RateLimiting\Limit;
@@ -83,6 +85,7 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         Event::listen(Login::class, UpdateLastLoginDate::class);
+        Event::listen(IdentityRebound::class, RecordIdentityRebound::class);
 
         // The one named limiter in the application. Everything else that needs a ceiling has
         // one that is specific to it — GuestThrottle for the signing surface,
