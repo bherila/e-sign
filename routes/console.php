@@ -9,6 +9,7 @@ use App\Domain\Delivery\Health\SchedulerHeartbeat;
 use App\Domain\Delivery\Relay\Console\RelayCommand;
 use App\Domain\Evidence\Finalization\Console\ResumeCommand;
 use App\Domain\Evidence\Sealing\Readiness\AttestSealReadiness;
+use App\Domain\Identity\Enums\AuthMode;
 use App\Domain\Integration\SendRequests\Console\SettleSendRequestsCommand;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
@@ -102,6 +103,17 @@ Schedule::command('bherila-auth:prune-refresh-token-families')
     ->daily()
     ->withoutOverlapping()
     ->name('oauth:prune-refresh-token-families');
+
+/*
+ * Accounts of one person that were merged at the identity provider: their binding here moves to
+ * the subject they sign in with now (docs/operations/provider-identity.md). SSO mode only.
+ */
+Schedule::command('esign:identity:consume-merges')
+    ->everyFiveMinutes()
+    ->when(fn (): bool => AuthMode::current()->isSso())
+    ->withoutOverlapping(30)
+    ->runInBackground()
+    ->name('identity:consume-merges');
 
 /*
  * Re-read every published artifact once a week and check it still matches its row

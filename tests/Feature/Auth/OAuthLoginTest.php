@@ -330,6 +330,62 @@ class OAuthLoginTest extends TestCase
 
     // ------------------------------------------------------------------ email is not identity
 
+    public function test_a_person_whose_accounts_were_merged_at_the_provider_keeps_their_account(): void
+    {
+        $binding = $this->bind('former');
+        $this->fakeProvider(['former_subjects' => ['former']]);
+
+        $this->completeCallback()->assertRedirect(route('dashboard'));
+
+        $this->assertAuthenticatedAs($binding->user);
+        $this->assertSame(self::SUBJECT, $binding->fresh()?->subject);
+        $this->assertDatabaseCount('users', 1);
+        $this->assertDatabaseHas('esign_audit_events', ['action' => 'identity.binding_moved', 'subject_id' => (string) $binding->user_id]);
+    }
+
+    public function test_several_former_accounts_are_refused_rather_than_guessed_between(): void
+    {
+        $this->bind('former-a');
+        $this->bind('former-b');
+        $this->fakeProvider(['former_subjects' => ['former-a', 'former-b']]);
+
+        $this->completeCallback()->assertConflict();
+
+        $this->assertGuest();
+        $this->assertDatabaseCount('users', 2);
+    }
+
+    public function test_the_scheduled_command_moves_merged_bindings_and_leaves_two_used_accounts_alone(): void
+    {
+        $moved = $this->bind('former');
+        $this->bind('used-former');
+        $this->bind('used-current');
+        $first = '00000000-0000-4000-8000-000000000001';
+        $second = '00000000-0000-4000-8000-000000000002';
+        Http::fake([
+            self::BASE_URL.'/api/reconciliation/identity-merges/*' => Http::response(['contract_version' => 1, 'acknowledgement' => ['acknowledged_at' => '2027-01-01T00:00:00.000000Z']]),
+            self::BASE_URL.'/api/reconciliation/identity-merges*' => Http::response(['contract_version' => 1, 'has_more' => false, 'data' => [
+                ['id' => $first, 'subject' => 'former', 'into_subject' => 'current', 'merged_at' => '2027-01-01T00:00:00.000000Z'],
+                ['id' => $second, 'subject' => 'used-former', 'into_subject' => 'used-current', 'merged_at' => '2027-01-01T00:00:00.000000Z'],
+            ]]),
+        ]);
+        config(['bherila-auth.identity_tombstones.requests_per_minute' => 0]);
+
+        $this->artisan('esign:identity:consume-merges')->assertFailed();
+
+        $this->assertSame('current', $moved->fresh()?->subject);
+        $this->assertEqualsCanonicalizing(['current', 'used-former', 'used-current'], IdentityBinding::query()->pluck('subject')->all());
+        Http::assertSent(fn ($request): bool => $request->method() === 'PUT' && str_contains($request->url(), $first));
+        Http::assertNotSent(fn ($request): bool => str_contains($request->url(), $second));
+        // Other package commands still read user rows.
+        $this->assertNull(config('bherila-auth.oauth_login.accounts'));
+    }
+
+    private function bind(string $subject): IdentityBinding
+    {
+        return IdentityBinding::create(['user_id' => User::factory()->create()->id, 'issuer' => self::ISSUER, 'subject' => $subject]);
+    }
+
     public function test_a_second_subject_reporting_the_same_address_becomes_a_second_account(): void
     {
         $first = User::factory()->create(['name' => 'First Person', 'email' => 'shared@example.test']);

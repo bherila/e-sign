@@ -9,6 +9,7 @@ use App\Http\Controllers\Controller;
 use BWH\Auth\Concerns\LogsAuthEvents;
 use BWH\Auth\Concerns\SignsOutThroughProvider;
 use BWH\Auth\Contracts\AuthUserPolicy;
+use BWH\Auth\OAuth\Login\AccountConflict;
 use BWH\Auth\OAuth\Login\ApplicationAccessDenied;
 use BWH\Auth\OAuth\OAuthClient;
 use BWH\Auth\OAuth\ProviderApplications;
@@ -91,7 +92,13 @@ class OAuthLoginController extends Controller
 
         // Resolved on (issuer, subject). Never on the email address, however convenient the
         // provider has just made it.
-        $user = $identities->resolve($identity);
+        try {
+            $user = $identities->resolve($identity);
+        } catch (AccountConflict $conflict) {
+            $this->auditLoginFailed($request, null, null, 'Identity could not be linked: '.$conflict->reason, self::AUTH_METHOD);
+
+            throw $conflict;
+        }
 
         if (! $policy->canLogin($user, $request)) {
             $this->auditLoginFailed($request, $user, $identity->email, 'Account disabled', self::AUTH_METHOD);

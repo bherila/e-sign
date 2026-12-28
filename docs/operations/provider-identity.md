@@ -124,7 +124,20 @@ eSign does not have. `App\Domain\Identity\Auth\IdentityBindingResolver`, bound i
 - a binding under another issuer, more than one binding, or an empty subject: a broken binding,
   which signs the session out rather than being treated as unbound. Changing `OAUTH_PROVIDER` on
   a live installation therefore signs every bound administrator out under enforcement, and the
-  next SSO sign-in resolves to a new account (bindings are never rewritten).
+  next SSO sign-in resolves to a new account (only a merge at the provider moves a
+  binding, below).
+
+### Accounts merged at the provider
+
+When two provider accounts of one person are merged there, one subject stops signing in. Their
+binding here moves to the subject they use now: at their next sign-in, or by
+`esign:identity:consume-merges` (every five minutes, SSO mode only), whichever is first. The user,
+memberships and history are unchanged, and the audit trail records `identity.binding_moved`.
+Agents connected before the merge have to be connected again.
+
+If the person has a user here under **both** subjects, neither is changed. The command logs both
+binding ids, exits non-zero and tries again at each run until an operator settles it. Sign-in with
+the current subject keeps working.
 
 ## Cache store
 

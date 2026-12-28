@@ -6,8 +6,11 @@ namespace App\Domain\Identity\Services;
 
 use App\Domain\Identity\Audit\AuditActor;
 use App\Domain\Identity\Audit\AuditRecorder;
+use App\Domain\Identity\Auth\IdentityBindingAccounts;
 use App\Domain\Identity\Models\IdentityBinding;
 use App\Models\User;
+use BWH\Auth\OAuth\Lifecycle\MergedIdentities;
+use BWH\Auth\OAuth\Login\AccountConflict;
 use BWH\Auth\OAuth\OAuthIdentity;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
@@ -17,7 +20,8 @@ use RuntimeException;
 /**
  * Turns a validated provider identity into the local user it belongs to.
  *
- * The lookup is `(issuer, subject)` and nothing else. There is no branch that consults the
+ * The lookup is `(issuer, subject)`, then the former subjects the provider reports for the same
+ * person after merging their accounts, and nothing else. There is no branch that consults the
  * email address, because the moment one exists an identity provider can hand this
  * application somebody else's account by reporting their address — and an address is
  * exactly the field a provider is least able to promise is stable or exclusive. Two
@@ -68,6 +72,8 @@ class IdentityResolver
             ->lockForUpdate()
             ->first();
 
+        $binding ??= $this->formerBinding($identity);
+
         if ($binding !== null) {
             return $this->touch($binding, $identity);
         }
@@ -108,11 +114,44 @@ class IdentityResolver
     }
 
     /**
+     * The binding of an account that was merged into this one at the provider, moved to the
+     * subject the person signs in with now, so they keep their account rather than getting a
+     * new, empty one. The provider names the former subjects; an address still decides nothing.
+     *
+     * @throws AccountConflict the person had several accounts here, which only an operator can settle
+     */
+    private function formerBinding(OAuthIdentity $identity): ?IdentityBinding
+    {
+        if ($identity->formerSubjects === []) {
+            return null;
+        }
+
+        $former = IdentityBinding::query()
+            ->where('issuer', $identity->provider)
+            ->whereIn('subject', $identity->formerSubjects)
+            ->lockForUpdate()
+            ->limit(2)
+            ->get();
+
+        if ($former->count() > 1) {
+            throw AccountConflict::severalFormerAccounts($identity->provider);
+        }
+
+        $binding = $former->first();
+
+        if ($binding !== null) {
+            MergedIdentities::rebind(new IdentityBindingAccounts, $binding, $identity->provider, $identity->subject);
+        }
+
+        return $binding;
+    }
+
+    /**
      * Refresh what the provider owns and stamp the sign-in.
      *
      * Name and email are the provider's to change; a bootstrapped owner arrives here with a
      * placeholder name and an unroutable address and leaves with their real ones. The
-     * binding tuple itself is never rewritten.
+     * binding tuple is not rewritten here; only formerBinding() moves it.
      */
     private function touch(IdentityBinding $binding, OAuthIdentity $identity): User
     {
